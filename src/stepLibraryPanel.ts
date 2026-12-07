@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { getTranslator } from './localization';
+import { sameProjectDefinitionSource, type ProjectDefinitionLocation } from './projectDefinition';
 import {
     type StepLibraryItem,
     type StepLibrarySnapshot
@@ -156,6 +157,8 @@ export class StepLibraryPanel implements vscode.Disposable {
     private pendingRefreshWhenVisible = false;
     private lastPostedIdentity: string | null = null;
     private lastSuccessfulSnapshot: StepLibrarySnapshot | null = null;
+    private pendingReveal?: { id: string; location?: ProjectDefinitionLocation };
+    private webviewReady = false;
     private readonly pendingActions = new Set<string>();
     private readonly scenarioFileWatches = new Map<string, { dispose(): void }>();
     private readonly scenarioFileTransfers = new Map<string, {
@@ -171,7 +174,7 @@ export class StepLibraryPanel implements vscode.Disposable {
                 this.scheduleRefresh();
             }),
             this.services.actionService.onDidChangeInsertionTarget(target => {
-                if (target.resource && this.resource?.toString() !== target.resource.toString()) {
+                if (!this.pendingReveal && target.resource && this.resource?.toString() !== target.resource.toString()) {
                     this.resource = target.resource;
                     if (this.lastSuccessfulSnapshot) {
                         this.scheduleRefresh();
@@ -190,9 +193,13 @@ export class StepLibraryPanel implements vscode.Disposable {
         );
     }
 
-    public async open(resource?: vscode.Uri): Promise<void> {
-        if (resource) {
-            this.resource = resource;
+    public async open(resource?: vscode.Uri, definitionId?: string, scenarioLocation?: ProjectDefinitionLocation): Promise<void> {
+        this.pendingReveal = definitionId ? { id: definitionId, location: scenarioLocation } : undefined;
+        const libraryResource = scenarioLocation ? vscode.Uri.parse(scenarioLocation.uri) : resource;
+        if (libraryResource && this.resource?.toString() !== libraryResource.toString()) {
+            this.resource = libraryResource;
+            this.lastSuccessfulSnapshot = null;
+            this.loadGeneration += 1;
         }
         const t = await getTranslator(this.services.extensionUri);
         if (this.panel) {
@@ -214,6 +221,7 @@ export class StepLibraryPanel implements vscode.Disposable {
             }
         );
         this.panel = panel;
+        this.webviewReady = false;
         this.lastPostedIdentity = null;
         this.lastSuccessfulSnapshot = null;
         this.pendingActions.clear();
@@ -343,22 +351,31 @@ export class StepLibraryPanel implements vscode.Disposable {
             ...(this.services.favoritesService?.favoriteItemIds(snapshot) ?? new Set<string>())
         ].sort();
         const identity = `${snapshot.viewIdentity}\0${insertionTarget.identity}\0${favoriteItemIds.join(',')}`;
-        if (!force && identity === this.lastPostedIdentity) {
+        const requested = this.webviewReady ? this.pendingReveal : undefined;
+        const scenarioLocation = requested?.location;
+        const revealItem = requested && (snapshot.items.find(item => item.definitionId === requested.id || item.id === requested.id)
+            ?? (scenarioLocation && snapshot.items.find(item => item.capturedLocation
+                && sameProjectDefinitionSource(item.capturedLocation.uri, scenarioLocation.uri)
+                && ['nested', 'export', 'main'].includes(item.sourceGroup)
+                && (item.sourceGroup !== 'export' || item.capturedLocation.range.start.line === scenarioLocation.range.start.line))));
+        if (!force && !revealItem && identity === this.lastPostedIdentity) {
             return;
         }
         if (rebindScenarioFileWatches) {
             this.disposeScenarioFileWatches();
         }
         this.lastPostedIdentity = identity;
-        await this.panel.webview.postMessage({
+        const posted = await this.panel.webview.postMessage({
             command: 'snapshot',
             snapshot,
             favoriteItemIds,
+            ...(revealItem ? { revealItemId: revealItem.id } : {}),
             insertionTarget: {
                 identity: insertionTarget.identity,
                 available: insertionTarget.available
             }
         });
+        if (posted && revealItem && this.pendingReveal === requested) { this.pendingReveal = undefined; }
     }
 
     private findItem(itemId: string): StepLibraryItem | undefined {
@@ -408,6 +425,7 @@ export class StepLibraryPanel implements vscode.Disposable {
     private async handleMessage(message: StepLibraryInboundMessage): Promise<void> {
         switch (message.command) {
             case 'ready':
+                this.webviewReady = true;
                 if (this.lastSuccessfulSnapshot) {
                     await this.postSnapshotIfChanged(this.lastSuccessfulSnapshot, true);
                 } else if (this.activeLoads === 0) {
@@ -853,15 +871,15 @@ export class StepLibraryPanel implements vscode.Disposable {
             builtIn: t('Vanessa built-in steps'),
             user: t('User steps'),
             export: t('Exported scenarios'),
-            nested: t('Nested scenarios'),
-            main: t('Main scenarios'),
-            process: t('Processes'),
-            mainScenarioDefinition: t('Main scenario'),
-            processDefinition: t('Process'),
+            nested: t('SPPR nested scenarios'),
+            main: t('SPPR main scenarios'),
+            process: t('SPPR processes'),
+            mainScenarioDefinition: t('SPPR main scenario'),
+            processDefinition: t('SPPR process'),
             builtInDefinition: t('Vanessa step'),
             userDefinition: t('User step'),
             exportDefinition: t('Export scenario'),
-            nestedDefinition: t('Nested scenario'),
+            nestedDefinition: t('SPPR nested scenario'),
             standaloneDefinition: t('Feature'),
             definitionType: t('Type'),
             standalone: t('Standalone features'),
@@ -991,9 +1009,9 @@ export class StepLibraryPanel implements vscode.Disposable {
                 <option value="relevance">${escapeHtml(labels.relevance)}</option>
                 <option value="alphabetical">${escapeHtml(labels.alphabetical)}</option>
             </select>
+            <button id="refreshButton" class="icon-button codicon codicon-refresh" type="button" title="${escapeHtml(labels.refresh)}" aria-label="${escapeHtml(labels.refresh)}"></button>
             <button id="createButton" class="icon-button codicon codicon-add" type="button" title="${escapeHtml(labels.create)}" aria-label="${escapeHtml(labels.create)}"></button>
             <button id="userStepLibrariesButton" class="icon-button codicon codicon-package" type="button" title="${escapeHtml(labels.userStepLibraries)}" aria-label="${escapeHtml(labels.userStepLibraries)}"></button>
-            <button id="refreshButton" class="icon-button codicon codicon-refresh" type="button" title="${escapeHtml(labels.refresh)}" aria-label="${escapeHtml(labels.refresh)}"></button>
         </header>
         <main class="library-grid">
             <aside id="categoryPane" class="pane category-pane" aria-label="${escapeHtml(labels.categories)}">

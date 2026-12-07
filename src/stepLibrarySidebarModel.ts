@@ -82,9 +82,9 @@ const SOURCE_LABELS: Readonly<Record<StepLibrarySourceGroup, string>> = Object.f
     builtIn: 'Vanessa built-in steps',
     user: 'User steps',
     export: 'Exported scenarios',
-    nested: 'Nested scenarios',
-    main: 'Main scenarios',
-    process: 'Processes',
+    nested: 'SPPR nested scenarios',
+    main: 'SPPR main scenarios',
+    process: 'SPPR processes',
     standalone: 'Standalone features'
 });
 

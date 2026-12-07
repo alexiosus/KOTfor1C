@@ -1,4 +1,4 @@
-﻿import { kotWindow } from './kotInteraction';
+﻿import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import { getTranslator } from './localization';
 import { getExtensionUri } from './appContext';
@@ -26,12 +26,13 @@ import {
 } from './projectDefinitionReferences';
 import JSZip = require('jszip');
 
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
+
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 function isAmbiguousScenarioName(catalog: ScenarioCatalog | null, name: string): boolean {
     return (catalog?.byName.get(name)?.length || 0) > 1;
 }
-
 /**
  * Открывает папку `files` текущего сценария в системном проводнике.
  */
@@ -707,7 +708,7 @@ export async function handleCreateFirstLaunchZip(context: vscode.ExtensionContex
 
         // --- 2. Рекурсивный обход папки и замена версии ---
         const zip = new JSZip();
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const firstLaunchFolderPath = (config.get<string>('paths.firstLaunchFolder') || '').trim();
         if (!firstLaunchFolderPath) {
             kotUi.showErrorMessage(
@@ -1375,24 +1376,9 @@ export function registerGherkinTableFormatting(context: vscode.ExtensionContext)
     context.subscriptions.push(
         vscode.languages.registerDocumentFormattingEditProvider({ scheme: 'file', language: 'feature' }, { provideDocumentFormattingEdits: edits }),
         vscode.workspace.onWillSaveTextDocument(event => {
-            if (isFeatureTableDocument(event.document) && vscode.workspace.getConfiguration('kotTestToolkit').get<boolean>('editor.autoAlignGherkinTablesOnSave', true)) {
+            if (isFeatureTableDocument(event.document) && workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('editor.autoAlignGherkinTablesOnSave', true)) {
                 event.waitUntil(Promise.resolve(edits(event.document)));
             }
         })
     );
-}
-
-/**
- * Обработчик команды открытия панели управления YAML параметрами
- */
-export async function handleOpenYamlParametersManager(context: vscode.ExtensionContext, tab?: unknown): Promise<void> {
-    const t = await getTranslator(getExtensionUri());
-    try {
-        const { YamlParametersManager } = await import('./yamlParametersManager.js');
-        const manager = YamlParametersManager.getInstance(context);
-        await manager.openYamlParametersPanel(tab === 'additional' ? 'additional' : 'build');
-    } catch (error) {
-        console.error('[Cmd:openYamlParametersManager] Error:', error);
-        kotUi.showErrorMessage(t('Error opening Compilation and run parameters: {0}', String(error)));
-    }
 }

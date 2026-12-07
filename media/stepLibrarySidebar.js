@@ -12,6 +12,7 @@
     let standaloneItems = [];
     const featureActions = globalThis.StepLibraryFeatureProtocol.createController({
         postMessage: message => vscode.postMessage(message),
+        beforeMenu: closeScenarioResourceContextMenu,
         getFeatures: () => standaloneItems,
         getItemActions: node => node.kind === 'definition' && node.itemId ? [
             { id: 'toggleFavorite', label: node.favorite ? loc.removeFavorite : loc.addFavorite },
@@ -53,10 +54,12 @@
     const resourceParentIdsByItem = new Map();
     const transferController = filesProtocol.createTransferController(message => vscode.postMessage(message));
     let scenarioResourceContextMenu = null;
+    let menuNode = null;
 
     function closeScenarioResourceContextMenu() {
         scenarioResourceContextMenu?.remove();
         scenarioResourceContextMenu = null;
+        menuNode = null;
     }
 
     function runScenarioResourceContextAction(actionId, node) {
@@ -90,8 +93,11 @@
         }
         event.preventDefault();
         event.stopPropagation();
+        const toggle = menuNode === node;
+        featureActions.closeMenu();
         closeScenarioResourceContextMenu();
-
+        if (toggle) { return; }
+        menuNode = node;
         const menu = document.createElement('div');
         menu.className = 'scenario-resource-context-menu';
         menu.setAttribute('role', 'menu');
@@ -131,8 +137,14 @@
         });
     }
 
+    document.documentElement?.addEventListener('pointerleave', () => {
+        closeScenarioResourceContextMenu(); featureActions.closeMenu();
+    });
+    document.addEventListener('contextmenu', () => {
+        closeScenarioResourceContextMenu(); featureActions.closeMenu();
+    });
     document.addEventListener('pointerdown', event => {
-        if (scenarioResourceContextMenu && !scenarioResourceContextMenu.contains(event.target)) {
+        if (event.button !== 2 && scenarioResourceContextMenu && !scenarioResourceContextMenu.contains(event.target)) {
             closeScenarioResourceContextMenu();
         }
     });
@@ -251,24 +263,19 @@
         return button;
     }
 
-    function nodeIconName(node) {
+    function nodeIconName(node, expanded) {
         if (node.definitionType) {
-            return { process: 'list-ordered', mainScenario: 'file', standaloneFeature: 'file-code', builtInStep: 'extensions',
-                userStep: 'symbol-method', exportScenario: 'package', nestedScenario: 'references' }[node.definitionType] || 'symbol-method';
+            return { process: 'list-ordered', mainScenario: 'code', standaloneFeature: 'file-code', builtInStep: 'extensions',
+                userStep: 'symbol-method', exportScenario: 'symbol-method', nestedScenario: 'code' }[node.definitionType] || 'symbol-method';
         }
-        if (node.featureId) { return 'file'; }
+        if (node.featureId || node.kind === 'feature') { return 'file-code'; }
         if (node.id === 'favorites') {
             return 'star-full';
         }
-        if (node.kind === 'category') {
-            return 'folder';
-        }
-        if (node.kind === 'directory' || node.kind === 'attachments') {
-            return 'folder';
-        }
-        if (node.kind === 'file' || node.kind === 'feature') {
-            return 'file';
-        }
+        if (node.kind === 'category' || node.kind === 'directory') { return expanded ? 'folder-opened-compact' : 'folder-compact'; }
+        if (node.kind === 'attachments') { return 'attach'; }
+        if (node.kind === 'file') { return 'file'; }
+        if (node.kind === 'featureScenario') { return 'symbol-method'; }
         if (node.kind === 'more') {
             return 'ellipsis';
         }
@@ -369,7 +376,9 @@
         {
             const nodeIcon = document.createElement('span');
             nodeIcon.className = 'step-node-icon';
-            nodeIcon.appendChild(createIcon(nodeIconName(node)));
+            const glyph = createIcon(nodeIconName(node, expanded));
+            if (node.kind !== 'sourceGroup' && node.definitionType !== 'userStep') { glyph.classList.add('kot-tree-type-icon'); }
+            nodeIcon.appendChild(glyph);
             row.appendChild(nodeIcon);
         }
 
@@ -444,7 +453,8 @@
             if (node.definitionType === 'userStep') {
                 featureActions.appendMenuButton(actions, node, 'kot-icon-button step-action');
             } else if (node.navigable === true) {
-                actions.appendChild(createActionButton('openDefinition', 'go-to-file', loc.openDefinition, node));
+                actions.appendChild(createActionButton('openDefinition', ['mainScenario', 'nestedScenario'].includes(node.definitionType) ? 'edit-code'
+                    : node.definitionType === 'exportScenario' ? 'symbol-method-arrow' : 'go-to-file', loc.openDefinition, node));
             }
         } else if (node.kind === 'feature' && node.itemId) {
             actions.appendChild(createResourceActionButton(
@@ -462,7 +472,7 @@
                 actions.appendChild(createResourceActionButton('renameScenarioFile', 'edit', loc.renameAttachment || 'Rename attachment', node));
                 actions.appendChild(createResourceActionButton(
                     'openScenarioFile',
-                    'link-external',
+                    'go-to-file',
                     loc.openExternally,
                     node
                 ));
@@ -490,6 +500,7 @@
         }
         const branch = document.createElement('div');
         branch.className = 'step-branch';
+        branch.style.setProperty('--step-depth', String(node.depth));
         branch.dataset.nodeId = node.id;
         branch.appendChild(makeRow(node, parentId));
         fragment.appendChild(branch);

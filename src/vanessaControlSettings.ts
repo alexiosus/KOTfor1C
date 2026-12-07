@@ -3,7 +3,8 @@ import { getVanessaParameterAliases } from './vanessaLaunchJson';
 
 export interface VanessaSetting {
     readonly key: string; readonly path: string; readonly synonym: string; readonly current: string;
-    readonly hint?: string; readonly editable?: boolean; readonly settable: boolean; readonly password_mode?: boolean;
+    readonly kind?: string; readonly hint?: string; readonly editable?: boolean; readonly settable: boolean; readonly password_mode?: boolean;
+    readonly json_key?: string; readonly apply_supported?: boolean;
     readonly allowed_values?: readonly unknown[];
     readonly type?: string; readonly current_present?: boolean; readonly requires_restart?: boolean;
 }
@@ -25,8 +26,9 @@ export function parseVanessaSettings(reply: unknown): VanessaSettingsReply {
 }
 export class VanessaRuntimeSettings {
     constructor(private readonly request: (name: 'get_va_settings' | 'manage_va_settings', args: Record<string, unknown>) => Promise<unknown>) {}
-    async list(query = ''): Promise<VanessaSettingsReply> {
-        return parseVanessaSettings(await this.request('get_va_settings', { action: 'list', query, limit: 0, format: 'json' }));
+    async list(query = '', includeAllowedValues = false): Promise<VanessaSettingsReply> {
+        return parseVanessaSettings(await this.request('get_va_settings', { action: 'list', query, limit: 0, format: 'json',
+            ...(includeAllowedValues ? { include_allowed_values: true } : {}) }));
     }
     async get(key: string): Promise<VanessaSettingsReply> {
         return parseVanessaSettings(await this.request('get_va_settings', { action: 'get', key, format: 'json' }));

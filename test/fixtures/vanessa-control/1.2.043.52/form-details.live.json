@@ -1,0 +1,179 @@
+{
+  "elements": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Анализ текущей формы\n\n## Элементы формы\n```text\n- KOTMcpPermissions [] {Tested client application window} {Видимость:No}\n-- KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] {Tested form} {Видимость:No}\n--- Command bar [FormCommandBar] {Tested form group} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Customize form... [FormCustomizeForm] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Help [FormHelp] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Generate [FormCreateBasedOn] {Tested form group} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- FixtureText [FixtureText] {Tested form field} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- Fixture link [FixtureLink] {Tested form decoration} {Видимость:Yes} {Видимость с учетом родителей:No}\n---  [HiddenGroup] {Tested form group} {Видимость:No}\n---- FixtureText [HiddenText] {Tested form field} {Видимость:No}\n--- Duplicate caption [FixtureLeft] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- Duplicate caption [FixtureRight] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n```"
+      }
+    ]
+  },
+  "active": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Активный элемент формы\n\n## Контекст\n- Клиент тестирования: KOTStage5Client\n- Окно: KOTMcpPermissions\n- Тип окна: обычное\n- Форма: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings]\n\n## Активный элемент\n- Состояние: в фокусе\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Тип: Tested form field\n- Вид: Input field\n- Таблица: —\n- Колонка: —\n- Строка: —\n\n## Идентификатор\n`ExternalDataProcessor.KOTMcpPermissions.Form.Settings/FixtureText`\n\n```json\n{\"client\":\"KOTStage5Client\",\"window\":\"KOTMcpPermissions\",\"window_kind\":\"form\",\"state\":\"focused\",\"form\":{\"name\":\"ExternalDataProcessor.KOTMcpPermissions.Form.Settings\",\"caption\":\"KOTMcpPermissions\"},\"element\":{\"name\":\"FixtureText\",\"caption\":\"FixtureText\",\"type\":\"Tested form field\",\"view\":\"Input field\"},\"table\":null,\"column\":null,\"row\":null,\"edit_text_requested\":false,\"edit_text\":null,\"edit_text_available\":false,\"element_id\":\"ExternalDataProcessor.KOTMcpPermissions.Form.Settings/FixtureText\",\"note\":null}\n```"
+      }
+    ]
+  },
+  "element": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Example\n- Представление: Example\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: нет"
+      }
+    ]
+  },
+  "hidden": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: HiddenText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Example\n- Представление: Example\n\n## Состояние\n\n- Доступность: нет\n- Видимость: нет\n- Эффективная видимость: нет\n- ТолькоПросмотр: да"
+      }
+    ]
+  },
+  "findName": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Найдено элементов: 1\n\n- FixtureText [FixtureText] (Tested form field, Вид: Input field)\n  Родитель: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] (Tested form)\n  Видимость: да; с учетом родителей: да"
+      }
+    ]
+  },
+  "findTitle": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Найдено элементов: 1\n\n- Help [FormHelp] (Tested form button, Вид: Command bar button)\n  Родитель: Command bar [FormCommandBar] (Tested form group)\n  Видимость: да; с учетом родителей: да"
+      }
+    ]
+  },
+  "findVisible": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Найдено элементов: 1\n\n- FixtureText [FixtureText] (Tested form field, Вид: Input field)\n  Родитель: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] (Tested form)\n  Видимость: да; с учетом родителей: да"
+      }
+    ]
+  },
+  "findDuplicate": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Найдено элементов: 2\n\n- Duplicate caption [FixtureLeft] (Tested form button, Вид: Common button)\n  Родитель: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] (Tested form)\n  Видимость: да; с учетом родителей: да\n- Duplicate caption [FixtureRight] (Tested form button, Вид: Common button)\n  Родитель: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] (Tested form)\n  Видимость: да; с учетом родителей: да"
+      }
+    ]
+  },
+  "suggestions": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Шаги элемента формы\n\n## Контекст\n- Клиент тестирования: KOTStage5Client\n- Окно: KOTMcpPermissions\n- Форма: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings]\n- Элемент: FixtureText [FixtureText] (Tested form field, Вид: Input field)\n- Режим: suggestions\n- Язык шагов: en\n- Источник элемента: element_name\n- Активный элемент до: FixtureText\n- Активный элемент после: FixtureText\n- Контекст изменился: нет\n\n## Шаги\n```gherkin\nThen \"FixtureText\" form attribute became equal to \"Example\"\nThen the form attribute named \"FixtureText\" became equal to \"Example\"\n\nAnd the attribute named \"FixtureText\" presentation became equal to \"Example\"\n\nAnd I wait \"Example\" value of the attribute named \"FixtureText\" for 60 seconds\n\nAnd I save the value of the field named \"FixtureText\" as \"FixtureText\"\nAnd I input \"Example\" text in the field named \"FixtureText\"\nAnd I input \"FixtureText\" variable value in the field named \"FixtureText\"\n\nAnd I activate \"FixtureText\" field\nAnd I activate the field named \"FixtureText\"\n\n```"
+      }
+    ]
+  },
+  "checks": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Шаги элемента формы\n\n## Контекст\n- Клиент тестирования: KOTStage5Client\n- Окно: KOTMcpPermissions\n- Форма: KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings]\n- Элемент: FixtureText [FixtureText] (Tested form field, Вид: Input field)\n- Режим: checks\n- Язык шагов: en\n- Источник элемента: element_name\n- Активный элемент до: FixtureText\n- Активный элемент после: FixtureText\n- Контекст изменился: нет\n\n## Шаги\n```gherkin\n\tThen the form attribute named \"FixtureText\" became equal to \"Example\"\n\n```"
+      }
+    ]
+  },
+  "buttonCounts": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Анализ текущей формы\n\n## Элементы формы\n```text\n- KOTMcpPermissions [] {Tested client application window} {Видимость:No}\n-- KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] {Tested form} {Видимость:No}\n--- Command bar [FormCommandBar] {Tested form group} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Customize form... [FormCustomizeForm] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Help [FormHelp] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- Duplicate caption [FixtureLeft] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- Duplicate caption [FixtureRight] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n```"
+      }
+    ]
+  },
+  "buttonName": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Кнопка 'FixtureRight' была успешно нажата.\nЗаголовок активного окна: KOTMcpPermissions\n\n## Активный элемент шапки формы:\nИмя: FixtureRight\nЗаголовок: Duplicate caption"
+      }
+    ]
+  },
+  "buttonTitle": {
+    "content": [
+      {
+        "type": "text",
+        "text": "ACTION_FAILED: Ошибка: Не получилось однозначно найти кнопку по заголовку 'Duplicate caption': среди видимых и доступных кнопок найдено - 2.\nЧто делать: Укажите внутреннее имя нужной кнопки в параметре element_name; список кнопок: find_form_elements или get_form_analysis (format='buttons'). Для кнопки таблицы укажите table_name.\nДетали:\n- 'FixtureLeft' (Duplicate caption)\n- 'FixtureRight' (Duplicate caption)\nАктивное окно: KOTMcpPermissions\nФорма: ExternalDataProcessor.KOTMcpPermissions.Form.Settings\nАктивный элемент: FixtureRight (Tested form button)"
+      }
+    ],
+    "isError": true
+  },
+  "afterName": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Right\n- Представление: Right\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: нет"
+      }
+    ]
+  },
+  "afterTitle": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Right\n- Представление: Right\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: нет"
+      }
+    ]
+  },
+  "panels": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Панели командного интерфейса\n\nСтабильные имена панелей не найдены. Адресация по стабильным именам доступна начиная с 8.5.5; на 8.5.5 проверьте, что панели командного интерфейса включены."
+      }
+    ]
+  },
+  "actions": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Выполнение последовательности действий\n\nВсего действий: 1\n\n1 input_text FixtureText=Prepared ok\nТекст 'Prepared' был успешно введен в поле 'FixtureText'.\n\n# Все действия выполнены успешно"
+      }
+    ]
+  },
+  "afterActions": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Prepared\n- Представление: Prepared\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: нет"
+      }
+    ]
+  },
+  "elementsVisible": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Анализ текущей формы\n\n## Элементы формы\nНет данных."
+      }
+    ]
+  },
+  "hyperlinkDetails": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureLink\n- Заголовок: Fixture link\n- Вид: Label\n- Тип: Tested form decoration\n\n## Значение элемента формы\n\n- Значение: Fixture link\n- Представление: Fixture link\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: да"
+      }
+    ]
+  },
+  "hyperlink": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Самостоятельная гиперссылка 'FixtureLink' (вид: Label) была успешно нажата.\nЗаголовок активного окна: KOTMcpPermissions\n\n## Активный элемент шапки формы:\nИмя: FixtureLink\nЗаголовок: Fixture link"
+      }
+    ]
+  },
+  "afterLink": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Данные элемента формы\n\n## Основная информация\n\n- Имя: FixtureText\n- Заголовок: FixtureText\n- Вид: Input field\n- Тип: Tested form field\n\n## Значение элемента формы\n\n- Значение: Link\n- Представление: Link\n\n## Состояние\n\n- Доступность: да\n- Видимость: да\n- Эффективная видимость: да\n- ТолькоПросмотр: нет"
+      }
+    ]
+  }
+}

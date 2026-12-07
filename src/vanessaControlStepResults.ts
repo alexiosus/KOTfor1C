@@ -1,6 +1,6 @@
 import { collectGherkinExecutableLines } from './gherkinAnnotations';
 import { vanessaFormReplyText } from './vanessaControlForms';
-import { readVanessaStructuredReply, sameVanessaFeaturePath } from './vanessaControlProtocol';
+import { readVanessaMarkdownResultRows, readVanessaStructuredReply, sameVanessaFeaturePath } from './vanessaControlProtocol';
 export interface VanessaExecutionLine { readonly lineNumber: number; readonly status: 'running' | 'passed' | 'failed' | 'stopped' | 'unknown' | 'skipped' }
 export interface VanessaResultStepSource { readonly lineNumber: number; readonly text: string }
 export interface VanessaResultSourceMap {
@@ -34,15 +34,14 @@ export function mapVanessaStepResults(reply: unknown, source: string, firstLine 
     if (!text.startsWith('# Результаты тестов\n')) { return []; }
     const parts = text.split(/\n## (?:Шаги|Steps) \(/u);
     if (parts.length !== 2) { return []; }
-    const count = /^([1-9]\d*)\)\n/u.exec(parts[1])?.[1];
-    const rows = [...parts[1].matchAll(/^([1-9]\d*)\. ([^\n]+) → \*\*(Success|Failed|Broken|Pending|Skipped)\*\*(?: \([^\n]* (?:мс|ms)\))?$/gmu)];
-    if (!count || Number(count) !== rows.length || rows.length > 10_000 || rows.some((row, index) => Number(row[1]) !== index + 1)) { return []; }
+    const rows = readVanessaMarkdownResultRows(parts[1]);
+    if (!rows.length || rows.length > 10_000) { return []; }
     const headers = source.split(/\r\n|\n|\r/u).flatMap((line, index) => {
         const match = /^\s*(?:Scenario(?: Outline)?|Сценарий|Структура сценария):\s*(.+)$/iu.exec(line);
         return match ? [{ line: index + 1, name: match[1].trim() }] : [];
     });
     const key = (value: string) => value.trim().replace(/^\*\s*/u, '');
-    const ordered = rows.map(row => key(row[2]));
+    const ordered = rows.map(row => key(row.name));
     const backgroundEnd = headers[0]?.line ?? 0;
     const allLines = (expandedSteps ?? collectGherkinExecutableLines({ text: source, uri: 'file:///runtime.feature', language: /^# language: ru$/mu.test(source) ? 'ru' : 'en' }))
         .filter(line => line.lineNumber >= firstLine || line.lineNumber < backgroundEnd);
@@ -78,10 +77,10 @@ export function mapVanessaStepResults(reply: unknown, source: string, firstLine 
     }
     const statuses = new Map<number, VanessaExecutionLine['status']>();
     for (const [index, row] of rows.entries()) {
-        const candidates = byText.get(key(row[2]));
+        const candidates = byText.get(key(row.name));
         const target = earliest && latest && earliest[index] === latest[index] ? earliest[index] : candidates?.length === 1 ? candidates[0] : undefined;
         if (target === undefined) { continue; }
-        const status = row[3] === 'Success' ? 'passed' : row[3] === 'Broken' ? 'stopped' : row[3] === 'Pending' ? 'unknown' : row[3] === 'Skipped' ? 'skipped' : 'failed';
+        const status = row.status === 'Success' ? 'passed' : row.status === 'Broken' ? 'stopped' : row.status === 'Pending' ? 'unknown' : row.status === 'Skipped' ? 'skipped' : 'failed';
         if (statuses.get(target) !== 'failed') { statuses.set(target, status); }
     }
     const byLine = new Map<number, (VanessaExecutionLine['status'] | undefined)[]>();

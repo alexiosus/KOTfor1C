@@ -15,6 +15,14 @@ test('maps completed rows from .45 with the English interface', () => {
     assert.deepEqual(mapVanessaStepResults(result, source), [{ lineNumber: 4, status: 'passed' }]);
 });
 
+test('maps .47 Markdown rows with source metadata without trusting the printed line as an editor position', () => {
+    const source = 'Feature: Own\nScenario: Own\n  Given ready\n  Then check\n';
+    const result = reply('1. Given ready → **Success** (1 мс) [Строка 30, id 7]\n2. Then check → **Failed** [id 8]');
+    assert.deepEqual(mapVanessaStepResults(result, source), [
+        { lineNumber: 3, status: 'passed' }, { lineNumber: 4, status: 'failed' }
+    ]);
+});
+
 test('skipped rows do not discard the successful and failed rows of the same run', () => {
     const source = '# language: en\nFeature: Own\nScenario: Own\n  And Delay 0\n  And own assertion\n  And later step\n';
     const result = { content: [{ type: 'text', text: '# Результаты тестов\n\n- Статус: Failed\n\n## Шаги (3)\n' +

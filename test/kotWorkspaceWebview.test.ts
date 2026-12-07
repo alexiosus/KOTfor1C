@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
+const datasetKey = (key: string) => key.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase());
+
 /** Minimal DOM boundary; the unmodified webview script owns handlers, requests and status updates. */
 class Element {
     children: Element[] = [];
@@ -18,7 +20,8 @@ class Element {
     set innerHTML(html: string) {
         this.children = [...html.matchAll(/<\w+\b([^>]*)>/gu)].map(([, attributes]) => {
             const element = new Element(attributes.match(/\bid="([^"]+)"/u)?.[1]);
-            for (const [, key, value] of attributes.matchAll(/data-([\w-]+)="([^"]*)"/gu)) { element.dataset[key] = value; }
+            for (const [, key, value] of attributes.matchAll(/data-([\w-]+)="([^"]*)"/gu)) { element.dataset[datasetKey(key)] = value; }
+            element.value = attributes.match(/\bvalue="([^"]*)"/u)?.[1] ?? '';
             return element;
         });
     }
@@ -27,13 +30,13 @@ class Element {
     removeAttribute(key: string) { this.attributes.delete(key); }
     querySelectorAll(selector: string): Element[] {
         const key = selector.match(/^\[data-([\w-]+)\]$/u)?.[1];
-        return this.children.flatMap(child => [...(key && Object.hasOwn(child.dataset, key) ? [child] : []), ...child.querySelectorAll(selector)]);
+        return this.children.flatMap(child => [...(key && Object.hasOwn(child.dataset, datasetKey(key)) ? [child] : []), ...child.querySelectorAll(selector)]);
     }
     querySelector(): null { return null; }
 }
 
 async function fixture(setup: boolean | 'editor' | 'settings' | 'inspection' = false, editorDraft: Record<string, unknown> = {}, savedState: Record<string, unknown> = {}) {
-    const roots = ['content', 'notice', 'brand', 'navigation', 'section-navigation', 'section-select', 'navigation-actions'].map(id => new Element(id));
+    const roots = ['content', 'notice', 'brand', 'workspace-profile', 'navigation', 'section-navigation', 'section-select', 'navigation-actions'].map(id => new Element(id));
     const find = (id: string, elements = roots): Element | undefined => elements.find(node => node.id === id) ?? elements.map(node => find(id, node.children)).find(Boolean);
     let receive!: (event: { data: unknown }) => void;
     const messages: Array<{ id: string; type: string; folder?: string; action?: string }> = [];
@@ -68,10 +71,9 @@ async function fixture(setup: boolean | 'editor' | 'settings' | 'inspection' = f
         return { click: () => find('next')!.onclick!(), respond, messages, notice: find('notice')!, content: find('content')!, workbench, find,
             send: async (data: unknown) => { receive({ data }); await flush(); } };
     }
-    receive({ data: { type: 'boot', view: 'settings', folder: '', folders: [], model } });
-    const settings = messages.find(message => message.type === 'settings')!;
-    receive({ data: { type: 'response', id: settings.id, data: [] } }); await flush();
-    roots.find(node => node.id === 'navigation')!.querySelectorAll('[data-view]').find(button => button.dataset.view === 'help')!.onclick!();
+    receive({ data: { type: 'boot', view: 'setup', folder: '', folders: [], model,
+        progress: { step: 4, draft: {} } } });
+    await flush();
     const click = () => find('show-tool')!.onclick!();
     async function respond(id: string, error?: string, data?: unknown) { receive({ data: { type: 'response', id, error, data } }); await flush(); }
     return { click, respond, messages, notice: find('notice')!, content: find('content')!, workbench, find,
@@ -84,6 +86,52 @@ test('AI connection button invokes the registered setup action without asking fo
     const request = h.messages.find(message => message.type === 'action');
     assert.equal((request as unknown as { action: string }).action, 'agent');
     await h.respond(request!.id);
+});
+
+test('settings switch profiles from the compact sidebar control', async () => {
+    const h = await fixture('settings');
+    await h.send({ type: 'boot', view: 'settings', folder: 'file:///project', folders: [{ id: 'file:///project' }],
+        supportsProfiles: true, profiles: { activeProfileId: 'first', profiles: [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }] },
+        model: { strings: {}, settings: [], sections: [{ id: 'editor', title: 'Editor' }] } });
+    const sidebar = h.find('workspace-profile')!;
+    const select = sidebar.children.find(node => node.id === 'settings-profile')!;
+    const manage = sidebar.children.find(node => node.id === 'settings-manage-profiles')!;
+    assert.ok(select && manage);
+    assert.equal(sidebar.hidden, false);
+    select.value = 'second';
+    void select.onchange!();
+    const switching = h.messages.findLast(message => message.type === 'profile')!;
+    assert.equal((switching as typeof switching & { value: string }).value, 'second');
+    await h.respond(switching.id);
+    void manage.onclick!();
+    const manageRequest = h.messages.findLast(message => message.type === 'profile')!;
+    assert.notEqual(manageRequest.id, switching.id);
+    assert.equal('value' in manageRequest, false);
+    await h.respond(manageRequest.id);
+});
+
+test('project catalog entries can be added, edited and removed in the project draft', async () => {
+    const h = await fixture('settings');
+    const key = 'kotTestToolkit.catalogs.projects';
+    await h.send({ type: 'boot', view: 'settings', folder: 'file:///project', folders: [{ id: 'file:///project' }],
+        model: { strings: {}, sections: [{ id: 'editor', title: 'Editor' }], settings: [{ key, label: 'Projects', section: 'editor',
+            editor: 'string-list', type: 'array', default: [], description: 'Project names' }] } });
+    await h.respond(h.messages.findLast(message => message.type === 'settings')!.id, undefined,
+        [{ key, value: ['First'], token: 'project-list-token', editScope: 'folder' }]);
+    assert.equal(h.find('manage-platforms'), undefined);
+    const add = h.content.querySelectorAll('[data-add-setting-list]')[0];
+    const operation = add.onclick!();
+    const prompt = h.messages.findLast(message => message.type === 'pickListEntry')!;
+    await h.respond(prompt.id, undefined, 'Second'); await operation;
+    const latestDraft = () => JSON.parse(JSON.stringify((h.messages.findLast(message => message.type === 'draft') as any).data[0]));
+    assert.deepEqual(latestDraft().value, ['First', 'Second']);
+    assert.equal(latestDraft().scope, 'folder');
+    const first = h.content.querySelectorAll('[data-setting-list-entry]')[0];
+    first.value = 'Renamed'; first.onchange!();
+    assert.deepEqual(latestDraft().value, ['Renamed', 'Second']);
+    h.content.querySelectorAll('[data-remove-setting-list]')[1].onclick!();
+    assert.deepEqual(latestDraft().value, ['Renamed']);
+    assert.ok(!h.messages.some(message => message.type === 'applySettings'));
 });
 
 test('restoring the removed AI settings section opens the testing agent section', async () => {

@@ -21,6 +21,7 @@ export interface VanessaManagedRunPorts {
     applySettings?(settings: VanessaManagedRunSettings, generation: number, isCurrent: () => boolean, filePath: string):
         Promise<{ applied: boolean; offerRestore?: () => void }>;
     start(launch: VanessaManagedRunRequest['launch']): Promise<boolean>;
+    beforeRun?(request: VanessaManagedRunRequest, configured?: VanessaManagedRunSettings): Promise<boolean>;
     run(filePath: string, sourceText: string, isCurrent: () => boolean, breakpointLines?: readonly number[]): Promise<Exclude<VanessaManagedRunResult, 'cancelled'>>;
 }
 
@@ -30,6 +31,7 @@ export class VanessaManagedRun {
     /** Includes explicit current-settings consent; it is not evidence that VAParams was applied. */
     private accepted?: { readonly generation: number; readonly configurationKey: string };
     constructor(private readonly ports: VanessaManagedRunPorts) {}
+    forgetAcceptedSettings(): void { this.accepted = undefined; }
     async run(request: VanessaManagedRunRequest): Promise<VanessaManagedRunResult> {
         if (this.busy) { throw new Error('Vanessa is busy. Wait for the current command.'); }
         const check = () => { if (!request.isCurrent()) { throw new Error('The test artifact changed. Run the test again.'); } };
@@ -58,6 +60,8 @@ export class VanessaManagedRun {
                 reuse = choice === 'current' || applied;
             }
             if (!reuse && !await this.ports.start(async port => { check(); return request.launch(port); })) { return 'cancelled'; }
+            check();
+            if (reuse && this.ports.beforeRun && !await this.ports.beforeRun(request, applied ? request.settings : undefined)) { return 'cancelled'; }
             check();
             const activeGeneration = this.ports.currentGeneration?.();
             if (!applied && activeGeneration !== undefined && request.configurationKey !== undefined) {

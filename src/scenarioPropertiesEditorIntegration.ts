@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import { editorActionsAreEnabled } from './editorActionControls';
 import * as vscode from 'vscode';
 import { ScenarioYamlEditor, ScenarioYamlFoldingProvider } from './scenarioYamlEditor';
@@ -6,6 +6,8 @@ import { ScenarioPropertiesPanel } from './scenarioPropertiesPanel';
 import { createScenarioPropertiesActions, type ScenarioPropertiesActionOptions } from './scenarioPropertiesActions';
 import { isScenarioYamlFile, isProcessYamlFile } from './yamlValidator';
 import type { Translator } from './localization';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -20,7 +22,8 @@ export function registerScenarioPropertiesEditor(context: vscode.ExtensionContex
     context.subscriptions.push(vscode.languages.registerFoldingRangeProvider([
         { pattern: '**/*.yaml', scheme: 'file' }, { pattern: '**/*.yml', scheme: 'file' }
     ], new ScenarioYamlFoldingProvider()));
-    context.subscriptions.push(panel, vscode.commands.registerCommand(SCENARIO_PROPERTIES_EDITOR_COMMAND, async (target?: unknown) => {
+    context.subscriptions.push(panel, vscode.commands.registerCommand('kotTestToolkit.closeScenarioProperties', () => panel.close()),
+        vscode.commands.registerCommand(SCENARIO_PROPERTIES_EDITOR_COMMAND, async (target?: unknown) => {
         try {
             const value = target && typeof target === 'object' && 'uri' in target ? (target as { uri: unknown }).uri : target;
             const uri = typeof value === 'string' ? vscode.Uri.parse(value)
@@ -33,11 +36,11 @@ export function registerScenarioPropertiesEditor(context: vscode.ExtensionContex
     context.subscriptions.push(vscode.languages.registerCodeLensProvider([
         { pattern: '**/*.yaml', scheme: 'file' }, { pattern: '**/*.yml', scheme: 'file' }
     ], {
-        onDidChangeCodeLenses: listener => vscode.workspace.onDidChangeConfiguration(event => {
+        onDidChangeCodeLenses: listener => workspaceSettings.onDidChangeConfiguration(event => {
             if (['editor.showActionButtons', 'editor.showYamlActionButtons'].some(key => event.affectsConfiguration('kotTestToolkit.' + key))) { listener(); }
         }),
         provideCodeLenses(document: vscode.TextDocument) {
-            if (!editorActionsAreEnabled(document.uri.toString(), vscode.workspace.getConfiguration('kotTestToolkit', document.uri))) { return []; }
+            if (!editorActionsAreEnabled(document.uri.toString(), workspaceSettings.getConfiguration('kotTestToolkit', document.uri))) { return []; }
             if (!isScenarioYamlFile(document) && !isProcessYamlFile(document)) { return []; }
             const lenses = [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
                 title: t('Edit scenario and properties'),

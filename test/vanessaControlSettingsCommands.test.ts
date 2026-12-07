@@ -4,19 +4,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { VanessaRuntimeSettings } from '../src/vanessaControlSettings';
+import { VanessaRuntimeSettings, type VanessaSetting } from '../src/vanessaControlSettings';
 import type { VanessaSettingsProfileSource } from '../src/vanessaControlSettingsCommands';
+import { applyAdditionalVanessaParameters } from '../src/vanessaLaunchJson';
+import { VANESSA_PARAMETER_CATALOG } from '../src/vanessaParameterCatalog.generated';
 
-function harness(action: string, options: { cancel?: boolean; changeSession?: boolean; previewError?: boolean; legacy?: boolean; readOnly?: boolean } = {}) {
+function harness(action: string, options: { cancel?: boolean; changeSession?: boolean; previewError?: boolean; legacy?: boolean; readOnly?: boolean;
+    items?: readonly VanessaSetting[] } = {}) {
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const reports: unknown[] = []; const errors: string[] = []; const commands: unknown[][] = []; const menus: any[][] = [];
     let confirms = 0; let fileDialogs = 0;
-    const snapshot = { generation: 1, capabilities: { settingsRead: { supported: !options.legacy }, settingsWrite: { supported: !options.readOnly } } };
+    const snapshot = { generation: 1, status: 'ready', capabilities: {
+        settingsRead: { supported: !options.legacy }, settingsWrite: { supported: !options.readOnly },
+        variablesRead: { supported: false }, variablesWrite: { supported: false }
+    } };
     const settings = new VanessaRuntimeSettings(async (tool, args) => {
         calls.push({ tool, args });
         return { content: [{ type: 'text', text: JSON.stringify({ ok: !options.previewError || !args.dry_run,
             revision: args.dry_run ? 8 : 7, errors: options.previewError && args.dry_run ? ['Unsupported value'] : [], warnings: [],
-            out_of_scope: ['GlobalVars'], ignored: [], changed: [], applied: [], dry_run: args.dry_run }) }] };
+            out_of_scope: ['GlobalVars'], ignored: [], changed: [], applied: args.action === 'set' ? ['Logging.Enabled'] : [], dry_run: args.dry_run,
+            items: options.items ?? [
+                { key: 'Enabled', path: 'Logging.Enabled', synonym: 'Logging', json_key: 'LogEnabled', hint: 'Write a log', current: 'Истина', type: 'boolean', current_present: true, settable: true, apply_supported: true },
+                { key: 'Password', path: 'Auth.Password', current: 'hidden', type: 'string', current_present: true, editable: true, settable: true }
+            ] }) }] };
     });
     let run!: (source?: VanessaSettingsProfileSource) => Promise<void>;
     const vscode = {
@@ -59,12 +69,103 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
         } }; }
         return require(name);
     } });
-    module.exports.registerVanessaSettingsCommands({ subscriptions: [] }, { snapshot,
+    const session = { snapshot,
         withSettingsControl: (work: (settings: VanessaRuntimeSettings) => Promise<unknown>, current: () => boolean) => {
             assert.ok(current()); return work(settings);
-        } }, async () => true);
-    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs };
+        } };
+    module.exports.registerVanessaSettingsCommands({ subscriptions: [] }, session, async () => true);
+    const inline = new module.exports.VanessaParametersSession({ subscriptions: [] }, session, async () => true);
+    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs, inline, snapshot };
 }
+
+test('inline settings write against the captured revision and copy only transferable values', async () => {
+    const h = harness('edit');
+    const current = await h.inline.read();
+    assert.equal(current.rows.length, 1);
+    assert.equal(current.rows[0].valueKind, 'boolean');
+    assert.equal(current.rows[0].value, 'true');
+    assert.equal(current.rows[0].editable, true);
+    assert.equal(current.rows[0].hint, 'Write a log');
+    assert.equal(current.rows[0].jsonKey, 'LogEnabled');
+    assert.equal(h.calls[0].args.include_allowed_values, true);
+    const values = h.inline.copy(current.generation, current.revision, ['parameter:Logging.Enabled', 'parameter:Auth.Password']);
+    assert.deepEqual(JSON.parse(JSON.stringify(values.additionalVanessaParameters)),
+        [{ key: 'Logging.Enabled', value: 'true', valueKind: 'boolean', overrideExisting: true }]);
+    await h.inline.set(current.generation, current.revision, 'parameter:Logging.Enabled', 'false');
+    assert.equal(h.calls.at(-1)?.args.key, 'Logging.Enabled');
+    assert.equal(h.calls.at(-1)?.args.expected_revision, current.revision);
+    assert.equal(h.calls.at(-1)?.args.expected_current_value, 'Истина');
+    h.snapshot.generation++;
+    await assert.rejects(h.inline.set(current.generation, current.revision, 'parameter:Logging.Enabled', 'false'), /session changed/u);
+});
+
+test('transferring one profile value keeps unrelated CI settings in the current session', async () => {
+    const h = harness('applyProfile');
+    await h.inline.applyProfile('{"Logging":{"Enabled":false}}', path.resolve('project'), {}, () => true, true);
+    const requests = h.calls.filter(call => call.args.action === 'apply');
+    assert.deepEqual(requests.map(call => call.args.preserve_ci_flags), [true, true]);
+});
+
+test('session settings explain fields using Vanessa classifications and preserve explicit hints', async () => {
+    const item = (key: string, kind?: string, hint?: string): VanessaSetting => ({
+        key, path: key, synonym: key, current: '', type: 'unknown', settable: false, apply_supported: false, kind, hint
+    });
+    const h = harness('edit', { items: [
+        item('ЗначениеНаСервере', 'service'), item('ИдетВыполнениеСценариев', 'service', '   '),
+        item('ЗакрытьФормуПослеВыполненияОбработки', 'launch_only'),
+        item('КаталогФич', 'read_only', 'Use the feature tools.'), item('Unclassified')
+    ] });
+    const snapshot = await h.inline.read();
+    assert.deepEqual(Array.from(snapshot.rows, (row: { hint?: string }) => row.hint), [
+        'Internal field of the current Vanessa Automation session.', 'Internal field of the current Vanessa Automation session.',
+        'Parameter read when Vanessa Automation starts.', 'Use the feature tools.', undefined
+    ]);
+});
+
+test('localized Vanessa numbers can be copied as JSON numbers and retain the raw revision comparison value', async () => {
+    const numeric = (key: string, current: string, fieldPath = key): VanessaSetting => ({
+        key, path: fieldPath, synonym: key, current, type: 'number', settable: true, apply_supported: true
+    });
+    const interval = 'ВыполнениеСценариев.ИнтервалВыполненияШагаЗаданныйПользователем';
+    const h = harness('edit', { items: [
+        numeric('ПорогПоискаКартинки', '0,99'), numeric('ПортСервераMCP', '9 874'),
+        numeric('ИнтервалВыполненияШагаЗаданныйПользователем', '0,1', interval),
+        numeric('Grouped', '-1\u00A0234\u202F567,25'), numeric('Ambiguous', '1,234'), numeric('Malformed', '1 2')
+    ] });
+    const snapshot = await h.inline.read(false, VANESSA_PARAMETER_CATALOG);
+    const rows = JSON.parse(JSON.stringify(snapshot.rows));
+    assert.deepEqual(rows.map((row: { value: string; transferable: boolean }) => [row.value, row.transferable]),
+        [['0.99', true], ['9874', true], ['0.1', true], ['-1234567.25', true], ['1,234', false], ['1 2', false]]);
+    const keys = rows.map((row: { key: string }) => `parameter:${row.key}`);
+    const values = h.inline.copy(snapshot.generation, snapshot.revision, keys);
+    const launch = applyAdditionalVanessaParameters({}, values.additionalVanessaParameters);
+    assert.deepEqual(launch.value, { ПорогПоискаКартинки: 0.99, ПортСервераMCP: 9874,
+        ВыполнениеСценариев: { ИнтервалВыполненияШагаЗаданныйПользователем: 0.1 }, Grouped: -1234567.25 });
+    await assert.rejects(h.inline.set(snapshot.generation, snapshot.revision, 'parameter:ПорогПоискаКартинки', '0.98'), /Unconfirmed/u);
+    assert.equal(h.calls.at(-1)?.args.expected_current_value, '0,99');
+});
+
+test('copying confirmed launch parameters does not require write permission in the current session', async () => {
+    const parameter = (key: string, kind: string, current: string, type: string, currentPresent = true): VanessaSetting => ({
+        key, path: key, synonym: key, current, type, current_present: currentPresent, kind, settable: false, apply_supported: false
+    });
+    const h = harness('edit', { readOnly: true, items: [
+        parameter('КаталогФич', 'read_only', 'C:/tests', 'path'),
+        parameter('ВыполнитьСценарииПослеЗагрузкиФич', 'service', 'false', 'boolean'),
+        parameter('ВыполнитьСценарии', 'action_only', '', 'boolean', false),
+        { ...parameter('ВыполнитьОбработкуПриОткрытии', 'service', 'false', 'boolean'), apply_supported: undefined },
+        parameter('КлиентыТестирования', 'out_of_scope', '[]', 'array')
+    ] });
+    const snapshot = await h.inline.read(false, VANESSA_PARAMETER_CATALOG);
+    const rows = JSON.parse(JSON.stringify(snapshot.rows));
+    assert.deepEqual(rows.map((row: { editable: boolean; transferable: boolean }) => [row.editable, row.transferable]),
+        [[false, true], [false, true], [false, false], [false, false], [false, false]]);
+    assert.equal(rows[1].hint, 'Parameter read when Vanessa Automation starts.');
+    assert.equal(rows[2].transferHint, 'Copying requires a current value from Vanessa Automation.');
+    const values = h.inline.copy(snapshot.generation, snapshot.revision, rows.map((row: { key: string }) => `parameter:${row.key}`));
+    assert.deepEqual(applyAdditionalVanessaParameters({}, values.additionalVanessaParameters).value,
+        { КаталогФич: 'C:/tests', ВыполнитьСценарии: false });
+});
 
 const profile: VanessaSettingsProfileSource = {
     profileName: 'Selected profile', basePath: path.resolve('project'),

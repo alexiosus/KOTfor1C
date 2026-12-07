@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import test, { type TestContext } from 'node:test';
 import * as references from '../src/scenarioFileReferences';
+import * as boundedConcurrency from '../src/boundedConcurrency';
 
 test('file references preserve exact quoted and table ranges and exclude comments, code blocks, variables and URLs', () => {
     const source = ['Feature: file references', '# "ignored.mxl"', 'Scenario: example',
@@ -41,19 +42,24 @@ async function fixture(t: TestContext) {
         static parse(value: string) { return new Uri(value); }
     }
     const folder = { uri: Uri.file(root) }; const commands = new Map<string, Function>(); const opened: string[] = []; const notifications: string[] = [];
-    let picked: any[] = []; let cancelPick = false; let scans = 0; let content = 'And I open "document"';
+    let picked: any[] = []; let cancelPick = false; let scans = 0; let snapshotLoads = 0; let directoryReads = 0;
+    let cached = false; let content = 'And I open "document"';
     const source = Uri.file(path.join(root, 'Scenario', 'scen.feature'));
     const document = { uri: source, version: 1, get lineCount() { return content.split('\n').length; },
         getText(range?: any) { return range ? content.split('\n')[range.start.line].slice(range.start.character, range.end.character) : content; },
         lineAt(line: number) { return { text: content.split('\n')[line] }; } };
     const active = { document, selection: { isEmpty: true, active: { line: 0, character: 18 } } };
-    const items: any[] = []; const projectFiles: any[] = []; const invalidate: Function[] = [];
-    const vscode: any = { Uri, FileType: { File: 1 }, l10n: { t: (value: string) => value },
+    const items: any[] = []; const projectFiles: any[] = []; const invalidate: Function[] = []; const snapshotInvalidated: Function[] = [];
+    const vscode: any = { Uri, FileType: { File: 1, Directory: 2, SymbolicLink: 64 }, l10n: { t: (value: string) => value },
         Range: class { start: any; end: any; constructor(line: number, start: number, endLine: number, end: number) { this.start = { line, character: start }; this.end = { line: endLine, character: end }; } },
         DocumentLink: class { constructor(readonly range: any, readonly target: any) {} },
         RelativePattern: class { constructor(readonly base: any, readonly pattern: string) {} },
         workspace: { workspaceFolders: [folder], getWorkspaceFolder: (uri: Uri) => uri.fsPath.startsWith(root + path.sep) || uri.fsPath === root ? folder : undefined,
-            fs: { stat: async (uri: Uri) => ({ type: (await fs.stat(uri.fsPath)).isFile() ? 1 : 2 }) },
+            fs: { stat: async (uri: Uri) => ({ type: (await fs.stat(uri.fsPath)).isFile() ? 1 : 2 }),
+                readDirectory: async (uri: Uri) => {
+                    directoryReads++;
+                    return (await fs.readdir(uri.fsPath, { withFileTypes: true })).map(entry => [entry.name, entry.isSymbolicLink() ? 64 : entry.isDirectory() ? 2 : 1]);
+                } },
             findFiles: async (pattern: any) => { scans++; return typeof pattern === 'string' && pattern.includes('{files,') ? projectFiles : projectFiles.filter(uri => path.basename(uri.fsPath).startsWith((pattern.pattern ?? pattern).slice(3).replace(/\.\*$/u, ''))); },
             onDidChangeWorkspaceFolders: () => ({ dispose() {} }), openTextDocument: async () => document,
             createFileSystemWatcher: () => ({ dispose() {}, onDidCreate: (callback: Function) => { invalidate.push(callback); return { dispose() {} }; }, onDidDelete: () => ({ dispose() {} }) }) },
@@ -65,13 +71,19 @@ async function fixture(t: TestContext) {
     const module = { exports: {} as any }; const ts = require('typescript') as typeof import('typescript');
     vm.runInNewContext(ts.transpileModule(await fs.readFile('src/scenarioFileNavigation.ts', 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
-    }).outputText, { module, exports: module.exports, process, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === './scenarioFileReferences' ? references : require(name)) });
-    const snapshots = { ensureReady: async () => ({ items }) };
+    }).outputText, { module, exports: module.exports, process, require: (name: string) => name === './kotInteraction' ? nativeInteraction
+        : name === './boundedConcurrency' ? boundedConcurrency : (name === 'vscode' ? vscode : name === './scenarioFileReferences' ? references : require(name)) });
+    const snapshots = { ensureReady: async () => { snapshotLoads++; cached = true; return { items }; },
+        getCurrent: () => cached ? { items } : null,
+        onDidInvalidate: (callback: Function) => { snapshotInvalidated.push(callback); return { dispose() {} }; } };
     const files = { resolveAttachmentUri: async (item: any, relative: string) => Uri.file(path.join(item.root, relative)) };
     const navigation = new module.exports.ScenarioFileNavigation(snapshots, files); t.after(() => navigation.dispose());
     const create = async (relative: string, text = 'fixture') => { const file = path.join(root, relative); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); return Uri.file(file); };
     return { root, source, document, active, items, projectFiles, navigation, create, opened, commands, notifications,
-        scans: () => scans, picked: () => picked, cancel: () => { cancelPick = true; }, text: (value: string) => { content = value; document.version++; }, invalidate: () => invalidate.forEach(callback => callback()),
+        scans: () => scans, snapshotLoads: () => snapshotLoads, directoryReads: () => directoryReads,
+        cache: () => { cached = true; }, picked: () => picked, cancel: () => { cancelPick = true; },
+        text: (value: string) => { content = value; document.version++; }, invalidate: () => invalidate.forEach(callback => callback()),
+        branchChanged: () => { cached = false; snapshotInvalidated.forEach(callback => callback()); },
         register: () => { const subscriptions: any[] = []; module.exports.registerScenarioFileNavigation({ subscriptions }, snapshots, files); t.after(() => subscriptions.forEach(item => item.dispose())); } };
 }
 
@@ -105,7 +117,72 @@ test('duplicate names offer a choice; cancellation opens nothing; indexes refres
     h.cancel(); await h.commands.get('kotTestToolkit.openFile')!(); assert.equal(h.opened.length, 1);
     const count = h.scans(); await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false });
     const once = h.scans(); await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false }); assert.equal(h.scans(), once);
-    assert.ok(once >= count); h.invalidate(); await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false }); assert.ok(h.scans() > once);
+    assert.equal(once, count); h.invalidate();
+    await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false }); assert.equal(h.scans(), once);
+    await h.commands.get('kotTestToolkit.openFile')!(); assert.ok(h.scans() > once);
+});
+
+test('automatic file links use local attachments without starting workspace or Library scans', async t => {
+    const h = await fixture(t);
+    await h.create('Scenario/files/Fixtures/document.mxl');
+    await h.create('Elsewhere/files/unrelated.csv');
+    const links = await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false });
+    assert.equal(links.length, 1, 'Extensionless local references still receive links');
+    assert.equal(h.scans(), 0);
+    assert.equal(h.snapshotLoads(), 0);
+    const reads = h.directoryReads();
+    await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false });
+    assert.equal(h.directoryReads(), reads, 'Repeated requests reuse the local inventory');
+    h.invalidate();
+    await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false });
+    assert.ok(h.directoryReads() > reads);
+    assert.equal(h.scans(), 0);
+    assert.equal(h.snapshotLoads(), 0);
+});
+
+test('automatic links reuse a ready Library snapshot and explicit opening retains global lookup', async t => {
+    const h = await fixture(t);
+    const linked = await h.create('Library/files/data.json');
+    h.items.push({ displayText: 'Imported scenario', attachmentPaths: ['data.json'], root: path.dirname(linked.fsPath) });
+    h.cache();
+    h.text('And I open "data.json"');
+    assert.equal((await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false })).length, 1);
+    assert.equal(h.scans(), 0);
+    assert.equal(h.snapshotLoads(), 0);
+    h.projectFiles.push(linked);
+    assert.equal((await h.navigation.find(h.document, ['data.json']))?.fsPath, linked.fsPath);
+    assert.ok(h.scans() > 0);
+    assert.equal(h.snapshotLoads(), 1);
+});
+
+test('ordinary quoted step arguments do not trigger project-wide discovery', async t => {
+    const h = await fixture(t);
+    h.text('And I select "Company" in "List"\nAnd I click "Save"');
+    const links = await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false });
+    assert.equal(links.length, 0);
+    assert.equal(h.scans(), 0);
+    assert.equal(h.snapshotLoads(), 0);
+});
+
+test('branch invalidation refreshes local and project file caches even when the scenario text is unchanged', async t => {
+    const h = await fixture(t);
+    const oldFile = await h.create('Scenario/files/document.mxl');
+    h.projectFiles.push(oldFile);
+    const version = h.document.version;
+    assert.equal((await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false })).length, 1);
+    assert.equal((await h.navigation.find(h.document, ['document']))?.fsPath, oldFile.fsPath);
+    const scans = h.scans();
+    const reads = h.directoryReads();
+    await fs.unlink(oldFile.fsPath);
+    const newFile = await h.create('Scenario/files/document.csv');
+    h.projectFiles.splice(0, h.projectFiles.length, newFile);
+    h.branchChanged();
+    assert.equal(h.document.version, version);
+    assert.equal((await h.navigation.provideDocumentLinks(h.document, { isCancellationRequested: false })).length, 1);
+    assert.ok(h.directoryReads() > reads);
+    assert.equal(h.scans(), scans, 'Branch invalidation does not turn automatic links into a global search');
+    assert.equal((await h.navigation.find(h.document, ['document']))?.fsPath, newFile.fsPath);
+    assert.ok(h.scans() > scans);
 });
 
 test('Library attachments outside the workspace resolve through its service; explicit paths never select a different directory', async t => {

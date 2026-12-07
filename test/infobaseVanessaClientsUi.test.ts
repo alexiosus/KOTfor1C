@@ -55,13 +55,13 @@ test('client rows expose per-profile status/actions without bulk selection witho
     const start = script.indexOf('    function escapeHtml('); const end = script.indexOf('    function create(', start);
     const context = vm.createContext({}); vm.runInContext(script.slice(start, end), context);
     const html = context.renderClientRows([{ id: 'own', name: '<b>Own</b>', username: 'Tester', state: 'connected', active: true,
-        clientType: 'Thin', computerName: 'localhost', port: 1538, password: 'PRIVATE', additionalParameters: 'PRIVATE-KEY' }], new Set(['own']), (_key: string, fallback: string) => fallback);
+        clientType: 'Thin', computerName: 'localhost', port: 1538, password: 'PRIVATE', additionalParameters: 'PRIVATE-KEY' }], (_key: string, fallback: string) => fallback);
     const doc = parse(html); assert.equal(doc.querySelector('b'), null); assert.ok(doc.textContent.includes('<b>Own</b>'));
     assert.equal(doc.querySelector('input[type="checkbox"]'), null);
     assert.ok(doc.querySelector('[data-client-action="disconnect"]'));
     assert.equal(doc.querySelector('[data-client-action="add"]'), null);
     assert.ok(doc.querySelector('[data-client-action="edit"]'));
- assert.ok(doc.querySelector('[data-client-action="remove"]'));
+    assert.equal(doc.querySelector('[data-client-action="remove"]'), null);
     assert.ok(!html.includes('PRIVATE')); assert.match(html, /Connected/u);
 });
 
@@ -69,7 +69,7 @@ test('an active client displays Connected even when its saved settings differ', 
     const script = fs.readFileSync('media/infobaseVanessaClients.js', 'utf8');
     const context = vm.createContext({}); vm.runInContext(script.slice(script.indexOf('    function escapeHtml('), script.indexOf('    function create(')), context);
     const html = context.renderClientRows([{ id: 'own', name: 'Client', connected: true, state: 'outdated',
-        clientType: 'Thin', computerName: 'localhost', port: 1538, remotePort: 48000 }], null, (_key: string, fallback: string) => fallback);
+        clientType: 'Thin', computerName: 'localhost', port: 1538, remotePort: 48000 }], (_key: string, fallback: string) => fallback);
     const doc = parse(html);
     assert.equal(doc.querySelector('.v-client-state')?.textContent, 'Connected');
     assert.ok(doc.textContent.includes('Settings differ from saved'));
@@ -112,6 +112,7 @@ test('client editor opens under the selected row and keeps its draft across row 
     h.click('[data-client-action="edit"][data-client-id="own"]');
     h.receive({ command: 'clientEditor', infobasePath: 'C:\\QA', clientId: 'own', requestId: h.messages.at(-1).requestId, draft: own });
     const editor = h.container.querySelector('.v-client-editor');
+    assert.ok(editor.querySelector('[data-client-action="remove"]'));
     assert.equal(editor.closest('.v-client-row'), h.container.querySelectorAll('.v-client-row')[0]);
     h.input('username', 'Changed user');
     h.panel.render({ ...view, rows: [{ ...own, state: 'added' }, other] }, 'C:\\QA');
@@ -121,6 +122,27 @@ test('client editor opens under the selected row and keeps its draft across row 
     h.click('[data-client-action="save"]');
     assert.equal(h.messages.at(-1).clientId, 'own');
     assert.equal(h.messages.at(-1).fields.username, 'Changed user');
+});
+
+test('the client editor explains masked passwords before and after importing the profile', () => {
+    const h = clientPanel();
+    const row = { id: 'live', name: 'Client', state: 'added', remoteOnly: true, remotePasswordMasked: true };
+    const view = { rows: [row], connection: { ready: true, read: true } };
+    const note = () => h.container.querySelector('[data-client-password-note]');
+    h.panel.render(view, 'C:\\QA');
+    h.click('[data-client-action="edit"]');
+    assert.equal(note().hidden, false);
+    assert.match(note().textContent, /To clear it, edit the client profile in Vanessa/u);
+    h.click('[data-client-action="import"]');
+    assert.equal(h.messages.at(-1).command, 'clientImport');
+    const saved = { ...row, id: 'saved', remoteOnly: false };
+    h.panel.render({ ...view, rows: [saved] }, 'C:\\QA');
+    h.click('[data-client-action="edit"]');
+    h.receive({ command: 'clientEditor', infobasePath: 'C:\\QA', clientId: 'saved', requestId: h.messages.at(-1).requestId, draft: saved });
+    assert.equal(note().hidden, false);
+    assert.equal(h.container.querySelector('[data-client-field="password"]').getAttribute('value'), '');
+    h.panel.render({ ...view, rows: [{ ...saved, remotePasswordMasked: false }] }, 'C:\\QA');
+    assert.equal(note().hidden, true);
 });
 
 test('switching the edited client moves the form, while adding a new client keeps it below the list', () => {

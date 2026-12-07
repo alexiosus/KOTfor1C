@@ -1,4 +1,4 @@
-import { kotWindow, hasKotInteraction } from './kotInteraction';
+import { kotWorkspace, kotWindow, hasKotInteraction } from './kotInteraction';
 import { permitsNativeScenario, projectFormat, projectFormatRoot, assertProjectFormatUnchanged, assertProjectFormat3 } from './projectFormat';
 ﻿import * as vscode from 'vscode';
 import * as path from 'path';
@@ -35,6 +35,8 @@ import { loadProjectLibraryGroups, resolveProjectLibraryRoot } from './projectLi
 import { promptForNewTestCode } from './testNumbering';
 import { promptForCreationProperty, applyCreationResponsible } from './scenarioCreationProperties';
 import { splitLegacySpprScenario, type SpprScenarioFormat } from './spprScenarioFormat';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -326,7 +328,7 @@ function getDefaultSystemFunction(defaults: NewScenarioDefaults): ConfiguredSyst
 }
 
 export async function getProjectScenarioDefaults(target: vscode.Uri): Promise<NewScenarioDefaults> {
-    const defaults = getNewScenarioDefaults(vscode.workspace.getConfiguration('kotTestToolkit', target));
+    const defaults = getNewScenarioDefaults(workspaceSettings.getConfiguration('kotTestToolkit', target));
     const { loadProjectSystemFunctions } = await import('./projectSystemFunctions.js');
     return { ...defaults, systemFunctions: await loadProjectSystemFunctions(target, defaults.systemFunctions) };
 }
@@ -1201,7 +1203,7 @@ export async function handleChangeTestSettingsUserProfileFromEditor(context: vsc
         );
     }
 
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const defaultProfile = currentValues.ПрофильПользователя
         || getNewScenarioDefaults(config).userProfile;
 
@@ -2283,7 +2285,7 @@ export async function handleCreateNestedScenario(
     options: CreateNestedScenarioOptions = {}
 ): Promise<void> {
     const t = await getTranslator(context.extensionUri);
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const newScenarioDefaults = getNewScenarioDefaults(config);
     const newScenarioLanguage = getConfiguredScenarioLanguage(config);
     const knownScenarioIndex = createEmptyScenarioIndex();
@@ -2475,7 +2477,7 @@ export async function handleCreateMainScenario(
     seed?: unknown
 ): Promise<void> {
     const t = await getTranslator(context.extensionUri);
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const newScenarioDefaults = getNewScenarioDefaults(config);
     const newScenarioLanguage = getConfiguredScenarioLanguage(config);
     const includeDriveBlock = config.get<boolean>('assembleScript.showDriveFeatures', false);

@@ -31,7 +31,7 @@ export function registerVanessaClientCommands(
         ui: {
             pick: async (title, items) => (await kotUi.showQuickPick(items.map(item => ({
                 ...item, label: vscode.l10n.t(item.label)
-            })), { title: vscode.l10n.t(title), ignoreFocusOut: true }))?.id,
+            })), { title: vscode.l10n.t(title), ignoreFocusOut: true, matchOnDescription: true }))?.id,
             acknowledgePort: async (name, port) => {
                 const apply = vscode.l10n.t('Apply supported fields');
                 return await kotUi.showWarningMessage(vscode.l10n.t(

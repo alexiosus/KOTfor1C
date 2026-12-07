@@ -10,6 +10,7 @@ import * as vanessaDebugClientConfiguration from '../src/vanessaDebugClientConfi
 import * as vanessaLaunchJson from '../src/vanessaLaunchJson';
 import * as vanessaControlLaunch from '../src/vanessaControlLaunch';
 import * as oneCInfobaseConnection from '../src/oneCInfobaseConnection';
+import * as standaloneFeatureLaunch from '../src/standaloneFeatureLaunch';
 import { loadSharedStartupPlatform } from './helpers/sharedStartupPlatformFixture';
 
 test('debug launch copies the built JSON safely without opening the auto-run infobase preparation flow', async () => {
@@ -33,6 +34,7 @@ test('debug launch copies the built JSON safely without opening the auto-run inf
         Uri: { file: (value: string) => ({ fsPath: value, scheme: 'file', toString: () => `file://${value}` }) },
         workspace: {
             workspaceFolders: [{ uri: { fsPath: tempDirectory } }],
+            getWorkspaceFolder: () => ({ uri: { fsPath: tempDirectory } }),
             getConfiguration: () => ({
                 get: (key: string) => key === 'runVanessa.vanessaEpfPath' ? epfPath : undefined
             })
@@ -81,6 +83,7 @@ test('debug launch copies the built JSON safely without opening the auto-run inf
             if (specifier === './infobaseManager.js') {
                 return { updateManagedInfobaseMetadata: async () => undefined };
             }
+            if (specifier === './yamlParametersManager.js') { return { YamlParametersManager: { getInstance: () => ({ loadVanessaEpfPath: async () => epfPath }) } }; }
             if (specifier === './vanessaDebugClients') { return vanessaDebugClients; }
             if (specifier === './vanessaDebugClientConfiguration.js') { return vanessaDebugClientConfiguration; }
             if (specifier === './vanessaLaunchJson') { return vanessaLaunchJson; }
@@ -242,6 +245,7 @@ test('automated launch removes the stale log before arming tracking and starting
         Uri: { file: (value: string) => ({ fsPath: value, scheme: 'file', toString: () => `file://${value}` }) },
         workspace: {
             workspaceFolders: [{ uri: { fsPath: tempDirectory } }],
+            getWorkspaceFolder: () => ({ uri: { fsPath: tempDirectory } }),
             getConfiguration: () => ({
                 get: (key: string) => key === 'runVanessa.vanessaEpfPath' ? epfPath : undefined
             })
@@ -287,6 +291,8 @@ test('automated launch removes the stale log before arming tracking and starting
             if (specifier === './infobaseManager.js') {
                 return { updateManagedInfobaseMetadata: async () => undefined };
             }
+            if (specifier === './yamlParametersManager.js') { return { YamlParametersManager: { getInstance: () => ({ loadVanessaEpfPath: async () => epfPath }) } }; }
+            if (specifier === './standaloneFeatureLaunch.js') { return standaloneFeatureLaunch; }
             return {};
         },
         Buffer,

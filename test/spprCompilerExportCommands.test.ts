@@ -22,7 +22,10 @@ function fixture(options: { cancelSource?: boolean; cancelSave?: boolean; cancel
     const t = (message: string, ...args: string[]) => message.replace(/\{(\d+)\}/gu, (_, index: string) => args[Number(index)] ?? '');
     const mocks: Record<string, unknown> = {
         vscode: { Uri, ProgressLocation: { Notification: 15 }, ConfigurationTarget: { Workspace: 2 },
-            commands: { registerCommand: (_name: string, callback: typeof registered) => { registered = callback; return {}; } },
+            commands: { registerCommand: (name: string, callback: typeof registered) => {
+                if (name === 'kotTestToolkit.exportSpprCompiler') { registered = callback; }
+                return {};
+            } },
             workspace: { isTrusted: options.trusted !== false, workspaceFolders: [folder], getWorkspaceFolder: () => folder,
                 getConfiguration: () => ({ get: (_key: string, fallback: string) => fallback, update: async (...args: unknown[]) => { updates.push(args); } }) },
             window: { showSaveDialog: async () => { saves++; return options.cancelSave ? undefined : Uri.joinPath(folder.uri, 'build', 'exported.epf'); },

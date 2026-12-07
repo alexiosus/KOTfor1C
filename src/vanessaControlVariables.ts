@@ -32,7 +32,7 @@ export function parseVanessaVariables(reply: unknown): readonly VanessaRuntimeVa
             if (headings.has(scope) || scope === 'local' && headings.has('global')) { throw unconfirmed(); }
             headings.add(scope); continue;
         }
-        if (line === 'Переменных нет.' && !empty && variables.length === 0) { empty = true; continue; }
+        if ((line === 'Переменных нет.' || line === 'There are no variables.') && !empty && variables.length === 0) { empty = true; continue; }
         const variable = /^- `([^`]+)` = (.*)$/u.exec(line);
         if (!scope || empty || !variable || !validName(variable[1]) || variables.length >= 10_000) { throw unconfirmed(); }
         const key = `${scope}:${variable[1].toLocaleLowerCase()}`;

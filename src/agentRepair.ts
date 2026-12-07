@@ -83,9 +83,8 @@ export class AgentRepairs {
         return this.store.get(record.id);
     }
     async approve(id: string, approved: boolean): Promise<AgentRecord> {
-        const record = await this.store.get(id);
-        if (record.kind !== 'repair' || record.status !== 'awaiting_approval') { throw new Error('This repair is not awaiting a user decision.'); }
         return this.store.update(id, value => {
+            if (value.kind !== 'repair' || value.status !== 'awaiting_approval') { throw new Error('This repair is not awaiting a user decision.'); }
             value.status = approved ? 'awaiting_agent' : 'cancelled';
             value.events.push({ time: new Date().toISOString(), kind: 'user_decision', data: { approved } });
         });

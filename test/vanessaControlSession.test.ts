@@ -87,6 +87,34 @@ test('recording status polling cannot replace foreground recording progress', as
 const state = (running = false) => ({ content: [{ type: 'text' as const, text: fs.readFileSync('test/fixtures/vanessa-control/1.2.043.45/state-running.ru.md', 'utf8').replace('Выполнение сценариев: да', `Выполнение сценариев: ${running ? 'да' : 'нет'}`) }] });
 const capturedReply = (name: string) => ({ content: [{ type: 'text' as const, text: fs.readFileSync(`test/fixtures/vanessa-control/1.2.043.45/${name}`, 'utf8') }] });
 
+test('loading a saved feature checks for unsaved tabs before load and finishes on the load acknowledgement', async t => {
+    const path = await import('node:path'); const os = await import('node:os');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-load-feature-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const filePath = path.join(directory, 'test.feature');
+    const text = 'Feature: Test\nScenario: Trial\n  And Delay 0\n';
+    fs.writeFileSync(filePath, text);
+    let editorReads = 0;
+    const wire = fake(async (name, args) => {
+        if (name === 'get_editor_state') {
+            assert.equal(++editorReads, 1);
+            assert.equal(args.includeContent, false);
+            return { content: [{ type: 'text', text: '# Состояние редактора\n\n## Открытые вкладки\nКоличество: 0' }] };
+        }
+        if (name === 'load_features') {
+            assert.deepEqual(args, { path: filePath });
+            return { content: [{ type: 'text', text: '# Загрузка фич\n\n- Загружено: да' }] };
+        }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    try {
+        await session.loadSavedFeature(filePath, text, () => true);
+        assert.deepEqual(wire.calls.filter(name => ['get_editor_state', 'open_feature_file', 'load_features'].includes(name)), ['get_editor_state', 'load_features']);
+    } finally { await session.detach(); }
+});
+
 for (const mode of ['runFromLine', 'runFeature'] as const) {
 test(`${mode} reports the actual failed line and message when the remaining rows are Skipped and state is loaded-not-run`, async () => {
     const session = new VanessaControlSession(); let executed = false; let cursor = 26;
@@ -297,6 +325,141 @@ function fake(call?: VanessaControlTransport['callTool']): VanessaControlTranspo
         }, dispose: async () => { instance.closes++; } };
     return instance;
 }
+
+test('exact line execution follows the Vanessa version threshold and the advertised arguments', async () => {
+    const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+    const idle = fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8');
+    const cases = [
+        ['1.2.043.51', true, false], ['1.2.043.52', true, true], ['1.2.043.54', true, true],
+        ['1.2.043.100', true, true], ['1.2.044.1', true, true], ['1.2.043.54', false, false]
+    ] as const;
+    for (const [version, advertiseReload, supported] of cases) {
+        const wire = fake(async name => name === 'get_vanessa_automation_state'
+            ? JSON.parse(idle.replaceAll('1.2.043.52', version)).get_vanessa_automation_state : state());
+        wire.listTools = async () => {
+            const { tools: listed } = JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8'));
+            if (!advertiseReload) { delete listed.find((tool: { name: string }) => tool.name === 'execute_feature_step').inputSchema.properties.reload; }
+            return listed;
+        };
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876/mcp');
+        try {
+            assert.equal(session.supportsExactRunLines, supported, `${version}, reload advertised: ${advertiseReload}`);
+            assert.equal(session.snapshot.capabilities?.oneStep.supported, true);
+        } finally { await session.detach(); }
+    }
+});
+
+test('a whole run keeps the early failure even when the latest scenario passed', async () => {
+    const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+    const full = JSON.parse(fs.readFileSync(fixtures + 'run-lines.live.json', 'utf8'));
+    const final = JSON.parse(fs.readFileSync(fixtures + 'run.en.live.json', 'utf8')).results_json;
+    let ran = false;
+    const wire = fake(async name => {
+        if (name === 'run_scenario') { ran = true; return full.first; }
+        if (name === 'get_test_results' && ran) { return final; }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876/mcp');
+    await session.run('runFeature', 'C:\\KOT\\steps.feature', 1);
+    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.snapshot.execution?.currentLineNumber, 6);
+    assert.match(session.failure?.message ?? '', /Не получилось вычислить/u);
+    await session.detach();
+});
+
+test('only the window-mask precheck is retried, and the flag is restored before the next run', async () => {
+    const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+    const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
+    const key = 'MCPCheckSpaceBeforeStarInWindowTitle';
+    const settingPath = 'MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна';
+    let current = 'true'; let revision = 0; let runs = 0; let modeRequiresMask = true;
+    const writes: string[] = [];
+    const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
+    const wire = fake(async (name, args) => {
+        if (name === 'get_vanessa_automation_state') { return idle; }
+        if (name === 'get_va_settings' || name === 'manage_va_settings') {
+            assert.equal(args.key, key);
+            const write = name === 'manage_va_settings';
+            if (write) {
+                assert.equal(args.expected_revision, revision); assert.equal(args.expected_current_value, current);
+                current = String(args.value); writes.push(current); revision++;
+            }
+            return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
+                applied: write ? [settingPath] : [], item: { path: settingPath, current, settable: true } }));
+        }
+        if (name !== 'run_scenario') { return reply(''); }
+        runs++;
+        if (!modeRequiresMask) { return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nНе найден шаг', true); }
+        return current === 'true' ? reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nПеред последним символом * не должно быть пробела.', true)
+            : reply('Выполнение сценариев закончено. Ошибок нет.');
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    try {
+        await session.run('runFeature', 'C:\\KOT\\mask.feature', 1);
+        assert.equal(runs, 2);
+        assert.deepEqual(writes, ['false', 'true']);
+        modeRequiresMask = false;
+        await assert.rejects(session.run('runFeature', 'C:\\KOT\\other.feature', 1), /Не найден шаг/u);
+        assert.equal(runs, 3);
+        assert.deepEqual(writes, ['false', 'true']);
+    } finally { await session.detach(); }
+});
+
+test('a feature edited on disk during preparation never reaches run_scenario', async () => {
+    const file = 'C:\\KOT\\disk.feature';
+    const source = '# language: en\nFeature: Disk\nScenario: Disk\n  And Delay 0\n';
+    const editor = '# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ' + file
+        + '\n\n## Активный документ\n- Строка: 4\n\n### Содержимое\n```gherkin\n' + source + '\n```';
+    const saved = '\uFEFF' + source;
+    let contents = saved;
+    const wire = fake(async name => {
+        if (name === 'open_feature_file') { contents = saved.replace('Delay 0', 'Delay 1'); }
+        return name === 'get_editor_state' ? { content: [{ type: 'text', text: editor }] } : state();
+    });
+    const session = new VanessaControlSession(async () => contents);
+    await session.attach(wire, 'http://localhost:9876/mcp');
+    await assert.rejects(session.run('runFeature', file, 1, saved), /changed on disk/u);
+    assert.ok(wire.calls.includes('open_feature_file'));
+    assert.ok(!wire.calls.includes('run_scenario'));
+    await session.detach();
+});
+
+test('tool changes refresh advertised commands in the same session, including a server with no state tool', async () => {
+    const all = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.47/tools.json', 'utf8')).tools;
+    let listed = all;
+    let changed!: () => void;
+    const wire = fake();
+    wire.initialize = async (_endpoint, _signal, listener) => { changed = listener!; return { name: 'Vanessa', version: 'test' }; };
+    wire.listTools = async () => listed;
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    const generation = session.snapshot.generation;
+    assert.ok(session.formTools.some(tool => tool.name === 'get_form_analysis'));
+    listed = all.filter((tool: { name: string }) => !['get_form_analysis', 'get_vanessa_automation_state'].includes(tool.name));
+    changed();
+    await session.refreshTools();
+    assert.equal(session.snapshot.generation, generation);
+    assert.equal(session.snapshot.status, 'unknown');
+    assert.equal(session.snapshot.observed, undefined);
+    assert.equal(session.snapshot.capabilities?.state.supported, false);
+    assert.ok(!session.formTools.some(tool => tool.name === 'get_form_analysis'));
+    await assert.rejects(session.runFormTool('get_form_analysis', {}), /not available/u);
+    await session.detach();
+
+    const stateReads = wire.calls.filter(name => name === 'get_vanessa_automation_state').length;
+    await session.attach(wire, 'http://localhost:9876');
+    assert.equal(wire.calls.filter(name => name === 'get_vanessa_automation_state').length, stateReads);
+    listed = all;
+    await session.refreshTools();
+    await session.refreshState();
+    assert.equal(session.snapshot.status, 'ready');
+    assert.ok(session.formTools.some(tool => tool.name === 'get_form_analysis'));
+    await session.detach();
+});
 
 test('a live .45 success acknowledgement cannot override an unknown step marked Failed in runtime state', async () => {
     let executed = false;

@@ -65,8 +65,10 @@ foreach ($kotProcess in @(Get-CimInstance Win32_Process -Filter "Name = '1cv8.ex
             elseif ($kotIndex + 1 -lt $kotArgv.Count) { $kotIndex++; $kotDirectory = $kotArgv[$kotIndex] }
         } elseif ($kotArgument -ieq '/IBConnectionString' -and $kotIndex + 1 -lt $kotArgv.Count) {
             $kotIndex++
-            if ($kotArgv[$kotIndex] -match '(?:^|;)\s*File\s*=\s*(?:"((?:[^"]|"")*)"|([^;]+))') {
-                if ($Matches[1]) { $kotDirectory = $Matches[1].Replace('""', '"') } else { $kotDirectory = $Matches[2].Trim() }
+            if ($kotArgv[$kotIndex] -match '(?:^|;)\s*File\s*=\s*(?:"((?:[^"]|"")*)"|''((?:[^'']|'''')*)''|([^;]+))') {
+                if ($Matches[1]) { $kotDirectory = $Matches[1].Replace('""', '"') }
+                elseif ($Matches[2]) { $kotDirectory = $Matches[2].Replace("''", "'") }
+                else { $kotDirectory = $Matches[3].Trim() }
             }
         } elseif ($kotArgument -in @('/C', '/N', '/P', '/Execute', '/Out', '/S', '/WS', '/IBName')) {
             $kotIndex++

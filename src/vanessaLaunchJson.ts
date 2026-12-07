@@ -7,10 +7,12 @@ export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue
 export type JsonPointer = readonly (string | number)[];
 
 export interface AdditionalLaunchVanessaParameter {
+    readonly jsonValue?: boolean;
     key: string;
     value: string;
     overrideExisting: boolean;
     valueKind?: AdditionalParameterValueKind;
+    aliases?: readonly string[];
 }
 
 export interface JsonTransformationResult {
@@ -529,8 +531,12 @@ export function applyAdditionalVanessaParameters(
             || shouldSkipAdditionalParamForSpprClients(nextRoot, parsedPointer)) {
             continue;
         }
+        const aliases = (parameter.aliases ?? []).map(parseAdditionalParameterPointer)
+            .filter((alias): alias is Array<string | number> => alias !== null && !hasUnsafeJsonPointerSegment(alias));
         const pointer = resolveExistingPointerByAliases(nextRoot, parsedPointer)
+            ?? aliases.map(alias => resolveExistingPointerByAliases(nextRoot, alias)).find(alias => alias !== null)
             ?? resolveRootPointerByLeafAlias(nextRoot, parsedPointer)
+            ?? aliases.map(alias => resolveRootPointerByLeafAlias(nextRoot, alias)).find(alias => alias !== null)
             ?? parsedPointer;
         if (hasUnsafeJsonPointerSegment(pointer)) {
             continue;
@@ -606,7 +612,12 @@ export function applyGlobalVanessaVariables(
             continue;
         }
         const currentValue = hasExisting ? container[resolvedKey] : undefined;
-        const nextValue = parseAdditionalParameterValue(variable.value, hasExisting, currentValue);
+        let nextValue: JsonValue;
+        if (variable.jsonValue) {
+            try { nextValue = JSON.parse(variable.value) as JsonValue; } catch { continue; }
+        } else {
+            nextValue = parseAdditionalParameterValue(variable.value, hasExisting, currentValue);
+        }
         if (!areJsonValuesEqual(currentValue, nextValue)) {
             container[resolvedKey] = nextValue;
             changedCount += 1;

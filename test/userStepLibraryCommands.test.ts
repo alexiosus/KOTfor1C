@@ -107,7 +107,9 @@ test('wrapping a BSL indexes only the generated module, including after edits an
     const createIndex = () => {
         const service = new ProjectDefinitionIndexService({ parserVersion: 'test', resolveUserStepLibrary: state.inspectUserStepLibrary,
             fileSystem: {
-                readDirectory: async directory => (await fs.promises.readdir(directory, { withFileTypes: true })).map(entry => ({ name: entry.name, type: entry.isDirectory() ? 'directory' as const : 'file' as const })),
+                readDirectory: async directory => (await fs.promises.readdir(directory, { withFileTypes: true }))
+                    .filter(entry => entry.isDirectory() || entry.isFile())
+                    .map(entry => ({ name: entry.name, type: entry.isDirectory() ? 'directory' as const : 'file' as const })),
                 stat: file => fs.promises.stat(file), readFile: file => fs.promises.readFile(file, 'utf8'), realpath: file => fs.promises.realpath(file)
             } });
         service.startProfile({ identity: 'imports', workspaceFolderPath: h.root, workspaceFolderUri: pathToFileURL(h.root).href,

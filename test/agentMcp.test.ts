@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { AgentMcpServer } from '../src/agentMcpServer';
 import { runAgentMcpBridge } from '../src/agentMcpBridge';
-import { AgentService, agentPublicRecord, compactAgentSteps } from '../src/agentService';
+import { AgentService, agentPublicRecord, compactAgentSteps, type AgentServicePorts } from '../src/agentService';
 import { AgentWorkspace, agentContains } from '../src/agentWorkspace';
 import { AgentStore } from '../src/agentStore';
 import { agentHash } from '../src/agentWorkspace';
@@ -81,6 +81,55 @@ test('real MCP client discovers tools/workflows and receives structured results 
         assert.ok((await client.getPrompt({ name: 'kot_resume' })).messages.length);
         assert.ok((await client.getPrompt({ name: 'kot_investigate' })).messages.length);
     } finally { await client.close(); await server.close(); }
+});
+
+test('MCP repair review opens the selected proposal without approving or changing sources', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-repair-review-'));
+    const store = new AgentStore(path.join(root, 'operations'));
+    const source = path.join(root, 'test.feature'); const before = 'Then the total is 10';
+    await fs.writeFile(source, before);
+    const opened: string[] = []; let trusted = true;
+    const ports: AgentServicePorts = {
+        trusted: () => trusted, canExecute: () => false, tests: async () => [], run: async () => ({ status: 'passed' }),
+        cancel: async () => {}, evidence: async () => ({}), revision: async () => ({}), definitions: async () => [],
+        runtime: () => ({}), client: async () => [], form: async () => ({}), screenshot: async () => Buffer.alloc(0),
+        variables: async () => [], build: async () => ({}),
+        repair: { policy: () => 'read-only', classify: async () => 'test', assertEditable() {}, changed: async () => {}, busy: () => false },
+        infobases: { register: async () => ({ status: 'added', registeredName: 'KOT test', sourceFilePath: 'ibases.v8i' }),
+            execute: async () => {}, idle: () => true, provenance: async () => ({}) },
+        reviewRepair: async record => { opened.push(record.id); assert.equal(record.artifacts.length, 2); }
+    };
+    const service = new AgentService(new AgentWorkspace(root), store, ports);
+    const server = new AgentMcpServer({ trusted: () => trusted, call: (name, args) => service.call(name, args) });
+    const client = new Client({ name: 'repair-review-test', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
+    t.after(async () => {
+        await client.close(); await server.close(); await service.dispose();
+        assert.ok(agentContains(os.tmpdir(), root)); await fs.rm(root, { recursive: true, force: true });
+    });
+    const proposal = await service.call('kot_repair_propose', { changes: [{ path: source, expectedSha256: agentHash(before), text: 'Then the total is 20' }],
+        reason: 'Review a confirmed change to the expected total', evidence: ['story:expected-total'] });
+    const id = proposal.structuredContent!.id as string;
+    const endpoint = await server.start();
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { Authorization: 'Bearer ' + endpoint.token } } }));
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === 'kot_repair_review'));
+    const reply = await client.callTool({ name: 'kot_repair_review', arguments: { id } });
+    assert.deepEqual(reply.structuredContent, { id, status: 'awaiting_approval', reviewOpened: true });
+    assert.deepEqual(opened, [id]); assert.equal(await fs.readFile(source, 'utf8'), before);
+    const pending = await store.get(id);
+    assert.equal(pending.status, 'awaiting_approval'); assert.ok(!pending.events.some(event => event.kind === 'user_decision'));
+    assert.equal((await client.callTool({ name: 'kot_repair_review', arguments: { id, approved: true } })).isError, true);
+    await assert.rejects(service.call('kot_repair_review', {}), /Invalid tool arguments/);
+    const other = await store.create('story', {});
+    await store.update(other.record.id, value => { value.status = 'awaiting_approval'; });
+    await assert.rejects(service.call('kot_repair_review', { id: other.record.id }), /not awaiting/);
+    const review = ports.reviewRepair; delete ports.reviewRepair;
+    await assert.rejects(service.call('kot_repair_review', { id }), /not available/);
+    ports.reviewRepair = review; trusted = false;
+    await assert.rejects(service.call('kot_repair_review', { id }), /Trust/); trusted = true;
+    await service.repairs.approve(id, true);
+    assert.equal((await service.call('kot_operation', { id })).structuredContent!.status, 'awaiting_agent');
+    await assert.rejects(service.call('kot_repair_review', { id }), /not awaiting/);
+    assert.deepEqual(opened, [id]); assert.equal(await fs.readFile(source, 'utf8'), before);
 });
 
 test('MCP endpoint rejects missing credentials, foreign origins and untrusted workspaces', async () => {

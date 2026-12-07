@@ -344,6 +344,49 @@ const fullValidation = {
     includeScenarioSuggestions: true
 };
 
+test('startup validation waits for local definitions before reporting unknown Feature or YAML calls', async () => {
+    for (const document of [featureDocumentWithLine('And I refill TestClient connections table'), documentWithLine('And I refill TestClient connections table')]) {
+        let complete!: (view: object) => void;
+        let started!: () => void;
+        const indexingStarted = new Promise<void>(resolve => { started = resolve; });
+        const ready = new Promise<object>(resolve => { complete = resolve; });
+        const item = definition('exportScenario');
+        let partialViews = 0;
+        const { provider, published } = createProvider({
+            getView: async () => { partialViews++; return { all: [] }; },
+            ensureReady: () => { started(); return ready; },
+            resolve: async () => ({ kind: 'unique', match: match(item) })
+        });
+        const validation = provider.validateDocument(document, fullValidation);
+        await indexingStarted;
+        assert.equal(published.has(document.uri.toString()), false);
+        complete({ all: [item] });
+        await validation;
+        assert.equal(partialViews, 0);
+        assert.equal((published.get(document.uri.toString()) ?? []).some(item => item.code === 'kotTestToolkit.unknownStep'), false);
+    }
+});
+
+test('startup validation discards results when the document changes during indexing', async () => {
+    let complete!: (view: object) => void;
+    let started!: () => void;
+    const indexingStarted = new Promise<void>(resolve => { started = resolve; });
+    const ready = new Promise<object>(resolve => { complete = resolve; });
+    const { provider, published } = createProvider({
+        ensureReady: () => { started(); return ready; },
+        getView: async () => ({ all: [] }),
+        resolve: async () => ({ kind: 'missing' })
+    });
+    const document = featureDocumentWithLine('And missing');
+    const version = document.version;
+    const validation = provider.validateDocument(document, fullValidation, () => document.version !== version);
+    await indexingStarted;
+    document.version++;
+    complete({ all: [] });
+    await validation;
+    assert.equal(published.has(document.uri.toString()), false);
+});
+
 test('native SPPR scripts validate missing call parameters, extra bindings and compiler blocks at feature lines', async () => {
     const nested = { ...definition('nestedScenario'), template: 'Child', parameters: [{ name: 'Required' }] };
     const { provider, published } = createProvider({ getView: async () => ({ all: [nested] }),

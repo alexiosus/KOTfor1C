@@ -27,11 +27,11 @@ test('the group ordering gripper fits before the disclosure without reserving a 
     const handle = root.querySelector('.project-order-drag-handle')!;
     const handleStart = Number.parseFloat(cssValue(handle, 'inset-inline-start')!);
     const handleEnd = handleStart + Number.parseFloat(cssValue(handle, 'width')!);
-    const disclosureStart = Number.parseFloat(cssValue(row, 'padding-inline-start') ?? cssValue(row, 'padding-inline')!);
+    const disclosureStart = Number.parseFloat(cssValue(root.firstChild as HTMLElement, '--test-tree-start')!);
     assert.ok(handleStart >= 0, 'the drag target must be inside the row background and hover area');
     assert.ok(handleEnd <= disclosureStart - 4, 'the drag target must end before the disclosure with a gap');
-    assert.equal(Number.parseFloat(cssValue(root.firstChild as HTMLElement, 'padding-inline-start') ?? '0')
-        + Number.parseFloat(cssValue(row, 'margin-inline-start') ?? '0') + disclosureStart, 22, 'the disclosure keeps its original position in the section');
+    assert.equal(disclosureStart, 22);
+    assert.equal(cssValue(row, 'padding-inline-start'), 'var(--test-tree-disclosure, 22px)');
     assert.equal(cssValue(handle, 'position'), 'absolute');
     assert.equal(cssValue(row, 'grid-template-columns'), '18px 18px minmax(0, 1fr) auto');
 });
@@ -49,10 +49,11 @@ test('nested row backgrounds share the group edge while their content remains in
     assert.equal(cssValue(root.firstChild as HTMLElement, 'padding-inline-start'), '0');
     assert.equal(Number.parseFloat(cssValue(group, 'margin-inline-start') ?? '0'), 0);
     assert.equal(Number.parseFloat(cssValue(item, 'margin-inline-start') ?? '0'), 0);
-    assert.equal(cssValue(item, 'padding-inline-start'), '66px', 'only the contents carry the test hierarchy indentation');
-    assert.equal(cssValue(root.querySelector('.scenario-resource-toggle')!, 'inset-inline-start'), '40px');
-    assert.equal(cssValue(root.querySelector('label .project-order-drag-handle')!, 'inset-inline-start'), '18px');
-    assert.equal(cssValue(root.querySelector('.scenario-resource-row')!, 'padding-inline-start'), 'calc(63px + (var(--resource-depth, 1) * 15px))');
+    assert.equal(cssValue(root.querySelector('.item-container')!, '--test-tree-disclosure'), 'calc(var(--test-tree-start) + var(--kot-tree-indent))');
+    assert.equal(cssValue(item, 'padding-inline-start'), 'calc(var(--test-tree-disclosure) + var(--test-tree-control-width) + var(--test-tree-control-gap))');
+    assert.equal(cssValue(root.querySelector('.scenario-resource-toggle')!, 'inset-inline-start'), 'var(--test-tree-disclosure)');
+    assert.equal(cssValue(root.querySelector('label .project-order-drag-handle')!, 'inset-inline-start'), '4px');
+    assert.equal(cssValue(root.querySelector('.scenario-resource-row')!, 'padding-inline-start'), 'var(--test-tree-disclosure)');
 });
 
 test('clicking the ordering overlay preserves the underlying native disclosure action', () => {

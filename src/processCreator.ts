@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -21,6 +21,8 @@ import type { TestInfo } from './types';
 import { registerCreatedProjectScenario } from './projectLibraryIntegration';
 import { promptForNewTestCode } from './testNumbering';
 import { promptForProcessCreationProperties, applyCreationResponsible } from './scenarioCreationProperties';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -123,7 +125,7 @@ export async function handleCreateProcess(
         }
         const selected = await pickProcessSteps(workspace.uri, t);
         if (!selected) { return undefined; }
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const etalonBase = role === 'nested' ? { baseId: '', baseName: '', userProfile: config.get<string>('newScenarioDefaults.userProfile', 'Administrator') } : await promptForSelectedEtalonBaseValues(
             t, context, config.get<string>('newScenarioDefaults.userProfile', 'Administrator')
         );

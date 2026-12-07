@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+export { kotWorkspace, configureKotProfileSettings, normalizeKotProfileValues, publishKotProfileSettings,
+    readKotProfileSettings, isVanessaLibraryCatalogParameter, vanessaEpfSetting, vanessaLibrariesSetting } from './kotProfileConfiguration';
 
 export interface KotAnswer { text?: string; choices?: string[]; paths?: string[]; cancel?: boolean }
 export interface KotQuestion {
@@ -17,7 +19,8 @@ const interactions = new AsyncLocalStorage<KotInteraction>();
 export const withKotInteraction = <T>(interaction: KotInteraction, work: () => Promise<T>): Promise<T> => interactions.run(interaction, work);
 export async function assertKotPath(file: string, create = false): Promise<void> { await interactions.getStore()?.resolvePath(file, create); }
 export const hasKotInteraction = (): boolean => !!interactions.getStore();
-export const kotCancellationRequested = (): boolean => (interactions.getStore()?.token as { isCancellationRequested?: boolean } | undefined)?.isCancellationRequested === true;
+export const kotCancellationToken = (): unknown => interactions.getStore()?.token;
+export const kotCancellationRequested = (): boolean => (kotCancellationToken() as { isCancellationRequested?: boolean } | undefined)?.isCancellationRequested === true;
 const label = (item: unknown): string => typeof item === 'string' ? item : String((item as { label?: string; title?: string })?.label ?? (item as { title?: string })?.title ?? '');
 
 /** Native UI remains the default; an API action routes only its own asynchronous prompt chain. */

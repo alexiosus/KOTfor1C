@@ -17,6 +17,19 @@ test('recording confirms start/stop state and returns only the generated Turbo G
     const own = setup(); const token = await own.runtime.start(); assert.equal(await own.runtime.stop(token), 'And own step');
     assert.equal(own.calls.filter(name => name === 'user_actions_recording').length, 2);
 });
+test('legacy English recording state is read before starting and stopping', async () => {
+    const own = setup(); const invoke = own.ports.request;
+    own.ports.request = async (name, args) => {
+        const result = await invoke(name, args);
+        return name === 'get_vanessa_automation_state' ? reply(result.content[0].text.replace(/Да|Нет/u, value => value === 'Да' ? 'Yes' : 'No')) : result;
+    };
+    own.record(true);
+    await assert.rejects(own.runtime.start(), /already recording/u);
+    assert.ok(!own.calls.includes('user_actions_recording'));
+    own.record(false);
+    assert.equal(await own.runtime.stop(await own.runtime.start()), 'And own step');
+    assert.equal(own.calls.filter(name => name === 'user_actions_recording').length, 2);
+});
 test('an external stop preserves its remote generated text without a destructive second Stop in Vanessa .45', async () => {
     const own = setup(); const token = await own.runtime.start(); own.record(false);
     const before = own.calls.filter(name => name === 'user_actions_recording').length;
@@ -41,6 +54,26 @@ test('Vanessa form checks and current client element suggestions remain distinct
     const own = setup(); assert.equal(await own.runtime.formSteps('checks'), 'Then own form'); assert.equal(await own.runtime.formSteps('suggestions'), 'And own field');
     const invoke = own.ports.request; own.ports.request = async (...args) => { const result = await invoke(...args); own.form('changed'); return result; };
     await assert.rejects(own.runtime.formSteps('checks'));
+});
+test('English form sections preserve generated indentation and reject repeated localized sections', async () => {
+    const own = setup();
+    const checks = '## Gherkin form state\n```gherkin\n    Then own form\n      | Value |\n```';
+    const suggestions = '## Frequently used steps for the current element\n```gherkin\nAnd own field\n```';
+    own.ports.request = async () => reply(`# Analysis of the current form\n\n${checks}\n\n${suggestions}`);
+    assert.equal(await own.runtime.formSteps('checks'), '    Then own form\n      | Value |');
+    assert.equal(await own.runtime.formSteps('suggestions'), 'And own field');
+    own.ports.request = async () => reply(checks + '\n\n' + checks.replace('Gherkin form state', 'Gherkin-состояние формы'));
+    await assert.rejects(own.runtime.formSteps('checks'), /form response was not confirmed/u);
+});
+test('form tool errors carry the short Vanessa reason and redact credentials', async () => {
+    const own = setup();
+    own.ports.request = async () => ({
+        ...reply('ACTION_FAILED: Error: Element not found.\r\nPassword=private-value'),
+        isError: true
+    });
+    await assert.rejects(own.runtime.elementSteps('suggestions'), { details: 'Element not found.' });
+    own.ports.request = async () => ({ ...reply('INVALID_PARAMS: token=private-value'), isError: true });
+    await assert.rejects(own.runtime.elementSteps('suggestions'), { details: '[redacted]' });
 });
 test('unknown and error responses never become generated steps or a successful recording', async () => {
     const own = setup(); own.ports.request = async () => ({ ...reply('private error'), isError: true });

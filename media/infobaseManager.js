@@ -35,13 +35,13 @@
         statusValue: document.getElementById('statusValue'),
         refreshBtn: document.getElementById('refreshBtn'),
         createBtn: document.getElementById('createBtn'),
-        addManualBtn: document.getElementById('addManualBtn'),
         manageEtalonBasesBtn: document.getElementById('manageEtalonBasesBtn'),
         searchInput: document.getElementById('searchInput'),
         sortMenuBtn: document.getElementById('sortMenuBtn'),
         sortMenu: document.getElementById('sortMenu'),
         sortMenuLabel: document.getElementById('sortMenuLabel'),
         infobaseList: document.getElementById('infobaseList'),
+        clientOverview: document.getElementById('clientOverview'),
         emptyState: document.getElementById('emptyState'),
         detailsContent: document.getElementById('detailsContent'),
         infobaseTitle: document.getElementById('infobaseTitle'),
@@ -80,9 +80,181 @@
         post: message => vscode.postMessage(message), loc: loc.vanessaClients
     });
     let lastClientFocusRequest = 0;
+    const overviewGroups = new Map();
+    const overviewMode = document.getElementById('clientOverviewMode');
+    const flatHost = document.getElementById('clientOverviewFlat');
+    const groupedHost = document.getElementById('clientOverviewGroups');
+    const columnHeader = document.getElementById('clientOverviewColumns');
+    const orderMode = document.getElementById('clientOrderMode');
+    const clientSearch = document.getElementById('clientOverviewSearch');
+    let clientSort = persistedUiState.clientSort || 'manual';
+    let clientDescending = persistedUiState.clientDescending === true;
+    let clientOrder = Array.isArray(persistedUiState.clientOrder) ? persistedUiState.clientOrder : [];
+    let clientOrderInitialized = false;
+    let flatClients = persistedUiState.flatClients === true;
+    let renderedClients = [];
+    const flatView = window.KotInfobaseClients?.create(flatHost, {
+        post: message => vscode.postMessage(message), loc: loc.vanessaClients, flat: true, header: columnHeader,
+        move(id, targetId, after) {
+            const ids = (state.infobases || []).flatMap(base => (base.clientView?.rows || [])
+                .map(row => JSON.stringify([base.infobasePath, row.id])));
+            const order = [...new Set([...clientOrder, ...ids])];
+            const index = order.indexOf(id);
+            if (index < 0 || id === targetId || !order.includes(targetId)) { return; }
+            const [moved] = order.splice(index, 1);
+            order.splice(order.indexOf(targetId) + Number(after), 0, moved);
+            clientOrder = order;
+            vscode.postMessage({ command: 'setTestClientOrder', testClientOrder: clientOrder });
+            persistUiState(); renderClientOverview();
+        }
+    });
+    if (overviewMode) {
+        overviewMode.value = flatClients ? 'flat' : 'grouped';
+        overviewMode.addEventListener('change', () => {
+            flatClients = overviewMode.value === 'flat';
+            persistUiState(); renderClientOverview();
+        });
+    }
+    orderMode?.addEventListener('click', () => {
+        clientSort = 'manual'; persistUiState(); renderClientOverview();
+    });
+    for (const button of columnHeader?.querySelectorAll('[data-client-sort]') ?? []) {
+        button.addEventListener('click', () => {
+            const column = button.dataset.clientSort;
+            clientDescending = clientSort === column && !clientDescending;
+            clientSort = column;
+            persistUiState(); renderClientOverview();
+        });
+    }
+    let showClientOverview = persistedUiState.showClientOverview === true;
+    if (clientSearch) {
+        clientSearch.value = persistedUiState.clientSearchQuery || '';
+        clientSearch.addEventListener('input', () => { filterClientOverview(); persistUiState(); });
+    }
 
+    function filterClientOverview() {
+        const query = (clientSearch?.value || '').trim().toLocaleLowerCase();
+        const host = flatClients ? flatHost : groupedHost;
+        let found = false;
+        for (const row of host?.querySelectorAll('[data-client-search]') ?? []) {
+            const matches = row.dataset.clientSearch.toLocaleLowerCase().includes(query);
+            row.hidden = !matches && !row.querySelector('.v-client-editor:not([hidden])');
+            found ||= matches;
+        }
+        for (const group of overviewGroups.values()) {
+            group.host.hidden = !!query && !group.host.querySelector('.v-client-row:not([hidden]), .v-client-editor:not([hidden])');
+        }
+        const empty = document.getElementById('clientOverviewNoMatches');
+        if (empty) { empty.hidden = !query || found; }
+    }
+
+    function renderClientOverview() {
+        if (!clientOrderInitialized && Array.isArray(state.testClientOrder)) {
+            clientOrder = state.testClientOrder;
+            clientOrderInitialized = true;
+        }
+        const panel = refs.clientOverview;
+        if (!panel) { return; }
+        panel.classList.toggle('hidden', !showClientOverview);
+        document.getElementById('infobaseContent')?.classList.toggle('show-client-overview', showClientOverview);
+        document.getElementById('showDetailsBtn')?.setAttribute('aria-pressed', String(!showClientOverview));
+        document.getElementById('showClientsBtn')?.setAttribute('aria-pressed', String(showClientOverview));
+        if (!showClientOverview) { return; }
+        const allBases = getVisibleInfobases().filter(matchesSearch).filter(record => record.clientView);
+        const bases = allBases.filter(record => record.clientView.rows.length || record.infobasePath === state.selectedInfobasePath);
+        if (groupedHost) { groupedHost.hidden = flatClients; }
+        if (flatHost) { flatHost.hidden = !flatClients; }
+        if (columnHeader) { columnHeader.hidden = !flatClients; }
+        if (orderMode) { orderMode.hidden = !flatClients; orderMode.setAttribute('aria-pressed', String(clientSort === 'manual')); }
+        if (flatClients && flatView) {
+            const rows = allBases.flatMap(base => base.clientView.rows.map(row => ({
+                ...row, id: JSON.stringify([base.infobasePath, row.id]), originalId: row.id,
+                basePath: base.infobasePath, baseName: base.displayName,
+                pendingAction: base.clientView.pendingAction, connection: base.clientView.connection
+            })));
+            const rank = new Map(clientOrder.map((id, index) => [id, index]));
+            const sortValue = row => clientSort === 'state'
+                ? loc.vanessaClients[row.connected ? 'connected' : row.state] || row.state
+                : row[clientSort];
+            renderedClients = rows.sort((a, b) => {
+                if (clientSort === 'manual') {
+                    return (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER);
+                }
+                return (clientDescending ? -1 : 1) * String(sortValue(a) ?? '').localeCompare(String(sortValue(b) ?? ''), undefined, { numeric: true, sensitivity: 'base' });
+            });
+            for (const button of columnHeader?.querySelectorAll('[data-client-sort]') ?? []) {
+                const active = button.dataset.clientSort === clientSort;
+                button.parentElement.setAttribute('aria-sort', active ? clientDescending ? 'descending' : 'ascending' : 'none');
+                button.querySelector('.codicon').className = 'codicon codicon-' + (active ? clientDescending ? 'arrow-down' : 'arrow-up' : 'arrow-swap');
+            }
+            const selected = allBases.find(item => item.infobasePath === state.selectedInfobasePath);
+            flatView.render({
+                rows: renderedClients, manual: clientSort === 'manual',
+                bases: allBases.map(base => ({ path: base.infobasePath, name: base.displayName, defaults: base.clientView.defaults })),
+                selectedPath: selected?.infobasePath || allBases[0]?.infobasePath,
+                connection: selected?.clientView.connection || allBases[0]?.clientView.connection,
+                error: selected?.clientView.error || state.lastError
+            }, 'flat');
+            filterClientOverview();
+            return;
+        }
+        const paths = new Set(bases.map(base => base.infobasePath));
+        for (const [path, group] of overviewGroups) {
+            if (!paths.has(path)) { group.view?.dispose(); group.host.remove(); overviewGroups.delete(path); }
+        }
+        const empty = document.getElementById('clientOverviewEmpty');
+        if (empty) { empty.hidden = bases.length > 0; }
+        let previous = empty;
+        for (const base of bases) {
+            let group = overviewGroups.get(base.infobasePath);
+            if (!group) {
+                const host = document.createElement('div');
+                const view = window.KotInfobaseClients?.create(host, { post: message => vscode.postMessage(message), loc: loc.vanessaClients });
+                group = { host, view };
+                overviewGroups.set(base.infobasePath, group);
+                groupedHost?.append(host);
+            }
+            if (previous && previous.nextElementSibling !== group.host) { previous.after(group.host); }
+            previous = group.host;
+            group.view?.render(base.clientView, base.infobasePath);
+            const title = group.host.querySelector('.v-client-title');
+            if (title) { title.textContent = base.displayName; }
+        }
+        filterClientOverview();
+    }
+
+    for (const [id, enabled] of [['showDetailsBtn', false], ['showClientsBtn', true]]) {
+        document.getElementById(id)?.addEventListener('click', () => {
+            showClientOverview = enabled;
+            persistUiState();
+            renderClientOverview();
+        });
+    }
+
+    function showClientRelation(source, path) {
+        for (const [container, selector, key, opposite] of [
+            [refs.infobaseList, '[data-path]', 'path', 'client'],
+            [refs.clientOverview, '.v-client-row[data-base-path]', 'basePath', 'base']
+        ]) {
+            for (const row of container?.querySelectorAll(selector) ?? []) {
+                row.classList.toggle('is-client-related', source === opposite && row.dataset[key] === path);
+            }
+        }
+    }
+
+    for (const [source, container, selector, property] of [
+        ['base', refs.infobaseList, '[data-path]', 'path'], ['client', refs.clientOverview, '.v-client-row[data-base-path]', 'basePath']
+    ]) {
+        const relate = event => showClientRelation(source, event.target.closest?.(selector)?.dataset[property]);
+        container?.addEventListener('pointerover', relate);
+        container?.addEventListener('focusin', relate);
+        container?.addEventListener('pointerleave', () => showClientRelation());
+        container?.addEventListener('focusout', () => showClientRelation());
+    }
     function persistUiState() {
         vscode.setState({
+            showClientOverview, flatClients, clientOrder, clientSort, clientDescending,
+            clientSearchQuery: clientSearch?.value || '',
             searchQuery: uiState.searchQuery,
             technicalExpanded: uiState.technicalExpanded,
             paneSizes: uiState.paneSizes
@@ -606,7 +778,8 @@
         lastDetailsSignature = signature;
         if (hasSelection && state.vanessaClients && state.clientFocusRequest > lastClientFocusRequest) {
             lastClientFocusRequest = state.clientFocusRequest;
-            document.getElementById('vanessaClients')?.scrollIntoView({ block: 'start' });
+            const clients = document.querySelector('#vanessaClients .v-client-group');
+            if (clients) { clients.open = true; clients.querySelector('summary')?.focus({ preventScroll: true }); }
         }
 
         if (refs.emptyState instanceof HTMLElement) {
@@ -690,9 +863,10 @@
             refs.removeFromLauncherAction.classList.toggle('hidden', !selected.launcherRegistered);
         }
         if (refs.forgetManualAction instanceof HTMLElement) {
-            refs.forgetManualAction.classList.toggle('hidden', !(selected.sources || []).includes('manual'));
+            refs.forgetManualAction.classList.toggle('hidden', !!selected.hidden);
         }
         if (refs.toggleHiddenActionLabel instanceof HTMLElement) {
+            refs.toggleHiddenActionLabel.closest('button')?.classList.toggle('hidden', !selected.hidden);
             refs.toggleHiddenActionLabel.textContent = selected.hidden
                 ? (loc.unhideInfobase || 'Unhide infobase')
                 : (loc.hideInfobase || 'Hide infobase');
@@ -809,6 +983,7 @@
         }
 
         renderList();
+        renderClientOverview();
         renderDetails();
         renderStatus();
     }
@@ -821,9 +996,6 @@
         vscode.postMessage({ command: 'create' });
     });
 
-    refs.addManualBtn?.addEventListener('click', () => {
-        vscode.postMessage({ command: 'addManual' });
-    });
 
     refs.manageEtalonBasesBtn?.addEventListener('click', () => {
         vscode.postMessage({ command: 'manageEtalonBases' });
@@ -863,6 +1035,49 @@
         renderLaunchPlatformMenu(getSelectedInfobase());
     });
 
+    let rowContextMenu;
+    function closeRowContextMenu() { rowContextMenu?.remove(); rowContextMenu = undefined; }
+    refs.infobaseList?.addEventListener('contextmenu', event => {
+        const path = event.target.closest?.('.infobase-item')?.dataset.path;
+        const record = getInfobaseByPath(path);
+        if (!record) { closeRowContextMenu(); return; }
+        event.preventDefault();
+        const toggle = rowContextMenu?.dataset.path === path;
+        closeRowContextMenu();
+        if (toggle) { return; }
+        if (state.selectedInfobasePath !== path) {
+            state.selectedInfobasePath = path; state.vanessaClients = null; render();
+            vscode.postMessage({ command: 'select', infobasePath: path });
+        }
+        const menu = document.createElement('div');
+        menu.className = 'infobase-row-context-menu';
+        menu.dataset.path = path; menu.setAttribute('role', 'menu');
+        const seen = new Set();
+        for (const action of document.querySelectorAll('#detailsContent button[data-command]')) {
+            const command = action.dataset.command;
+            if (seen.has(command) || action.closest('.hidden') || command === 'configureLaunchKeys') { continue; }
+            seen.add(command);
+            const button = action.cloneNode(true);
+            button.removeAttribute('id');
+            button.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+            button.removeAttribute('data-command'); button.className = 'menu-item';
+            button.setAttribute('role', 'menuitem');
+            button.onclick = () => {
+                closeRowContextMenu();
+                vscode.postMessage({ command, infobasePath: path, platformClientExePath: getEffectiveLaunchPlatformClientExePath(record) });
+            };
+            menu.append(button);
+        }
+        if (!menu.childElementCount) { return; }
+        rowContextMenu = menu; document.body.append(menu);
+        const rect = menu.getBoundingClientRect();
+        menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - rect.width)) + 'px';
+        menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - rect.height)) + 'px';
+    });
+    document.addEventListener('pointerdown', event => {
+        if (event.button !== 2 && !rowContextMenu?.contains(event.target)) { closeRowContextMenu(); }
+    });
+    document.documentElement?.addEventListener('pointerleave', closeRowContextMenu);
     refs.infobaseList?.addEventListener('click', event => {
         const target = event.target instanceof HTMLElement
             ? event.target.closest('.infobase-item')
@@ -1045,6 +1260,7 @@
 
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape') {
+            closeRowContextMenu();
             toggleMoreActions(false);
             toggleSortMenu(false);
             toggleLaunchPlatformMenu(false);

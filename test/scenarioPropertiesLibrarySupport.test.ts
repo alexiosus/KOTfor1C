@@ -36,7 +36,7 @@ function harness(exported = false) {
             createGroupForFeature: async (id: string, name: string) => { moves.push(['create', id, name]); return { id: 'new', name }; },
             moveFeature: async (...args: any[]) => { moves.push(['move', ...args]); },
             onDidChange: () => ({ dispose() {} }), onDidRefresh: () => ({ dispose() {} }) } as any,
-        sourceForGenerated: async () => undefined, renameExport: async (...args: any[]) => { renames.push(args); return true; }
+        isCompiledFeature: async () => false, renameExport: async (...args: any[]) => { renames.push(args); return true; }
     });
     const controller = support.createFeatureController({ readDocument: async () => ({ ...document }), saveDocument: async () => true,
         replaceDocument: async (_before, text) => { document = { ...document, text, version: document.version + 1 }; return true; } });

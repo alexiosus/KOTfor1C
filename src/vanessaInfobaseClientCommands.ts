@@ -2,6 +2,7 @@ import { VanessaInfobaseClientError, type VanessaInfobaseClients, type VanessaIn
 export interface VanessaInfobaseClientUi {
     input(options: { title: string; value: string; password: boolean }): Promise<string | undefined>;
     confirmReplace(localName: string, remoteName: string): Promise<boolean>;
+    confirmDeleteProfile?(name: string): Promise<boolean>;
     connectManager(): Promise<void>;
 }
 const invalid = () => new VanessaInfobaseClientError('The saved client action is invalid. Refresh the list.');
@@ -23,6 +24,9 @@ export async function handleVanessaInfobaseClientMessage(service: VanessaInfobas
         }
         case 'clientImport': await service.saveRemoteClient(infobase, id(message.clientId)); return true;
         case 'clientRemove': await service.removeClient(infobase, id(message.clientId)); return true;
+        case 'clientDeleteProfile':
+            if (!ui.confirmDeleteProfile) { throw invalid(); }
+            await service.deleteRemoteProfile(infobase, id(message.clientId), ui.confirmDeleteProfile); return true;
         case 'clientSecret': {
             const clientId = id(message.clientId); const key = message.secret;
             if (key !== 'password' && key !== 'additionalParameters') { throw invalid(); }

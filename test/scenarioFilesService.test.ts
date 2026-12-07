@@ -294,6 +294,27 @@ test('attachment search lists safe files recursively and reuses the root cache',
     assert.equal(fixture.host.readDirectoryCalls.length, readCount);
 });
 
+test('branch invalidation replaces cached attachment paths without relying on file watcher events', async t => {
+    const fixture = await createScenarioFilesFixture(t, { 'old.csv': 'old' });
+    assert.deepEqual(await fixture.service.listAttachmentPaths(fixture.item), ['old.csv']);
+    const watcher = fixture.host.createdWatchers[0].watcher;
+    await fs.unlink(path.join(fixture.directory, 'files', 'old.csv'));
+    await fs.writeFile(path.join(fixture.directory, 'files', 'new.csv'), 'new');
+    fixture.service.invalidateAttachmentPaths();
+    assert.equal(watcher.disposed, true, 'Index-only subscriptions for the old branch are released');
+    assert.deepEqual(await fixture.service.listAttachmentPaths(fixture.item), ['new.csv']);
+});
+
+test('clearing the attachment index keeps an open file panel watcher subscribed', async t => {
+    const fixture = await createScenarioFilesFixture(t, { 'data.csv': 'data' });
+    const panel = fixture.service.watch(fixture.item, () => undefined);
+    await fixture.service.listAttachmentPaths(fixture.item);
+    const watcher = fixture.host.createdWatchers[0].watcher;
+    fixture.service.invalidateAttachmentPaths();
+    assert.equal(watcher.disposed, false);
+    panel.dispose();
+    assert.equal(watcher.disposed, true);
+});
 test('attachment search includes authored main files before any compilation', async t => {
     const fixture = await createScenarioFilesFixture(t, { 'Входная таблица.xlsx': 'input' });
     const main = { ...fixture.item, kind: 'mainScenario' as const, sourceGroup: 'main' as const, hasScenarioFiles: undefined };

@@ -30,7 +30,8 @@ test('form generation and builder reuse validate configured directories before s
         const node = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
         const code = node.getText(source).replace(/^export /u, '') + '\nexports.run = ' + name + ';';
         const exports = {} as any;
-        vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, { ...globals, exports });
+        vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+            { ...globals, workspaceSettings: globals.vscode.workspace, exports });
         return exports.run;
     };
     await assert.rejects(entry('src/formExplorerExtensionGenerator.ts', 'handleGenerateFormExplorerExtensionCore')({}, 'build'), /outside allowed roots/);

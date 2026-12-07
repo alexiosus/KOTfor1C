@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import type { VanessaFormExplorerSource } from './vanessaControlFormSource';
 import { formStepContext, formStepTarget, type VanessaFormStepResult } from './vanessaControlFormSteps';
 import * as vscode from 'vscode';
@@ -34,6 +34,8 @@ import {
     ensureOneCPlatformsCatalogInitialized,
     normalizeOneCClientExePath
 } from './oneCPlatform';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -155,7 +157,7 @@ export class FormExplorerPanel implements vscode.Disposable {
         private readonly getCachedNativeSteps?: (snapshot: FormExplorerSnapshot, path: string) => string | undefined
     ) {
         this.disposables.push(
-            vscode.workspace.onDidChangeConfiguration(async event => {
+            workspaceSettings.onDidChangeConfiguration(async event => {
                 const affectsSnapshotPath = event.affectsConfiguration('kotTestToolkit.formExplorer.snapshotPath') || event.affectsConfiguration('kotTestToolkit.formExplorer.source');
                 const affectsRefreshSeconds = event.affectsConfiguration('kotTestToolkit.formExplorer.autoRefreshSeconds');
                 const affectsScenarioLanguage = event.affectsConfiguration('kotTestToolkit.editor.newScenarioLanguage');
@@ -407,8 +409,13 @@ export class FormExplorerPanel implements vscode.Disposable {
                 await this.handleElementSelectionChanged(message.value);
                 break;
             case 'formTools': {
+                const source = this.mcpSource; const snapshot = this.latestSnapshot; const path = this.selectedElementPath;
+                const selected = snapshot && path ? this.findElementByPath(snapshot.elements, path) : undefined;
+                const clickHyperlink = this.usesMcp() && source?.hyperlinkAvailable && snapshot && path && selected?.kind === 'decoration' && selected.visible === true
+                    ? () => source.clickHyperlink(snapshot, path, () => !!this.panel?.visible && this.usesMcp() && this.selectedElementPath === path && this.latestSnapshot === snapshot)
+                    : undefined;
                 const changed = await vscode.commands.executeCommand<boolean>('kotTestToolkit.vanessaControl.formTools',
-                    this.latestSnapshot && this.selectedElementPath ? this.findElementByPath(this.latestSnapshot.elements, this.selectedElementPath)?.name : undefined);
+                    selected?.name, clickHyperlink);
                 if (changed) { await this.refreshSnapshot(true); }
                 break;
             }
@@ -1343,7 +1350,7 @@ export class FormExplorerPanel implements vscode.Disposable {
     }
 
     private getRefreshIntervalMs(): number {
-        const seconds = vscode.workspace
+        const seconds = workspaceSettings
             .getConfiguration('kotTestToolkit.formExplorer')
             .get<number>('autoRefreshSeconds', 1);
         const normalizedSeconds = Number.isFinite(seconds) ? Math.min(Math.max(seconds, 1), 60) : 1;
@@ -1374,7 +1381,7 @@ export class FormExplorerPanel implements vscode.Disposable {
 
     private usesMcp(): boolean {
         if (this.connectedClientSource) { return true; }
-        const mode = vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto');
+        const mode = workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto');
         return mode === 'mcp' || mode !== 'snapshot' && !!this.mcpSource?.available;
     }
 
@@ -1385,7 +1392,7 @@ export class FormExplorerPanel implements vscode.Disposable {
             { label: vscode.l10n.t('Snapshot bridge'), value: 'snapshot' }
         ];
         const selected = await kotUi.showQuickPick(items, { title: vscode.l10n.t('Form Explorer data source') });
-        if (selected) { await vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').update('source', selected.value, vscode.ConfigurationTarget.Workspace); }
+        if (selected) { await workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').update('source', selected.value, vscode.ConfigurationTarget.Workspace); }
     }
 
     private async chooseClientWindow(): Promise<void> {

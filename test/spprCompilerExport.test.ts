@@ -10,8 +10,13 @@ async function fixture(mode: 'success' | 'failed' | 'cancelled' | 'missing' | 'i
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-compiler-test-'));
     const destination = path.join(directory, 'build', 'compiler.epf'); await fs.mkdir(path.dirname(destination)); await fs.writeFile(destination, 'previous compiler');
     const lists: string[][] = []; const commands: string[][] = []; const phases: string[] = []; let preparations = 0;
+    const helpExports: string[] = [];
     const dependencies: SpprCompilerExportDependencies = {
         progress: phase => { phases.push(phase); },
+        saveParameterCatalog: async (metadata, compiled) => {
+            assert.equal(path.basename(metadata), `${name}.xml`);
+            helpExports.push(await fs.readFile(compiled, 'utf8'));
+        },
         prepareBuild: async () => { preparations++; return { executable: 'service-designer', args: ['DESIGNER', '/F', 'service-ib'] }; },
         run: async (command, cwd) => {
             const args = command.args; commands.push(args);
@@ -33,7 +38,7 @@ async function fixture(mode: 'success' | 'failed' | 'cancelled' | 'missing' | 'i
     };
     const run = () => exportSpprCompiler({ source: { executable: 'source-designer', args: ['DESIGNER', '/F', 'source-ib'] },
         destination, jobsDirectory: path.join(directory, 'jobs'), converterScript: 'converter.ps1', powershell: 'powershell' }, dependencies, { isCancellationRequested: false });
-    return { directory, destination, lists, commands, phases, preparations: () => preparations, run,
+    return { directory, destination, lists, commands, phases, helpExports, preparations: () => preparations, run,
         cleanup: () => fs.rm(directory, { recursive: true, force: true }) };
 }
 
@@ -44,6 +49,7 @@ test('export reads the compiler and all its forms/templates, builds separately a
         assert.deepEqual(h.lists, [[`DataProcessor.${name}`], [`DataProcessor.${name}`, `DataProcessor.${name}.Form.Форма`, `DataProcessor.${name}.Template.Макет`]]);
         assert.deepEqual(h.phases, ['reading', 'converting', 'preparing', 'building']);
         assert.equal(await fs.readFile(h.destination, 'utf8'), 'new compiler');
+        assert.deepEqual(h.helpExports, ['new compiler']);
         assert.equal(h.commands.some(args => args.some(arg => /UpdateDBCfg|LoadConfigFromFiles|RestoreIB/iu.test(arg))), false);
         assert.deepEqual(await fs.readdir(path.join(h.directory, 'jobs')), []);
         assert.deepEqual(await fs.readdir(path.dirname(h.destination)), ['compiler.epf']);

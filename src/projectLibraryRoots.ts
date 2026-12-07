@@ -166,16 +166,21 @@ export function addProjectLibraryFolder(input: ProjectLibraryConfigurationInput,
     const buildParameters = input.buildParameters.map(row => ({ ...row }));
     const additionalVanessaParameters = input.additionalVanessaParameters.map(row => ({ ...row }));
     const configuration = resolveProjectLibraryConfiguration(input);
-    if (configuration.libraryRootPaths.some(root => {
+    const containsTarget = (root: string) => {
         const relative = pathApi.relative(root, target);
         return !pathApi.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${pathApi.sep}`);
-    })) { return { buildParameters, additionalVanessaParameters }; }
+    };
+    const compilerIncludesTarget = resolvePaths(getEffectiveCompilerLibraries(input.buildParameters), input.workspaceFolderPath, pathApi, new Set()).some(containsTarget);
+    const runtimeIncludesTarget = configuration.libraryRootPaths.some(containsTarget);
+    if (compilerIncludesTarget && runtimeIncludesTarget) { return { buildParameters, additionalVanessaParameters }; }
     if (target.includes('|')) { throw new Error('Export library folder paths cannot contain |.'); }
     const relative = pathApi.relative(input.workspaceFolderPath, target);
     const compilerPath = !pathApi.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${pathApi.sep}`) ? relative || '.' : target;
     const existing = findCompilerBuildParameter(buildParameters, 'Libraries', 'VanessaLibraries');
     const value = [...getEffectiveCompilerLibraries(buildParameters), compilerPath].join('|');
-    if (existing) { existing.value = value; } else { buildParameters.push({ key: 'Libraries', value }); }
+    if (!compilerIncludesTarget) {
+        if (existing) { existing.value = value; } else { buildParameters.push({ key: 'Libraries', value }); }
+    }
     // A priority catalog replaces Libraries entirely. Update its winning row as well,
     // keeping the user's spelling, other catalogs and all unrelated parameters.
     let overrideIndex = -1;
@@ -183,15 +188,23 @@ export function addProjectLibraryFolder(input: ProjectLibraryConfigurationInput,
         const leaf = (parseAdditionalParameterPointer(row.key) ?? [row.key]).at(-1);
         if (row.overrideExisting && typeof leaf === 'string' && findObjectKeyByAlias({ КаталогиБиблиотек: [] }, leaf)) { overrideIndex = index; }
     });
-    if (overrideIndex >= 0) {
+    if (overrideIndex >= 0 && !runtimeIncludesTarget) {
         const catalogs = parsePathValues(getEffectiveAdditionalValue(input.additionalVanessaParameters, 'librarycatalogs',
             { КаталогиБиблиотек: getEffectiveCompilerLibraries(input.buildParameters) }), pathApi.delimiter);
         additionalVanessaParameters[overrideIndex] = { ...additionalVanessaParameters[overrideIndex], value: JSON.stringify([...catalogs, target]), valueKind: 'array' };
     }
-    if (!resolveProjectLibraryConfiguration({ ...input, buildParameters, additionalVanessaParameters }).libraryRootPaths.includes(target)) {
+    if (!resolveProjectLibraryConfiguration({ ...input, buildParameters, additionalVanessaParameters }).libraryRootPaths.some(containsTarget)) {
         throw new Error('The library catalog override prevents registering the export folder. Review Additional Vanessa Automation parameters.');
     }
     return { buildParameters, additionalVanessaParameters };
+}
+
+export function resolveVanessaLibraryCatalogs(value: JsonValue | undefined, workspaceFolderPath: string): string[] {
+    return resolvePaths(parsePathValues(value, path.delimiter), workspaceFolderPath, path, new Set());
+}
+
+export function appendVanessaLibraryCatalogs(value: JsonValue | undefined, folders: readonly string[]): string[] {
+    return [...new Set([...parsePathValues(value, path.delimiter), ...folders])];
 }
 
 export function resolveProjectLibraryConfiguration(

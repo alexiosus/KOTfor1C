@@ -83,7 +83,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
     const textOpens: string[] = []; const actions: any[] = []; const saved: string[] = []; const writes: any[] = [];
     const watchers: any[] = []; let readdirCount = 0;
     const changed = new Emitter<any>(); const savedEvent = new Emitter<any>(); const active = new Emitter<any>();
-    const visibleEditorsChanged = new Emitter<any>(); const viewCommands: any[] = [];
+    const visibleEditorsChanged = new Emitter<any>(); const viewCommands: any[] = []; const hiddenStates: boolean[] = [];
     const tabsChanged = new Emitter<any>();
     class TabInputWebview { constructor(readonly viewType: string) {} }
     const renamed = new Emitter<any>(); const deleted = new Emitter<any>(); const created = new Emitter<any>();
@@ -178,8 +178,12 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
                 panels.push(panel); return panel;
             }
         },
-        commands: { executeCommand: async (id: string, options?: any) => {
+        commands: { executeCommand: async (id: string, options?: any, value?: boolean) => {
             if (id === 'kotTestToolkit.refreshPhaseSwitcher') { return; }
+            if (id === 'setContext') {
+                if (options === 'kotTestToolkit.vanessaVariablesVisible') { assert.equal(value, false); return; }
+                assert.equal(options, 'kotTestToolkit.testPropertiesHidden'); hiddenStates.push(!!value); return;
+            }
             assert.equal(id, 'kotTestToolkit.scenarioProperties.focus');
             viewCommands.push({ id, options });
             if (!panels.at(-1) || panels.at(-1).disposed) { await viewProvider.resolveWebviewView(host.window.createView()); }
@@ -226,7 +230,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
     disposePanel = () => panel?.dispose();
     return { root, yamlRoot, processRoot, sourceUri, settingsUri, native, panel, api, host, documents, panels, watchers, visible,
         textOpens, actions, saved, writes, openDocument, convertScenarioFormat: spprFiles.handleConvertScenarioFormat,
-        get viewOptions() { return viewOptions; }, changed, savedEvent, active, visibleEditorsChanged, viewCommands, renamed, deleted, created, rootsChanged,
+        get viewOptions() { return viewOptions; }, changed, savedEvent, active, visibleEditorsChanged, viewCommands, hiddenStates, renamed, deleted, created, rootsChanged,
         get readdirCount() { return readdirCount; },
         async open(uri = sourceUri) {
             assert.ok(panel, 'ScenarioPropertiesPanel must connect the native editor and properties session'); await panel.open(uri);
@@ -361,6 +365,32 @@ test('default properties can be disabled and unrelated YAML never opens them aut
     const other = Uri.file(path.join(h.root, 'config.yaml')); await fsp.writeFile(other.fsPath, 'name: Other app\n');
     await h.setActive(await h.openDocument(other)); assert.equal(h.panels.length, 0);
     await h.setActive(await h.openDocument(h.sourceUri)); assert.equal(h.panels.length, 1);
+});
+
+test('closing properties suppresses automatic reopen, and closing the last tab hides unpinned properties', async t => {
+    const h = await harness(t);
+    const source = await h.openDocument(h.sourceUri);
+    await h.setActive(source);
+    const view = h.panels[0];
+    await h.panel.close();
+    assert.equal(h.hiddenStates.at(-1), true);
+    await h.setActive(source);
+    assert.equal(view.state().source, null);
+    await h.open();
+    assert.equal(h.hiddenStates.at(-1), false);
+    assert.equal(view.state().source.uri, h.sourceUri.toString());
+    h.host.window.visibleTextEditors = [];
+    await h.setActive(undefined);
+    assert.equal(view.state().source, null);
+    assert.equal(h.hiddenStates.at(-1), true);
+    await h.setActive(source);
+    assert.equal(view.state().source.uri, h.sourceUri.toString());
+    assert.equal(h.hiddenStates.at(-1), false);
+    const related = Uri.file(path.join(h.root, 'outside.txt'));
+    await fsp.writeFile(related.fsPath, 'outside');
+    await h.setActive(await h.openDocument(related));
+    assert.equal(view.state().source, null);
+    assert.equal(h.hiddenStates.at(-1), true);
 });
 
 test('default properties initialize a restored active scenario without requiring a new editor event', async t => {
@@ -754,7 +784,7 @@ test('reopening the sidebar after source edits loads the current YAML values', a
     assert.equal(current.state().source.model.header.find((field: any) => field.key === 'Проект').value, 'After sidebar close');
 });
 
-test('native Properties follows features, preserves native edits, redirects generated features and clears on webviews', async t => {
+test('native Properties switches between the compiled feature and its SPPR source and clears on external webviews', async t => {
     const { FeaturePropertiesController } = await import('../src/featurePropertiesController');
     const h = await harness(t);
     const featureUri = Uri.file(path.join(h.root, 'test.feature')); await fsp.writeFile(featureUri.fsPath, 'Feature: Test\nScenario: Ready\n');
@@ -762,10 +792,13 @@ test('native Properties follows features, preserves native edits, redirects gene
     let favorite = false;
     h.panel.attachLibrarySupport({
         favorite: () => ({ canFavorite: true, favorite }), toggleFavorite: async () => { favorite = !favorite; },
-        sourceForGenerated: async (uri: Uri) => uri.toString() === generatedUri.toString() ? h.sourceUri : undefined,
+        isCompiledFeature: async (uri: Uri) => uri.toString() === generatedUri.toString(),
+        compiledFeatureSources: async () => [h.sourceUri],
+        compiledFeatureForSource: (uri: Uri) => uri.toString() === h.sourceUri.toString() ? generatedUri : undefined,
         onDidChange: () => ({ dispose() {} }),
         createFeatureController: (documents: any) => new FeaturePropertiesController({ ...documents,
-            decorate: async () => ({ canFavorite: true, favorite }), action: async action => { if (action === 'favorite') { favorite = !favorite; } } })
+            decorate: async document => ({ canFavorite: true, favorite, compiled: document.uri === generatedUri.toString() }),
+            action: async action => { if (action === 'favorite') { favorite = !favorite; } } })
     });
     const view = await h.open(featureUri); assert.equal(view.webview.messages.at(-1).command, 'featureState');
     assert.equal(view.state().model.title, 'Test');
@@ -775,7 +808,15 @@ test('native Properties follows features, preserves native edits, redirects gene
     await h.setActive(await h.openDocument(h.sourceUri)); assert.equal(view.state().uri, featureUri.toString());
     await view.receive.fire({ command: 'featureAction', uri: featureUri.toString(), version: view.state().version, action: 'pin' });
     assert.equal(view.state().source.uri, h.sourceUri.toString());
-    await h.setActive(await h.openDocument(generatedUri)); assert.equal(view.state().source.uri, h.sourceUri.toString());
+    await h.setActive(await h.openDocument(generatedUri)); assert.equal(view.state().uri, generatedUri.toString());
+    assert.equal(view.state().compiled, true);
+    assert.equal(view.webview.messages.at(-1).linkedTab, 'feature');
+    await view.receive.fire({ command: 'switchTestPropertiesTab', tab: 'source', sourceUri: generatedUri.toString() });
+    assert.equal(view.state().source.uri, h.sourceUri.toString());
+    assert.equal(view.webview.messages.at(-1).linkedTab, 'source');
+    await view.receive.fire({ command: 'switchTestPropertiesTab', tab: 'feature', sourceUri: h.sourceUri.toString() });
+    assert.equal(view.state().uri, generatedUri.toString());
+    assert.equal(view.webview.messages.at(-1).linkedTab, 'feature');
     assert.ok(!h.textOpens.includes(generatedUri.toString()), 'compiled source remains the active text editor');
     await h.setActive(await h.openDocument(featureUri));
     await view.receive.fire({ command: 'featureAction', uri: featureUri.toString(), version: view.state().version, action: 'pin' });
@@ -789,7 +830,7 @@ test('native Properties follows features, preserves native edits, redirects gene
 test('YAML favorite actions use the shared service and publish external changes', async t => {
     const h = await harness(t); let favorite = false; let changed: (() => void) | undefined;
     h.panel.attachLibrarySupport({ favorite: () => ({ canFavorite: true, favorite }),
-        toggleFavorite: async () => { favorite = !favorite; }, sourceForGenerated: async () => undefined,
+        toggleFavorite: async () => { favorite = !favorite; }, isCompiledFeature: async () => false,
         createFeatureController: () => undefined, onDidChange: (listener: () => void) => { changed = listener; return { dispose() {} }; } });
     const view = await h.open(); assert.equal(view.state().favorite, false);
     await view.receive.fire({ command: 'action', action: 'favorite', documentUri: h.sourceUri.toString(), documentVersion: view.state().source.version }); assert.equal(view.state().favorite, true);
@@ -803,7 +844,7 @@ test('following a feature resumes correctly after explicitly opening Properties 
     const a = Uri.file(path.join(h.root, 'a.feature')); const b = Uri.file(path.join(h.root, 'b.feature'));
     await fsp.writeFile(a.fsPath, 'Feature: A\nScenario: Ready\n'); await fsp.writeFile(b.fsPath, 'Feature: B\nScenario: Ready\n');
     h.panel.attachLibrarySupport({ favorite: () => ({ canFavorite: false, favorite: false }), toggleFavorite: async () => undefined,
-        sourceForGenerated: async () => undefined, onDidChange: () => ({ dispose() {} }),
+        isCompiledFeature: async () => false, onDidChange: () => ({ dispose() {} }),
         createFeatureController: (documents: any) => new FeaturePropertiesController({ ...documents, decorate: async () => ({}), action: async () => undefined }) });
     await h.setActive(await h.openDocument(a)); assert.equal(h.panels.at(-1)!.state().uri, a.toString());
     await h.panel.open(b); assert.equal(h.panels.at(-1)!.state().uri, b.toString());

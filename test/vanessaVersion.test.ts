@@ -28,6 +28,10 @@ test('changelog parser ignores inline references and three-part headings', () =>
     );
 });
 
+test('reads the .52 release documentation heading with a status in parentheses', () => {
+    assert.equal(extractVanessaVersionFromChangelog('# История версий\n## 1.2.043.52 (в разработке)\n## 1.2.043.47'), '1.2.043.52');
+});
+
 test('keeps Windows drive and UNC paths absolute under win32 rules', () => {
     assert.equal(
         resolveWorkspaceSettingPath(

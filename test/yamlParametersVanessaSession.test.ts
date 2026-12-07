@@ -30,6 +30,7 @@ async function editor(fail = false) {
     manager.loadLocalizationBundleIfNeeded = async () => {};
     manager.loadParametersState = async () => ({ activeProfileId: 'saved', profiles: [] });
     manager.getActiveProfileFromState = () => ({ buildParameters: [], additionalVanessaParameters: [], globalVanessaVariables: [] });
+    manager.getVanessaCatalogFolder = () => '';
     manager.getWebviewContent = async () => '<main>Current editor</main>';
     manager.getWorkspaceRootPath = () => path.resolve('project'); manager.t = (text: string) => text;
     await manager.openYamlParametersPanel('additional');
@@ -63,4 +64,16 @@ test('a failed session operation releases the editor action for retry', async ()
     const h = await editor(true);
     await h.receive({ command: 'openVanessaSessionSettings', additionalVanessaParameters: [] });
     assert.equal(h.messages.at(-1).command, 'vanessaSessionSettingsClosed');
+});
+
+test('profiles mounted as a KOT settings tab save the current profile before returning', async () => {
+    const h = await editor();
+    const events: string[] = [];
+    h.manager.persistManagerStateFromMessage = async (message: { activeProfileId: string }) => {
+        assert.equal(message.activeProfileId, 'active-profile'); events.push('saved');
+    };
+    await h.manager.mountParameters(h.panel, 'build', async () => { events.push('settings'); });
+    await h.receive({ command: 'navigateKotSettings', activeProfileId: 'active-profile', profiles: [] });
+    assert.deepEqual(events, ['saved', 'settings']);
+    assert.equal(h.creates(), 1);
 });

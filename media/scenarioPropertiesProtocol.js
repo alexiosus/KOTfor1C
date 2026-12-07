@@ -20,6 +20,8 @@
         openFeature: 'Open feature', addScenario: 'Add scenario', featureBlocks: 'Feature blocks', featureTitle: 'Title', featureTags: 'Tags', scenarios: 'Scenarios', launchJson: 'Vanessa parameters (JSON)',
         chooseJson: 'Choose JSON', generateJson: 'Generate JSON', openJson: 'Open JSON', run: 'Run test',
         openScenario: 'Open scenario', renameScenario: 'Rename scenario', noLaunchJson: 'No launch JSON selected.',
+        compiledFeature: 'Compiled SPPR feature', spprMainScenario: 'SPPR main scenario', spprNestedScenario: 'SPPR nested scenario',
+        standaloneFeature: 'Standalone feature', exportScenario: 'Exported scenario', spprSource: 'SPPR source', runScenario: 'Run scenario from the start',
         scenario: 'Scenario', process: 'Process', test: 'Run settings', processTest: 'Process settings',
         empty: 'Open a YAML scenario, process or feature to edit its properties.', noRecords: 'No records', noSettings: 'No linked run settings.',
         selectSettings: 'Run settings file', createSettings: 'Create run settings', save: 'Save test',

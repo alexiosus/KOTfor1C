@@ -32,7 +32,7 @@ export async function dumpUserStepLibrary(
     try {
         const result = await dependencies.runProcess({
             executable: dependencies.resolveDesignerPath(platform.clientExePath), cwd: parent,
-            args: ['DESIGNER', '/IBConnectionString', buildFileInfobaseConnectionArgument(startup.infobaseDirectory, { trailingSemicolon: true }),
+            args: ['DESIGNER', '/IBConnectionString', buildFileInfobaseConnectionArgument(startup.infobaseDirectory, { trailingSemicolon: true, commandLine: true }),
                 ...(startup.authentication ? ['/N', startup.authentication.username, '/P', startup.authentication.password] : []),
                 '/DumpExternalDataProcessorOrReportToFiles', temporary, request.epfPath,
                 '/DisableStartupDialogs', '/DisableStartupMessages', '/Out', logPath]

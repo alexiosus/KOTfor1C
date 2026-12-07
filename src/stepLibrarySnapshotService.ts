@@ -1,4 +1,5 @@
 import type * as vscode from 'vscode';
+import { mapWithConcurrencyLimit, yieldBackgroundWork } from './boundedConcurrency';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import type { ScenarioCatalogProvider } from './scenarioCatalog';
 import type { StandaloneFeatureService } from './standaloneFeatureService';
@@ -145,7 +146,7 @@ export class StepLibrarySnapshotService implements vscode.Disposable {
         if (!this.scenarioFilesService) {
             return snapshot;
         }
-        const items = await Promise.all(snapshot.items.map(async item => {
+        const items = await mapWithConcurrencyLimit(snapshot.items, 4, async item => {
             if (item.kind !== 'nestedScenario' && item.kind !== 'mainScenario' && item.kind !== 'process') {
                 return item;
             }
@@ -155,7 +156,7 @@ export class StepLibrarySnapshotService implements vscode.Disposable {
                 attachmentPaths,
                 searchText: [item.searchText, ...attachmentPaths].join(' ').normalize('NFC').toLowerCase().replace(/\s+/gu, ' ').trim()
             });
-        }));
+        }, { yieldEvery: 1, yieldControl: yieldBackgroundWork });
         const attachmentIdentity = createHash('sha256').update(JSON.stringify(items.map(item => [item.id, item.attachmentPaths ?? []])), 'utf8').digest('hex');
         return Object.freeze({ ...snapshot, viewIdentity: `${snapshot.viewIdentity}\0attachments:${attachmentIdentity}`, items: Object.freeze(items) });
     }

@@ -7,10 +7,32 @@
     <title>${loc.title}</title>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}';">
     <link href="${codiconsUri}" rel="stylesheet">
+    ${settingsStylesheet}
     <link href="${stylesUri}" rel="stylesheet">
 </head>
 <body
+    ${settingsBodyClass}
+    data-native-text-controls
+    data-shared-vanessa-folder="${sharedVanessaFolder}"
+    data-shared-vanessa="${sharedVanessaPath}"
+    data-shared-vanessa-library="${loc.sharedVanessaLibrary}"
+    data-shared-library-directories="${sharedLibraryDirectories}"
+    data-shared-libraries-hint="${loc.sharedLibrariesHint}"
+    data-sppr-enabled="${spprEnabled}"
+    data-canonical-profile-settings="${canonicalProfileSettings}"
+    data-apply-runtime="${loc.apply}"
+    data-runtime-loading="${loc.loadingRuntime}"
+    data-runtime-string="${loc.runtimeStringOnly}"
+    data-runtime-parameter-description="${loc.runtimeParameterDescription}"
+    data-runtime-transfer-description="${loc.runtimeTransferDescription}"
+    data-transfer-to-runtime="${loc.transferToRuntime}"
+    data-transfer-to-profile="${loc.transferToProfile}"
+    data-detected-sppr-parameter="${loc.detectedSpprParameter}"
+    data-runtime-version-label="${loc.runtimeVersionLabel}"
+    data-invalid-global-json="${loc.invalidGlobalJson}"
+    data-invalid-global-name="${loc.invalidGlobalName}"
     data-browse="${loc.browse}"
+    data-choose-infobase="${loc.chooseInfobase}"
     data-param-name-placeholder="${loc.parameterNamePlaceholder}"
     data-param-value-placeholder="${loc.parameterValuePlaceholder}"
     data-remove-parameter="${loc.removeParameter}"
@@ -50,12 +72,12 @@
     data-ok="${loc.ok}"
     data-duplicate-profile-default-name="${loc.duplicateProfileDefaultName}"
 >
+    ${settingsShellStart}
     <div class="app-shell yaml-parameters-shell">
         <header class="topbar parameters-topbar">
             <div class="topbar-title-wrap">
                 <div class="topbar-copy">
                     <h1 class="topbar-title">${loc.title}</h1>
-                    <p class="path-hint">${loc.projectProfiles}</p>
                 </div>
             </div>
             <div class="toolbar parameters-toolbar">
@@ -80,6 +102,7 @@
                         </div>
                     </div>
                 </div>
+                <div class="profile-status">
                 <button id="profilePickerBtn" class="meta-chip compact interactive-chip profile-picker-chip" type="button" aria-label="${loc.selectProfile}">
                     <span class="meta-chip-label">${loc.profile}</span>
                     <span id="profilePickerBtnLabel" class="meta-chip-value"></span>
@@ -88,46 +111,50 @@
                     <span id="updatedAtLabel" class="meta-chip-label">${loc.updatedAt}</span>
                     <span id="updatedAtValue" class="meta-chip-value">${loc.neverSaved}</span>
                 </div>
+                </div>
                 <div class="dropdown-container">
                     <button id="moreActionsBtn" class="button-with-icon toolbar-btn" title="${loc.moreActions}">
                         <span class="codicon codicon-ellipsis"></span> ${loc.moreActions}
                     </button>
                     <div id="moreActionsDropdown" class="dropdown-content menu-popover">
-                        <div class="dropdown-section-title">${loc.buildMoreActionsLabel}</div>
-                        <a href="#" id="openGeneratedYamlBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-go-to-file"></span> ${loc.openGeneratedYamlParameters}
-                        </a>
-                        <a href="#" id="createBuildFileBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-file-code"></span> ${loc.createFile}
-                        </a>
-                        <a href="#" id="loadBuildFromJsonBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-folder-opened"></span> ${loc.loadFromJson}
-                        </a>
-                        <a href="#" id="resetBuildDefaultsBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-discard"></span> ${loc.resetDefaults}
-                        </a>
-                        <div class="dropdown-divider menu-separator"></div>
-                        <div class="dropdown-section-title">${loc.additionalMoreActionsLabel}</div>
-                        <a href="#" id="createAdditionalFileBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-file-code"></span> ${loc.saveAdditionalFile}
-                        </a>
-                        <a href="#" id="loadAdditionalFromJsonBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-folder-opened"></span> ${loc.loadAdditionalFromJson}
-                        </a>
-                        <a href="#" id="clearAdditionalBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-clear-all"></span> ${loc.clearAdditionalParameters}
-                        </a>
-                        <div class="dropdown-divider menu-separator"></div>
-                        <div class="dropdown-section-title">${loc.globalVarsMoreActionsLabel}</div>
-                        <a href="#" id="createGlobalVarsFileBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-file-code"></span> ${loc.saveGlobalVarsFile}
-                        </a>
-                        <a href="#" id="loadGlobalVarsFromJsonBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-folder-opened"></span> ${loc.loadGlobalVarsFromJson}
-                        </a>
-                        <a href="#" id="clearGlobalVarsBtn" class="dropdown-item menu-item">
-                            <span class="codicon codicon-clear-all"></span> ${loc.clearGlobalVariables}
-                        </a>
+                        <div id="compilerFileActions">
+                            <div class="dropdown-section-title">${loc.buildMoreActionsLabel}</div>
+                            <a href="#" id="openGeneratedYamlBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-go-to-file"></span> ${loc.openGeneratedYamlParameters}
+                            </a>
+                            <a href="#" id="createBuildFileBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-file-code"></span> ${loc.createFile}
+                            </a>
+                            <a href="#" id="loadBuildFromJsonBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-folder-opened"></span> ${loc.loadFromJson}
+                            </a>
+                            <a href="#" id="resetBuildDefaultsBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-discard"></span> ${loc.resetDefaults}
+                            </a>
+                        </div>
+                        <div id="vanessaFileActions" hidden>
+                            <div class="dropdown-section-title">${loc.additionalMoreActionsLabel}</div>
+                            <a href="#" id="createAdditionalFileBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-file-code"></span> ${loc.saveAdditionalFile}
+                            </a>
+                            <a href="#" id="loadAdditionalFromJsonBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-folder-opened"></span> ${loc.loadAdditionalFromJson}
+                            </a>
+                            <a href="#" id="clearAdditionalBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-clear-all"></span> ${loc.clearAdditionalParameters}
+                            </a>
+                            <div class="dropdown-divider menu-separator"></div>
+                            <div class="dropdown-section-title">${loc.globalVarsMoreActionsLabel}</div>
+                            <a href="#" id="createGlobalVarsFileBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-file-code"></span> ${loc.saveGlobalVarsFile}
+                            </a>
+                            <a href="#" id="loadGlobalVarsFromJsonBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-folder-opened"></span> ${loc.loadGlobalVarsFromJson}
+                            </a>
+                            <a href="#" id="clearGlobalVarsBtn" class="dropdown-item menu-item">
+                                <span class="codicon codicon-clear-all"></span> ${loc.clearGlobalVariables}
+                            </a>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -135,6 +162,9 @@
 
         <section class="panel parameters-main-panel">
         <div class="tabs tab-strip" role="tablist" aria-label="${loc.title}">
+            <button id="launchTabBtn" class="tab-btn" role="tab" aria-selected="false" aria-controls="buildTabPanel" data-tab="launch">
+                ${loc.launchSectionTitle}
+            </button>
             <button
                 id="buildTabBtn"
                 class="tab-btn active"
@@ -155,16 +185,6 @@
             >
                 ${loc.additionalSectionTitle}
             </button>
-            <button
-                id="globalVarsTabBtn"
-                class="tab-btn"
-                role="tab"
-                aria-selected="false"
-                aria-controls="globalVarsTabPanel"
-                data-tab="globalVars"
-            >
-                ${loc.globalVarsSectionTitle}
-            </button>
         </div>
 
         <div class="parameters-workspace has-build-inspector" data-kot-split="after">
@@ -172,20 +192,21 @@
             <section id="buildTabPanel" class="tab-panel active" role="tabpanel" aria-labelledby="buildTabBtn">
                 <div class="section-summary-text">
                     <span class="section-description tab-note">${loc.buildSectionDescription}</span>
-                    <span id="modelDbSettingsStatus" class="tab-note" role="status" hidden></span>
+                    <span class="launch-section-description tab-note" hidden>${loc.launchSectionDescription}</span>
                 </div>
                 <div class="section-content">
                     <div class="section-toolbar">
                         <div id="buildParameterCatalogPicker" class="catalog-picker dropdown-container">
                             <button
                                 id="buildParameterCatalogTrigger"
-                                class="button-with-icon ghost-btn"
+                                class="button-with-icon ghost-btn vanessa-toolbar-icon"
                                 type="button"
                                 aria-haspopup="listbox"
                                 aria-expanded="false"
                                 aria-label="${loc.addBuildParameter}"
+                                title="${loc.addBuildParameter}"
                             >
-                                <span class="codicon codicon-add"></span> ${loc.addBuildParameter}
+                                <span class="codicon codicon-add" aria-hidden="true"></span>
                             </button>
                             <div id="buildParameterCatalogDropdown" class="catalog-picker-dropdown menu-popover" role="dialog" aria-label="${loc.buildParameterSelectLabel}">
                                 <div class="catalog-picker-search">
@@ -202,6 +223,13 @@
                                 <div id="buildParameterCatalogList" class="catalog-picker-list" role="listbox"></div>
                             </div>
                         </div>
+                        <button id="refreshSpprParameterCatalog" class="ghost-btn vanessa-toolbar-icon" type="button" title="${loc.refreshSpprParameterCatalog}" aria-label="${loc.refreshSpprParameterCatalog}">
+                            <span class="codicon codicon-refresh" aria-hidden="true"></span>
+                        </button>
+                        <select id="buildNameMode" class="param-bool-select parameter-name-mode" aria-label="${loc.vanessaNameMode}">
+                            <option value="readable">${loc.readableVanessaNames}</option>
+                            <option value="technical">${loc.technicalVanessaNames}</option>
+                        </select>
                         <div class="search-box search-frame">
                             <span class="codicon codicon-search search-icon" aria-hidden="true"></span>
                             <input
@@ -244,18 +272,19 @@
             </section>
 
             <section id="additionalTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="additionalTabBtn" hidden>
-                <div class="section-summary-text">
-                    <span class="section-description tab-note">${loc.additionalSectionDescription}</span>
-                    <span id="parameterCatalogStatus" class="parameter-catalog-status"></span>
+                <div class="vanessa-session-tabs" role="tablist" aria-label="${loc.additionalSectionTitle}">
+                    <button type="button" id="futureVanessaTab" class="tab-btn active" role="tab" aria-selected="true" aria-controls="futureVanessaSettings">${loc.futureVanessaSettings}</button>
+                    <button type="button" id="runtimeVanessaTab" class="tab-btn" role="tab" aria-selected="false" aria-controls="runtimeVanessaSettings">${loc.runtimeVanessaSettings}</button>
                 </div>
-                <div class="section-content">
+                <div class="section-content vanessa-settings-content">
                     <div class="section-toolbar">
-                        <button id="addAdditionalRowBtn" class="button-with-icon ghost-btn">
-                            <span class="codicon codicon-add"></span> ${loc.addAdditionalParameter}
-                        </button>
-                        <button id="vanessaSessionSettingsBtn" class="button-with-icon ghost-btn" type="button" title="${loc.runningVanessaHint}">
-                            <span class="codicon codicon-plug"></span> ${loc.runningVanessa}
-                        </button>
+                        <button type="button" id="transferToRuntime" class="ghost-btn vanessa-toolbar-icon" title="${loc.transferToRuntime}" aria-label="${loc.transferToRuntime}"><span class="codicon codicon-arrow-swap" aria-hidden="true"></span></button>
+                        <button type="button" id="transferToProfile" class="ghost-btn vanessa-toolbar-icon" title="${loc.transferToProfile}" aria-label="${loc.transferToProfile}" hidden><span class="codicon codicon-arrow-swap" aria-hidden="true"></span></button>
+                        <button type="button" id="reloadVanessaSettings" class="ghost-btn vanessa-toolbar-icon" title="${loc.refreshVanessaSettings}" aria-label="${loc.refreshVanessaSettings}" hidden><span class="codicon codicon-refresh" aria-hidden="true"></span></button>
+                        <select id="vanessaNameMode" class="param-bool-select parameter-name-mode" aria-label="${loc.vanessaNameMode}">
+                            <option value="readable">${loc.readableVanessaNames}</option>
+                            <option value="technical">${loc.technicalVanessaNames}</option>
+                        </select>
                         <div class="search-box search-frame">
                             <span class="codicon codicon-search search-icon" aria-hidden="true"></span>
                             <input
@@ -277,8 +306,11 @@
                             </button>
                         </div>
                     </div>
-                    <div class="table-container">
-                        <table id="additionalParametersTable">
+                    <p id="runtimeVanessaStatus" role="status" hidden></p>
+                    <span id="parameterCatalogStatus" class="parameter-catalog-status"></span>
+                    <span id="runtimeVersionStatus" class="parameter-catalog-status" hidden></span>
+                    <div id="futureVanessaSettings" class="table-container" role="tabpanel" aria-labelledby="futureVanessaTab">
+                        <table id="additionalParametersTable" class="vanessa-parameters-table">
                             <thead>
                                 <tr>
                                     <th>${loc.parameter}</th>
@@ -287,57 +319,35 @@
                                     <th class="actions-header">${loc.actions}</th>
                                 </tr>
                             </thead>
-                            <tbody id="additionalParametersTableBody">
-                                ${additionalParametersRows}
+                            <tbody class="settings-group-heading">
+                                <tr><th colspan="3"><div class="settings-group-tools">
+                                    <button class="settings-group-toggle ghost-btn" type="button" aria-expanded="true" aria-controls="additionalParametersTableBody"><span class="codicon codicon-chevron-down"></span> ${loc.additionalSectionTitle}</button>
+                                </div></th><th class="settings-group-action">
+                                    <button id="addAdditionalRowBtn" type="button" class="ghost-btn" title="${loc.addAdditionalParameter}" aria-label="${loc.addAdditionalParameter}"><span class="codicon codicon-add"></span></button>
+                                </th></tr>
                             </tbody>
+                            <tbody id="additionalParametersTableBody">${additionalParametersRows}</tbody>
+                            <tbody id="globalVarsSection" class="settings-group-heading">
+                                <tr><th colspan="3"><div class="settings-group-tools">
+                                    <button class="settings-group-toggle ghost-btn" type="button" aria-expanded="true" aria-controls="globalVarsTableBody" title="${loc.globalVarsSectionDescription}"><span class="codicon codicon-chevron-down"></span> ${loc.globalVarsSectionTitle}</button>
+                                </div></th><th class="settings-group-action">
+                                    <button id="addGlobalVarRowBtn" type="button" class="ghost-btn" title="${loc.addGlobalVariable}" aria-label="${loc.addGlobalVariable}"><span class="codicon codicon-add"></span></button>
+                                </th></tr>
+                            </tbody>
+                            <tbody id="globalVarsTableBody">${globalVariablesRows}</tbody>
                         </table>
                     </div>
-                </div>
-            </section>
-
-            <section id="globalVarsTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="globalVarsTabBtn" hidden>
-                <div class="section-summary-text">
-                    <span class="section-description tab-note">${loc.globalVarsSectionDescription}</span>
-                </div>
-                <div class="section-content">
-                    <div class="section-toolbar">
-                        <button id="addGlobalVarRowBtn" class="button-with-icon ghost-btn">
-                            <span class="codicon codicon-add"></span> ${loc.addGlobalVariable}
-                        </button>
-                        <div class="search-box search-frame">
-                            <span class="codicon codicon-search search-icon" aria-hidden="true"></span>
-                            <input
-                                id="globalVarsSearchInput"
-                                class="search-input"
-                                type="text"
-                                placeholder="${loc.searchByParameterName}"
-                                title="${loc.searchByParameterName}"
-                                aria-label="${loc.searchByParameterName}"
-                            >
-                            <button
-                                id="globalVarsSearchClearBtn"
-                                class="search-clear-btn"
-                                type="button"
-                                title="${loc.clearSearch}"
-                                aria-label="${loc.clearSearch}"
-                            >
-                                <span class="codicon codicon-close"></span>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="table-container">
-                        <table id="globalVarsTable">
-                            <thead>
-                                <tr>
-                                    <th>${loc.variable}</th>
-                                    <th>${loc.value}</th>
-                                    <th class="priority-header"><span class="priority-heading"><span>${loc.priority}</span><button type="button" class="priority-hint" aria-label="${loc.priority}" aria-describedby="priorityTooltip"><span class="codicon codicon-info" aria-hidden="true"></span></button></span></th>
-                                    <th class="actions-header">${loc.actions}</th>
-                                </tr>
-                            </thead>
-                            <tbody id="globalVarsTableBody">
-                                ${globalVariablesRows}
-                            </tbody>
+                    <div id="runtimeVanessaSettings" class="table-container" role="tabpanel" aria-labelledby="runtimeVanessaTab" hidden>
+                        <table class="vanessa-parameters-table runtime-vanessa-table">
+                            <thead><tr><th>${loc.parameter}</th><th>${loc.value}</th><th class="priority-header"><span class="priority-heading" data-transfer-hint><span>${loc.selectRuntimeValue}</span><button type="button" class="priority-hint" aria-label="${loc.selectRuntimeValue}" aria-describedby="priorityTooltip"><span class="codicon codicon-info" aria-hidden="true"></span></button></span></th><th class="actions-header">${loc.actions}</th></tr></thead>
+                            <tbody class="settings-group-heading"><tr><th colspan="4"><div class="settings-group-tools"><button class="settings-group-toggle ghost-btn" type="button" aria-expanded="true" aria-controls="runtimeVanessaParameters"><span class="codicon codicon-chevron-down"></span> ${loc.additionalSectionTitle}</button></div></th></tr></tbody>
+                            <tbody id="runtimeVanessaParameters"></tbody>
+                            <tbody class="settings-group-heading"><tr><th colspan="3"><div class="settings-group-tools">
+                                <button class="settings-group-toggle ghost-btn" type="button" aria-expanded="true" aria-controls="runtimeVanessaGlobals"><span class="codicon codicon-chevron-down"></span> ${loc.globalVarsSectionTitle}</button>
+                            </div></th><th class="settings-group-action">
+                                <button id="addRuntimeGlobal" type="button" class="ghost-btn" title="${loc.addGlobalVariable}" aria-label="${loc.addGlobalVariable}" disabled><span class="codicon codicon-add"></span></button>
+                            </th></tr></tbody>
+                            <tbody id="runtimeVanessaGlobals"></tbody>
                         </table>
                     </div>
                 </div>
@@ -348,10 +358,12 @@
             <h2 id="parameterInspectorTitle">${loc.parameter}</h2>
             <p id="parameterInspectorMeta" class="parameter-inspector-meta"></p>
             <p id="parameterInspectorDescription">${loc.buildSectionDescription}</p>
+            <p id="modelDbSettingsStatus" role="status" hidden></p>
         </aside>
         </div>
         </section>
     </div>
+    ${settingsShellEnd}
 
     <div id="priorityTooltip" class="priority-tooltip" role="tooltip" hidden>${loc.priorityDescription}</div>
 
@@ -362,6 +374,7 @@
         window.__profiles = ${profilesJson};
         window.__activeProfileId = ${activeProfileIdJson};
         window.__initialTab = ${initialTabJson};
+        window.__launchParameterKeys = ${launchParametersJson};
         window.__defaultBuildParameters = ${defaultBuildParametersJson};
         window.__buildParameterDefinitions = ${buildParameterDefinitionsJson};
         window.__vanessaParameterDefinitions = ${vanessaParameterDefinitionsJson};

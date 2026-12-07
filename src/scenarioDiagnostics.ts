@@ -1,6 +1,7 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
 import { projectedProjectScenario } from './projectLibraryIntegration';
-import { collectCompilerParameterReferences, getCompilerScenarioBody, scanCompilerLines, validateCompilerBlocks, parseCompilerParameterBinding, type CompilerParameterBinding } from './scenarioCompilerSyntax';
+import { collectCompilerParameterReferences, getCompilerScenarioBody, scanCompilerLines, stepHasDocString, validateCompilerBlocks, parseCompilerParameterBinding, type CompilerParameterBinding } from './scenarioCompilerSyntax';
 import * as path from 'path';
 import { PhaseSwitcherProvider } from './phaseSwitcher';
 import { TestInfo } from './types';
@@ -23,6 +24,8 @@ import type {
 } from './projectDefinition';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import { validateGherkinSyntax } from './exportScenarioParser';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const DIAGNOSTIC_SOURCE = 'KOT for 1C';
 const CODE_UNCLOSED_IF = 'kotTestToolkit.unclosedIf';
@@ -788,7 +791,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
                     this.duplicateCodeDiagnostics.delete(oldUri);
                 });
             }),
-            vscode.workspace.onDidChangeConfiguration(event => {
+            workspaceSettings.onDidChangeConfiguration(event => {
                 if (!event.affectsConfiguration('kotTestToolkit.diagnostics.ignoredCodes')) {
                     return;
                 }
@@ -1174,12 +1177,12 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
     }
 
     private isRelatedParentValidationEnabled(): boolean {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         return config.get<boolean>('editor.checkRelatedParentScenarios', true);
     }
 
     private getIgnoredDiagnosticCodes(uri: vscode.Uri): ReadonlySet<string> {
-        const configured = vscode.workspace
+        const configured = workspaceSettings
             .getConfiguration('kotTestToolkit', uri)
             .get<unknown[]>('diagnostics.ignoredCodes', []);
         if (!Array.isArray(configured)) {
@@ -1537,6 +1540,21 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         );
     }
 
+    private async getValidationDefinitionView(
+        resource: vscode.Uri,
+        shouldCancel: () => boolean
+    ): Promise<ProjectDefinitionView> {
+        try {
+            return await this.definitionResolver.ensureReady(resource, {
+                get isCancellationRequested() { return shouldCancel(); }
+            });
+        } catch (error) {
+            if (shouldCancel()) { throw error; }
+            // Loose documents can still use built-in steps without a project profile.
+            return this.definitionResolver.getView(resource);
+        }
+    }
+
     private async validateDocument(
         document: vscode.TextDocument,
         options: ValidationOptions = FULL_VALIDATION_OPTIONS,
@@ -1589,7 +1607,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         }
         let definitionView: ProjectDefinitionView;
         try {
-            definitionView = await this.definitionResolver.getView(document.uri);
+            definitionView = await this.getValidationDefinitionView(document.uri, shouldCancel);
         } catch (error) {
             console.error('[ScenarioDiagnostics] Failed to load project definitions for validation:', error);
             return;
@@ -1638,7 +1656,8 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             const definitionResolution = await this.definitionResolver.resolve(
                 document.uri,
                 lineText,
-                definitionView
+                definitionView,
+                { compilerScenario: true, hasDocString: stepHasDocString(bodyLines, compilerLines, block.line - bodyRange.startLine) }
             );
             if (shouldCancel()) {
                 return;
@@ -1838,7 +1857,8 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
                 const definitionResolution = await this.definitionResolver.resolve(
                     document.uri,
                     trimmed,
-                    definitionView
+                    definitionView,
+                    { compilerScenario: true, hasDocString: stepHasDocString(bodyLines, compilerLines, line - bodyRange.startLine) }
                 );
                 if (shouldCancel()) {
                     return;
@@ -1984,7 +2004,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
 
         let definitionView: ProjectDefinitionView;
         try {
-            definitionView = await this.definitionResolver.getView(document.uri);
+            definitionView = await this.getValidationDefinitionView(document.uri, shouldCancel);
         } catch (error) {
             console.error('[ScenarioDiagnostics] Failed to load project definitions for Feature validation:', error);
             return;
@@ -1994,27 +2014,20 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         }
 
         const gherkinStepRegex = /^\s*(?:\*\s*)?(?:And|But|Then|When|Given|If|Но|Тогда|Когда|Если|И|К тому же|Затем|Пусть|То|А|Также|Иначе|Допустим|Дано)\s+/iu;
-        let docStringDelimiter: '"""' | '```' | null = null;
+        const featureLines = document.getText().split(/\r\n|\r|\n/u);
+        const scanned = scanCompilerLines(featureLines);
         for (let line = 0; line < document.lineCount; line++) {
             if (shouldCancel()) {
                 return;
             }
-            const trimmed = document.lineAt(line).text.trim();
-            if (docStringDelimiter) {
-                if (trimmed.startsWith(docStringDelimiter)) {
-                    docStringDelimiter = null;
-                }
-                continue;
-            }
-            if (trimmed.startsWith('"""') || trimmed.startsWith('```')) {
-                docStringDelimiter = trimmed.startsWith('"""') ? '"""' : '```';
-                continue;
-            }
+            if (scanned[line]?.kind !== 'code') { continue; }
+            const trimmed = featureLines[line].trim();
             if (!gherkinStepRegex.test(trimmed)) {
                 continue;
             }
 
-            const resolution = await this.definitionResolver.resolve(document.uri, trimmed, definitionView);
+            const resolution = await this.definitionResolver.resolve(document.uri, trimmed, definitionView,
+                { hasDocString: stepHasDocString(featureLines, scanned, line) });
             if (shouldCancel()) {
                 return;
             }

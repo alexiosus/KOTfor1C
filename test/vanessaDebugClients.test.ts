@@ -175,11 +175,11 @@ test('a Windows file debug client keeps credentials out of the path Vanessa chec
 
 test('embedded server credentials move to launch keys with connection quoting decoded and unrelated keys retained', () => {
     const root = applyVanessaManualDebugOverlay({}, { mode: 'clients', clients: [
-        client({ infobase: 'Srvr="server:1541";Ref="sales";Usr="Test User";Pwd="semi;""quoted""";', additionalParameters: '/NoSplash /Lru' })
+        client({ infobase: 'Srvr="server:1541";Ref="sales";Usr="Test User";Pwd="semi;""quoted""";', additionalParameters: '/NoSplash /Lru /C"literal /NoSplash"' })
     ] }) as any;
     const selected = root.TestClient.datatestclients[0];
     assert.equal(selected.PathToInfobase, 'Srvr="server:1541";Ref="sales";');
-    assert.equal(selected.AddItionalParameters, '/N"Test User" /P"semi;""quoted""" /NoSplash /Lru');
+    assert.equal(selected.AddItionalParameters, '/N"Test User" /P"semi;""quoted""" /DisableSplash /Lru /C"literal /NoSplash"');
 });
 
 test('explicit debug user fields override embedded credentials without changing the saved selection', () => {

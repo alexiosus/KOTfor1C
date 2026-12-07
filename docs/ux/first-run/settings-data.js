@@ -516,7 +516,7 @@ window.KOT_SETTINGS_MODEL = {
       "section": "editor",
       "advanced": true,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "description": "Автоматически проверять связанные родительские сценарии при открытии/сохранении файла сценария.",
       "preferredScope": "user",
       "hint": "Автоматически проверять связанные родительские сценарии при открытии/сохранении файла сценария."
@@ -707,7 +707,7 @@ window.KOT_SETTINGS_MODEL = {
       "section": "vanessa",
       "advanced": false,
       "type": "string",
-      "default": "inherit",
+      "default": "ru",
       "description": "Язык интерфейса Vanessa Automation для новых сеансов встроенного запуска KOT. Значение `inherit` использует текущий язык пользователя служебной базы. Выбор языка сохраняет его в профиле этого пользователя.",
       "preferredScope": "user",
       "enum": [

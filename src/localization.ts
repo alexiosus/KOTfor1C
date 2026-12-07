@@ -1,4 +1,7 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 export type Translator = (message: string, ...args: string[]) => string;
 
@@ -7,7 +10,7 @@ export type Translator = (message: string, ...args: string[]) => string;
  * (kotTestToolkit.localization.languageOverride). Falls back to vscode.l10n.
  */
 export async function getTranslator(extensionUri: vscode.Uri): Promise<Translator> {
-  const override = (vscode.workspace
+  const override = (workspaceSettings
     .getConfiguration('kotTestToolkit.localization')
     .get<string>('languageOverride') as 'System' | 'English' | 'Русский') || 'System';
 

@@ -165,12 +165,15 @@ body {
     gap: 0;
 }
 
-.section-description {
+.section-description,
+.launch-section-description {
     font-size: 12px;
     color: var(--vscode-descriptionForeground);
     line-height: 1.35;
     margin-bottom: 10px;
 }
+
+.yaml-parameters-shell [hidden], #section-navigation [hidden] { display: none !important; }
 
 .section-content {
     padding: 10px;
@@ -332,7 +335,8 @@ body {
     min-height: 28px;
     height: 28px;
     box-sizing: border-box;
-    justify-content: center;
+    justify-content: flex-start;
+    text-align: start;
 }
 
 .parameters-toolbar > .toolbar-btn,
@@ -432,7 +436,8 @@ body {
 .browse-path-btn {
     position: absolute;
     right: 3px;
-    top: 3px;
+    top: 50%;
+    transform: translateY(-50%);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -741,23 +746,20 @@ input.param-key.is-catalog[readonly] {
 }
 
 #buildParametersTable,
-#additionalParametersTable,
-#globalVarsTable {
+.vanessa-parameters-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 13px;
 }
 
 #buildParametersTable thead,
-#additionalParametersTable thead,
-#globalVarsTable thead {
+.vanessa-parameters-table thead {
     background-color: var(--vscode-panel-background);
     border-bottom: 1px solid var(--vscode-panel-border);
 }
 
 #buildParametersTable th,
-#additionalParametersTable th,
-#globalVarsTable th {
+.vanessa-parameters-table th {
     padding: 12px 16px;
     text-align: center;
     font-weight: 600;
@@ -766,22 +768,19 @@ input.param-key.is-catalog[readonly] {
 }
 
 #buildParametersTable td,
-#additionalParametersTable td,
-#globalVarsTable td {
+.vanessa-parameters-table td {
     padding: 8px 16px;
     border-bottom: 1px solid var(--vscode-panel-border);
     vertical-align: middle;
 }
 
 #buildParametersTable tr:last-child td,
-#additionalParametersTable tr:last-child td,
-#globalVarsTable tr:last-child td {
+.vanessa-parameters-table tr:last-child td {
     border-bottom: none;
 }
 
 #buildParametersTable tr:hover,
-#additionalParametersTable tr:hover,
-#globalVarsTable tr:hover {
+.vanessa-parameters-table tr:hover {
     background-color: var(--vscode-list-hoverBackground);
 }
 
@@ -1034,10 +1033,8 @@ input.param-key.is-catalog[readonly] {
 
     #buildParametersTable th,
     #buildParametersTable td,
-    #additionalParametersTable th,
-    #additionalParametersTable td,
-    #globalVarsTable th,
-    #globalVarsTable td {
+    .vanessa-parameters-table th,
+    .vanessa-parameters-table td {
         padding: 4px 10px;
     }
 }
@@ -1153,15 +1150,13 @@ body {
 }
 
 #buildParametersTable,
-#additionalParametersTable,
-#globalVarsTable {
+.vanessa-parameters-table {
     table-layout: fixed;
     font-size: inherit;
 }
 
 #buildParametersTable th,
-#additionalParametersTable th,
-#globalVarsTable th {
+.vanessa-parameters-table th {
     position: sticky;
     top: 0;
     z-index: 10;
@@ -1175,15 +1170,13 @@ body {
 }
 
 #buildParametersTable td,
-#additionalParametersTable td,
-#globalVarsTable td {
+.vanessa-parameters-table td {
     padding: 5px 8px;
     border-bottom: 1px solid var(--yp-border);
 }
 
 #buildParametersTable tr:hover,
-#additionalParametersTable tr:hover,
-#globalVarsTable tr:hover {
+.vanessa-parameters-table tr:hover {
     background: var(--vscode-list-hoverBackground);
 }
 
@@ -1228,7 +1221,8 @@ body {
 }
 
 .remove-row-btn,
-.reset-row-btn {
+.reset-row-btn,
+.parameter-row-action {
     width: 28px !important;
     height: 28px !important;
     min-width: 28px !important;
@@ -1245,7 +1239,8 @@ body {
 }
 
 .remove-row-btn:hover:not(:disabled),
-.reset-row-btn:hover:not(:disabled) {
+.reset-row-btn:hover:not(:disabled),
+.parameter-row-action:hover:not(:disabled) {
     background: var(--vscode-toolbar-hoverBackground, var(--yp-surface-2)) !important;
     opacity: 1;
 }
@@ -1297,10 +1292,8 @@ body {
 
     #buildParametersTable th,
     #buildParametersTable td,
-    #additionalParametersTable th,
-    #additionalParametersTable td,
-    #globalVarsTable th,
-    #globalVarsTable td {
+    .vanessa-parameters-table th,
+    .vanessa-parameters-table td {
         padding: 5px 4px;
     }
 
@@ -1319,8 +1312,8 @@ body {
 .parameter-inspector h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .parameter-inspector p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--yp-muted); overflow-wrap: anywhere; }
 .parameter-inspector .parameter-inspector-meta:not(:empty) { margin-bottom: 8px; font-family: var(--vscode-editor-font-family); }
-textarea.param-value { min-height: 72px; resize: vertical; font-family: var(--vscode-editor-font-family); line-height: 1.4; }
-.param-value[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+textarea.param-value { resize: vertical; font-family: var(--vscode-editor-font-family); line-height: 1.4; }
+:is(.param-key, .param-value)[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
 .param-value-error { margin-top: 4px; font-size: 11px; color: var(--vscode-errorForeground); }
 .param-value-error[hidden] { display: none; }
 .param-compatibility-warning { margin-top: 4px; font-size: 11px; color: var(--vscode-editorWarning-foreground); }
@@ -1336,3 +1329,65 @@ tr.is-inspected { background: var(--vscode-list-inactiveSelectionBackground, var
     .parameters-workspace { --kot-split-axis: y; }
     .parameters-workspace.has-build-inspector { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 4px var(--kot-split-height, 140px); }
 }
+.kot-profiles-settings { font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.kot-profiles-settings #content.profiles-page { padding: 0; display: flex; overflow: hidden; scrollbar-gutter: auto; container-type: inline-size; }
+.kot-profiles-settings .parameters-topbar { padding: 28px 42px 14px; border: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
+.kot-profiles-settings .parameters-topbar h1 { font-size: 27px; font-weight: 500; line-height: 1.25; }
+.kot-profiles-settings .tabs, .kot-profiles-settings .tab-panels { background: var(--bg); }
+.kot-profiles-settings .tabs { padding-inline: 42px; }
+.kot-profiles-settings .tab-btn.active { border-bottom-color: var(--focus); }
+@container (max-width: 670px) {
+    .kot-profiles-settings .parameters-topbar { padding: 20px 20px 12px; grid-template-columns: 1fr; }
+    .kot-profiles-settings .parameters-toolbar { justify-content: flex-start; }
+    .kot-profiles-settings .tabs { padding-inline: 20px; }
+}
+
+.profile-status { display: grid; gap: 2px; }
+.profile-status .meta-chip { padding-inline: 8px; }
+.kot-profiles-settings .search-frame input.search-input,
+.kot-profiles-settings .catalog-picker-search input.search-input { padding-inline: 28px; }
+#modelDbSettingsStatus { margin-top: 12px; }
+.shared-vanessa { position: absolute; display: grid; place-items: center; inset-inline-end: 3px; width: 24px; height: 22px; top: 50%; transform: translateY(-50%); color: var(--vscode-descriptionForeground); }
+.param-path-value:has(.shared-vanessa:not([hidden])) input.param-value { padding-inline-end: 32px; }
+.param-path-value:has(.shared-vanessa:is(:hover, :focus-visible)) .browse-path-btn { opacity: 0; pointer-events: none; }
+
+@media (max-width: 760px) {
+    .kot-profiles-settings #section-navigation { display: flex; flex-wrap: wrap; margin-top: 8px; padding-top: 4px; }
+    .kot-profiles-settings #section-navigation .section-button { width: auto; }
+}
+
+.vanessa-session-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--yp-border); }
+.vanessa-settings-content [hidden], .shared-vanessa[hidden] { display: none !important; }
+#additionalTabPanel .vanessa-settings-content { flex: 1; min-height: 0; }
+#additionalTabPanel .vanessa-settings-content > .table-container { max-height: none; }
+.settings-group-heading th { padding: 2px 5px; }
+.settings-group-tools { display: flex; align-items: center; }
+.vanessa-parameters-table .settings-group-action { text-align: center; }
+.settings-group-heading .ghost-btn, .vanessa-toolbar-icon { border-color: transparent; background: transparent; }
+.settings-group-heading .ghost-btn:hover, .vanessa-toolbar-icon:hover { background: var(--vscode-toolbar-hoverBackground); }
+.settings-group-action .ghost-btn, .vanessa-toolbar-icon { width: 28px; min-width: 28px; height: 28px; padding: 0; justify-content: center; }
+.settings-group-toggle { text-align: start; }
+.vanessa-parameters-table .settings-group-heading th { position: static; padding-block: 2px; }
+#runtimeVanessaStatus { margin: 0 0 6px; }
+.vanessa-parameters-table .actions-header { width: 80px; }
+.vanessa-parameter-actions { display: flex; justify-content: center; gap: 2px; }
+.vanessa-parameter-actions button { margin: 0; }
+
+
+.yaml-parameters-shell {
+    --yp-control-height: 34px;
+}
+.yaml-parameters-shell :is(.param-key, .param-value, .param-bool-select, .search-input) {
+    box-sizing: border-box;
+    height: var(--yp-control-height);
+    min-height: var(--yp-control-height);
+    margin: 0;
+}
+.yaml-parameters-shell :is(.param-key, .param-value, .param-bool-select):not([type="hidden"]) {
+    display: block;
+}
+.yaml-parameters-shell input:is(.param-key, .param-value):not(:focus) { text-overflow: ellipsis; }
+.yaml-parameters-shell :is(.param-value, .param-bool-select):is(select):not(.parameter-name-mode) {
+    width: 100%;
+}
+.yaml-parameters-shell .parameter-name-mode { width: auto; max-width: 100%; }

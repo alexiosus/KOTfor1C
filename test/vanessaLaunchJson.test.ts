@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getDriveLaunchModes, withDriveAccountingVariables, withDriveLaunchVariables } from '../src/driveLaunchVariables';
 import {
     applyAdditionalVanessaParameters,
     applyGlobalVanessaVariables,
@@ -10,6 +11,33 @@ import {
     resolveExistingPointerByAliases,
     setJsonValueAtPointer
 } from '../src/vanessaLaunchJson';
+
+test('Drive modes are persisted as typed GlobalVars and retain the profile trade setting', () => {
+    let variables = [{ key: 'DriveTradeVariable', value: '"Yes"', jsonValue: true, overrideExisting: true }] as ReturnType<typeof withDriveLaunchVariables>;
+    for (const [mode, entries, templates] of [['0', 'No', 'No'], ['1', 'Yes', 'No'], ['2', 'No', 'Yes']]) {
+        variables = withDriveLaunchVariables(variables, { accounting: mode });
+        assert.deepEqual(getDriveLaunchModes(variables), { accounting: mode, trade: 'Yes' });
+        assert.deepEqual(applyGlobalVanessaVariables({}, variables).value, { GlobalVars: {
+            RecordGLAccountsVariableFromPipeline: Number(mode), RecordGLAccountEntriesVariable: entries,
+            UseAccountingTemplatesVariable: templates, DriveTradeVariable: 'Yes'
+        } });
+        assert.deepEqual(withDriveLaunchVariables(variables), variables);
+    }
+    assert.deepEqual(getDriveLaunchModes(withDriveLaunchVariables(variables, { trade: 'No' })), { accounting: '2', trade: 'No' });
+    assert.deepEqual(getDriveLaunchModes(withDriveLaunchVariables([])), { accounting: '2', trade: 'No' });
+});
+
+test('explicit Accounting reconciles legacy global values and leaves unrelated profiles alone', () => {
+    const unrelated = { key: 'Region', value: 'QA', overrideExisting: false };
+    assert.deepEqual(withDriveAccountingVariables([unrelated]), [unrelated]);
+    const variables = withDriveAccountingVariables([unrelated,
+        { key: 'recordglaccountsvariablefrompipeline', value: '0', overrideExisting: false },
+        { key: 'recordglaccountentriesvariable', value: 'Yes', overrideExisting: false },
+        { key: 'UseAccountingTemplatesVariable', value: 'Yes', overrideExisting: false }]);
+    assert.deepEqual(applyGlobalVanessaVariables({}, variables).value, { GlobalVars: {
+        Region: 'QA', RecordGLAccountsVariableFromPipeline: 0, RecordGLAccountEntriesVariable: 'No', UseAccountingTemplatesVariable: 'No'
+    } });
+});
 
 test('JSON pointer get and set support root, nested, escaped tokens, arrays and missing paths', () => {
     const source = {

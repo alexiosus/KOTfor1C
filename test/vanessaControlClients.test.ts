@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parseVanessaClientProfiles, prepareVanessaClientProfile, VanessaRuntimeClients, VanessaClientControlError, formatVanessaClientError } from '../src/vanessaControlClients';
+import { parseVanessaClientLaunchSettings, parseVanessaClientProfiles, prepareVanessaClientProfile, VanessaRuntimeClients, VanessaClientControlError, formatVanessaClientError } from '../src/vanessaControlClients';
 import type { VanessaDebugClient } from '../src/vanessaDebugClients';
 
 const client: VanessaDebugClient = { id: 'own', name: 'KOT fixture', infobase: 'File="C:\\KOT fixture";Usr="embedded";Pwd="secret";',
@@ -60,7 +60,7 @@ test('profile tables tolerate reordered fields, added metadata and changed Markd
 test('runtime profile fields reuse the Debug connection/authentication serialization and disclose unsupported port', () => {
     const prepared = prepareVanessaClientProfile(client);
     assert.equal(prepared.fields.infobase_path, 'File="C:\\KOT fixture";');
-    assert.equal(prepared.fields.additional_parameters, '/N"KOT" /P"test password" /NoSplash');
+    assert.equal(prepared.fields.additional_parameters, '/N"KOT" /P"test password" /DisableSplash');
     assert.equal(prepared.fields.client_type, 'Тонкий');
     assert.deepEqual(prepared.unsupportedFields, ['port']);
     assert.equal(client.port, 1539); assert.ok(!Object.hasOwn(prepared.fields, 'port'));
@@ -78,6 +78,25 @@ test('applying a saved profile requires explicit port acknowledgement and verifi
     assert.deepEqual(calls, ['list', 'add', 'list']);
 });
 
+test('adding a client accepts the Vanessa list notice about masked passwords', async () => {
+    const calls: string[] = [];
+    const existing = { name: 'Existing client', synonym: '', extra: '/N"Other" /P"*****"' };
+    const notice = 'Пароль не показан (маска *****). В edit маску можно передать без изменений - реальный пароль сохранится. В add маска недопустима.';
+    const withNotice = (rows: Parameters<typeof list>[0]) => reply(list(rows).content[0].text.replace('\n\n## ', `\n\n${notice}\n\n## `));
+    let profiles = withNotice([existing]);
+    const runtime = new VanessaRuntimeClients({ request: async (action, fields) => {
+        calls.push(action);
+        if (action === 'list') { return profiles; }
+        assert.equal(action, 'add');
+        assert.equal(fields?.name, client.name);
+        profiles = withNotice([existing, { extra: '/N"KOT" /P"*****" /DisableSplash' }]);
+        return reply('accepted');
+    } });
+    assert.deepEqual(await runtime.apply(client, true, null), { applied: true, unsupportedFields: ['port'], passwordVerified: false });
+    assert.deepEqual(calls, ['list', 'add', 'list']);
+    assert.throws(() => parseVanessaClientProfiles(reply(profiles.content[0].text.replace('Найдено профилей: 2', 'Найдено профилей: 1'))), /profile list/u);
+});
+
 test('partial/unknown application is not success and is never retried; connected profiles cannot be overwritten', async () => {
     let writes = 0;
     const partial = new VanessaRuntimeClients({ request: async action => {
@@ -87,6 +106,68 @@ test('partial/unknown application is not success and is never retried; connected
     await assert.rejects(partial.apply(client, true), /not confirmed/u); assert.equal(writes, 1);
     const connected = new VanessaRuntimeClients({ request: async action => { assert.equal(action, 'list'); return list([{ connected: true }]); } });
     await assert.rejects(connected.apply(client, true), /Disconnect/u);
+});
+
+test('masked .52 passwords allow verification of visible fields only', async () => {
+    assert.deepEqual(parseVanessaClientLaunchSettings('Srvr=s;Ref=ib;Pwd="x;""y";', '/Pwd="*****" /C"keep /Pwd literal"'),
+        { username: '', password: '*****', additionalParameters: '/C"keep /Pwd literal"' });
+    assert.equal(parseVanessaClientLaunchSettings('File="/base";Pwd=embedded;', '/N"Tester" /P=""').password, '');
+    assert.throws(() => prepareVanessaClientProfile({ ...client, password: '*****' }), /mask/u);
+    let applied = false;
+    let extra = '/N"KOT" /P="*****" /DisableSplash';
+    const runtime = new VanessaRuntimeClients({ request: async (operation, fields) => {
+        if (operation === 'list') { return applied ? list([{ extra }]) : reply(empty); }
+        assert.equal(operation, 'add'); assert.equal(fields?.additional_parameters, '/N"KOT" /P"test password" /DisableSplash');
+        applied = true; return reply('accepted');
+    } });
+    assert.deepEqual(await runtime.apply(client, true), { applied: true, unsupportedFields: ['port'], passwordVerified: false });
+    applied = false;
+    extra = '/N"Other" /P="*****" /DisableSplash';
+    await assert.rejects(runtime.apply(client, true), /not confirmed/u);
+});
+
+test('editing visible fields preserves a masked .52 password without treating it as a new password', async () => {
+    const extra = '/N"KOT" /P="*****" /DisableSplash';
+    let edited = false;
+    const runtime = new VanessaRuntimeClients({ request: async (operation, fields) => {
+        if (operation === 'list') { return list([{ extra, synonym: edited ? 'New alias' : client.synonym }]); }
+        assert.equal(operation, 'edit');
+        edited = true;
+        assert.equal(fields?.additional_parameters, '/N"KOT" /P"*****" /DisableSplash');
+        return reply('accepted');
+    } });
+    const changed = { ...client, password: '', synonym: 'New alias' };
+    const [previous] = await runtime.list();
+    await assert.rejects(runtime.apply(changed, true, previous, true), /cannot clear/u);
+    assert.equal(edited, false);
+    assert.deepEqual(await runtime.apply(changed, true, previous), { applied: true, unsupportedFields: ['port'], passwordVerified: false });
+});
+
+test('explicit password clearing sends a nonempty edit to legacy tools that ignore empty parameters', async () => {
+    let extra = '/P"old password"';
+    const runtime = new VanessaRuntimeClients({ request: async (operation, fields) => {
+        if (operation === 'list') { return list([{ extra }]); }
+        assert.equal(operation, 'edit');
+        assert.equal(fields?.additional_parameters, '/P""');
+        extra = String(fields.additional_parameters);
+        return reply('accepted');
+    } });
+    const [previous] = await runtime.list();
+    const changed = { ...client, infobase: previous.connection, username: '', password: '', additionalParameters: '' };
+    assert.deepEqual(await runtime.apply(changed, true, previous, true), { applied: true, unsupportedFields: ['port'] });
+    assert.equal(parseVanessaClientLaunchSettings(previous.connection, extra).password, '');
+});
+
+test('an acknowledged clear is rejected if the subsequent profile still has a masked password', async () => {
+    let extra = '/N"KOT" /P"old password" /DisableSplash';
+    const runtime = new VanessaRuntimeClients({ request: async (operation) => {
+        if (operation === 'list') { return list([{ extra }]); }
+        assert.equal(operation, 'edit');
+        extra = '/N"KOT" /P"*****" /DisableSplash';
+        return reply('accepted');
+    } });
+    const [previous] = await runtime.list();
+    await assert.rejects(runtime.apply({ ...client, password: '' }, true, previous, true), /cannot clear/u);
 });
 
 test('cancelled or changed-session operations stop before mutation and tool errors do not expose credentials', async () => {

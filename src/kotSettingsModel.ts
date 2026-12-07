@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { SettingSchema } from './kotSettingsSession';
+import { PROJECT_CATALOG_SETTINGS } from './projectCatalogSettings';
 
 export interface SettingsPresentation {
     key: string; label: string; labelEn: string; section: string; advanced?: boolean; compatibility?: boolean;
@@ -18,6 +19,15 @@ export const settingsManagers: Record<string, string> = {
     'kotTestToolkit.paths.openBuildScenarioParametersManager': 'kotTestToolkit.openYamlParametersManager',
     'kotTestToolkit.platforms.catalog': 'kotTestToolkit.managePlatforms'
 };
+
+const sharedProjectSettings = new Set(Object.values(PROJECT_CATALOG_SETTINGS).map(key => `kotTestToolkit.${key}`));
+
+export function isSharedProjectSetting(key: string): boolean { return sharedProjectSettings.has(key); }
+
+export function canProfileSetting(definition: SettingsDefinition): boolean {
+    return !definition.secret && definition.editor !== 'action' && definition.key !== 'kotTestToolkit.platforms.catalog'
+        && !isSharedProjectSetting(definition.key) && !['application', 'machine'].includes(definition.configScope ?? '');
+}
 export async function loadKotSettingsModel(extensionPath: string, russian: boolean): Promise<KotSettingsModel> {
     const read = async (file: string) => JSON.parse(await fs.readFile(path.join(extensionPath, file), 'utf8'));
     const [manifest, presentation, nls, bundle] = await Promise.all([read('package.json'), read('media/kotSettingsModel.json'),

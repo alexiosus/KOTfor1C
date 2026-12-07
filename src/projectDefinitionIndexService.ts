@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import {
     collectTreeWithConcurrencyLimit,
     ConcurrencyCancelledError,
@@ -14,7 +15,7 @@ import type {
     ProjectDefinitionWarning
 } from './projectDefinition';
 import { buildProjectDefinitionSnapshot } from './projectDefinitionIndex';
-import type { UserStepLibraryState } from './userStepLibraryState';
+import type { UserStepLibraryInspectionCache, UserStepLibraryState } from './userStepLibraryState';
 
 export interface ProjectDefinitionIndexConfiguration {
     readonly identity: string;
@@ -22,6 +23,10 @@ export interface ProjectDefinitionIndexConfiguration {
     readonly workspaceFolderUri: string;
     readonly profileId: string;
     readonly libraryRootPaths: readonly string[];
+    readonly discoveryRootPaths?: readonly string[];
+    readonly discoveryExcludedPaths?: readonly string[];
+    /** Search standard libraries inside project-local Vanessa installations. */
+    readonly projectVanessaRoots?: readonly string[];
     /** The compiler output belongs to this project for lookup only. */
     readonly compiledFeatureFolderPath?: string;
     readonly warnings: readonly string[];
@@ -38,6 +43,7 @@ export interface ProjectDefinitionFileStat {
 }
 
 export interface ProjectDefinitionFileSystem {
+    /** Return regular files/directories only, excluding symbolic links and junctions. */
     readDirectory(directoryPath: string): Promise<readonly ProjectDefinitionDirectoryEntry[]>;
     stat(filePath: string): Promise<ProjectDefinitionFileStat>;
     readFile(filePath: string): Promise<string>;
@@ -89,7 +95,11 @@ export interface ProjectDefinitionIndexProvider {
 }
 
 export interface ProjectDefinitionIndexServiceOptions {
-    readonly resolveUserStepLibrary?: (sourcePath: string, libraryRootPath: string) => Promise<UserStepLibraryState>;
+    readonly resolveUserStepLibrary?: (
+        sourcePath: string,
+        libraryRootPath: string,
+        cache?: UserStepLibraryInspectionCache
+    ) => Promise<UserStepLibraryState>;
     readonly parserVersion: string;
     readonly fileSystem: ProjectDefinitionFileSystem;
     readonly cache?: ProjectDefinitionCacheStore;
@@ -129,6 +139,14 @@ interface EnumerationResult {
     readonly warnings: readonly ProjectDefinitionWarning[];
 }
 
+interface ScanMetrics {
+    directories: number;
+    sources: number;
+    reads: number;
+    parsed: number;
+    cacheHits: number;
+}
+
 interface FolderCoordinator {
     libraryRefreshRequested?: boolean;
     libraryRefreshJob?: Promise<void>;
@@ -137,6 +155,7 @@ interface FolderCoordinator {
     readonly cancellation: CancellationFlag;
     readonly watchers: DisposableLike[];
     readonly cache: ProjectDefinitionCacheStore | undefined;
+    readonly useStartupCache: boolean;
     snapshot: ProjectDefinitionSnapshot | null;
     job: Promise<void> | null;
     enumerationWarnings: readonly ProjectDefinitionWarning[];
@@ -200,7 +219,24 @@ function routingUri(value: string): string {
 
 function externalProjectPaths(configuration: ProjectDefinitionIndexConfiguration): readonly string[] {
     const output = configuration.compiledFeatureFolderPath;
-    return output ? [...configuration.libraryRootPaths, output] : configuration.libraryRootPaths;
+    return [...indexRootPaths(configuration), ...(output ? [output] : [])];
+}
+
+function indexRootPaths(configuration: ProjectDefinitionIndexConfiguration): readonly string[] {
+    const vanessaLibraries = (configuration.projectVanessaRoots ?? []).map(vanessaLibraryPath);
+    return [...new Set([...configuration.libraryRootPaths, ...configuration.discoveryRootPaths ?? [], ...vanessaLibraries])];
+}
+
+function vanessaLibraryPath(installation: string): string {
+    return path.join(installation, 'features', 'Libraries');
+}
+
+function excludeDiscoveryPath(configuration: ProjectDefinitionIndexConfiguration, candidate: string): boolean {
+    if ((configuration.discoveryExcludedPaths ?? []).some(root => relativePathWithin(root, candidate) !== null)) { return true; }
+    const installations = configuration.projectVanessaRoots ?? [];
+    const installation = installations.filter(root => relativePathWithin(root, candidate) !== null)
+        .sort((left, right) => right.length - left.length)[0];
+    return !!installation && relativePathWithin(vanessaLibraryPath(installation), candidate) === null;
 }
 
 function routingPrefixLength(value: string, prefix: string): number {
@@ -374,6 +410,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             cancellation: { cancelled: false },
             watchers: [],
             cache: this.#options.cacheFactory?.(configuration) ?? this.#options.cache,
+            useStartupCache: !previous,
             snapshot: null,
             job: null,
             enumerationWarnings: [],
@@ -411,14 +448,19 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             throw new Error('No project definition configuration is available for this resource.');
         }
         this.#throwIfCancellationRequested(token);
-        if (coordinator.job) {
-            await this.#awaitCancellation(coordinator.job, token);
+        for (;;) {
+            const job = coordinator.job;
+            if (job) { await this.#awaitCancellation(job, token); }
+            const current = this.#coordinators.get(coordinator.configuration.workspaceFolderUri);
+            if (current && (current !== coordinator || current.job !== job)) {
+                coordinator = current;
+                continue;
+            }
+            if (!current?.snapshot) {
+                throw new Error('Project definition indexing did not produce a snapshot.');
+            }
+            return current.snapshot;
         }
-        const current = this.#coordinators.get(coordinator.configuration.workspaceFolderUri);
-        if (!current?.snapshot) {
-            throw new Error('Project definition indexing did not produce a snapshot.');
-        }
-        return current.snapshot;
     }
 
     async waitForIdle(): Promise<void> {
@@ -568,7 +610,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         if (!this.#options.watch) {
             return;
         }
-        for (const root of coordinator.configuration.libraryRootPaths) {
+        for (const root of indexRootPaths(coordinator.configuration)) {
             const watcher = this.#options.watch(root, {
                 create: filePath => this.#watchFile(coordinator, 'create', filePath),
                 change: filePath => this.#watchFile(coordinator, 'change', filePath),
@@ -586,6 +628,8 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         if (!this.#isCurrent(coordinator)) {
             return;
         }
+        if (excludeDiscoveryPath(coordinator.configuration, filePath) &&
+            !coordinator.configuration.libraryRootPaths.some(root => relativePathWithin(root, filePath) !== null)) { return; }
         const sourceDirectories = this.#options.resolveUserStepLibrary
             ? new Set(coordinator.snapshot?.definitions.flatMap(definition => definition.userStepLibrary ? [definition.userStepLibrary.sourceDirectory] : [])) : undefined;
         const inSourceProject = sourceDirectories && [...sourceDirectories].some(directory => relativePathWithin(directory, filePath) !== null);
@@ -638,6 +682,38 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
     }
 
     async #scan(coordinator: FolderCoordinator): Promise<void> {
+        const started = performance.now();
+        const cpuStarted = process.cpuUsage();
+        const metrics: ScanMetrics = { directories: 0, sources: 0, reads: 0, parsed: 0, cacheHits: 0 };
+        const delay = this.#options.log ? monitorEventLoopDelay({ resolution: 20 }) : undefined;
+        delay?.enable();
+        let peakRss = process.memoryUsage().rss;
+        let phase = 'cache';
+        let phaseStarted = started;
+        let outcome = 'cancelled';
+        const report = (status: string) => {
+            const now = performance.now();
+            const cpu = process.cpuUsage(cpuStarted);
+            const cpuMs = (cpu.user + cpu.system) / 1000;
+            const elapsed = now - started;
+            const rss = process.memoryUsage().rss;
+            peakRss = Math.max(peakRss, rss);
+            this.#options.log?.(`pid=${process.pid} profile=${coordinator.configuration.profileId} status=${status} phase=${phase}`
+                + ` elapsed_ms=${Math.round(elapsed)} phase_ms=${Math.round(now - phaseStarted)}`
+                + ` cpu_ms=${Math.round(cpuMs)} cpu_pct_one_core=${Math.round(cpuMs / Math.max(elapsed, 1) * 100)}`
+                + ` rss_mb=${Math.round(rss / 1048576)} peak_rss_mb=${Math.round(peakRss / 1048576)}`
+                + ` event_loop_max_ms=${Math.round((delay?.max ?? 0) / 1e6)}`
+                + ` directories=${metrics.directories} sources=${metrics.sources} reads=${metrics.reads}`
+                + ` parsed=${metrics.parsed} cache_hits=${metrics.cacheHits}`);
+        };
+        const nextPhase = (value: string) => {
+            report('phase-completed');
+            phase = value;
+            phaseStarted = performance.now();
+        };
+        report('started');
+        const timer = this.#options.log ? setInterval(() => report('running'), 1000) : undefined;
+        timer?.unref();
         try {
             const cachedRecords = await coordinator.cache?.load(
                 coordinator.configuration.identity,
@@ -646,11 +722,15 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             if (!this.#isCurrent(coordinator)) {
                 return;
             }
-            if (cachedRecords.length > 0 && !this.#options.resolveUserStepLibrary) {
-                this.#publish(coordinator, this.#buildSnapshot(coordinator, cachedRecords, []), 'cache');
+            const initialRecords = this.#options.resolveUserStepLibrary
+                ? cachedRecords.filter(record => record.uri.toLowerCase().endsWith('.feature'))
+                : cachedRecords;
+            if (coordinator.useStartupCache && !coordinator.snapshot && initialRecords.length > 0) {
+                this.#publish(coordinator, this.#buildSnapshot(coordinator, initialRecords, []), 'cache');
             }
 
-            const enumeration = await this.#enumerate(coordinator);
+            nextPhase('enumerate');
+            const enumeration = await this.#enumerate(coordinator, metrics);
             if (!this.#isCurrent(coordinator)) {
                 return;
             }
@@ -658,10 +738,13 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             coordinator.sourcePaths = new Set(enumeration.sources.map(item => normalizedPath(item.filePath)));
             coordinator.epfPaths = new Set(enumeration.epfPaths.map(normalizedPath));
             const cachedByUri = new Map(cachedRecords.map(record => [record.uri, record]));
+            const inspectionCache: UserStepLibraryInspectionCache = { roots: new Map(), states: new Map() };
+            metrics.sources = enumeration.sources.length;
+            nextPhase('read-parse-inspect');
             const records = await runWithConcurrencyLimit(
                 enumeration.sources,
                 this.#options.readConcurrency ?? 8,
-                source => this.#readSourceRecord(coordinator, source, cachedByUri),
+                source => this.#readSourceRecord(coordinator, source, cachedByUri, inspectionCache, metrics),
                 {
                     shouldCancel: () => !this.#isCurrent(coordinator),
                     yieldEvery: this.#options.yieldEvery ?? 32,
@@ -671,15 +754,19 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             if (!this.#isCurrent(coordinator)) {
                 return;
             }
+            nextPhase('publish');
             const snapshot = this.#buildSnapshot(coordinator, records, enumeration.warnings);
             this.#publish(coordinator, snapshot, 'scan');
+            nextPhase('save-cache');
             await coordinator.cache?.save(
                 coordinator.configuration.identity,
                 this.#options.parserVersion,
                 records
             );
+            outcome = 'completed';
         } catch (error) {
             if (!(error instanceof ConcurrencyCancelledError) && this.#isCurrent(coordinator)) {
+                outcome = 'failed';
                 this.#options.log?.(`Project definition scan failed: ${String(error)}`);
                 const fallback = this.#buildSnapshot(
                     coordinator,
@@ -688,18 +775,27 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
                 );
                 this.#publish(coordinator, fallback, 'scan');
             }
+        } finally {
+            if (timer) { clearInterval(timer); }
+            delay?.disable();
+            report(outcome);
         }
     }
 
-    async #enumerate(coordinator: FolderCoordinator): Promise<EnumerationResult> {
+    async #enumerate(coordinator: FolderCoordinator, metrics: ScanMetrics): Promise<EnumerationResult> {
         const sources: DiscoveredSource[] = [];
         const epfPaths: string[] = [];
         const warnings: ProjectDefinitionWarning[] = [];
         const seenRoots = new Set<string>();
         const seenSources = new Set<string>();
         const seenEpfs = new Set<string>();
+        const directories = new Map<string, Promise<readonly ProjectDefinitionDirectoryEntry[]>>();
 
-        for (const configuredRoot of coordinator.configuration.libraryRootPaths) {
+        for (const configuredRoot of indexRootPaths(coordinator.configuration)) {
+            const rootStarted = performance.now();
+            const directoriesStarted = metrics.directories;
+            const discoveryOnly = !coordinator.configuration.libraryRootPaths.includes(configuredRoot);
+            if (discoveryOnly && excludeDiscoveryPath(coordinator.configuration, configuredRoot)) { continue; }
             if (!this.#isCurrent(coordinator)) {
                 throw new ConcurrencyCancelledError();
             }
@@ -707,7 +803,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             try {
                 root = await this.#options.fileSystem.realpath(configuredRoot);
             } catch (error) {
-                warnings.push(warning(`Cannot resolve project library root ${configuredRoot}: ${String(error)}`));
+                if (!discoveryOnly) { warnings.push(warning(`Cannot resolve project library root ${configuredRoot}: ${String(error)}`)); }
                 continue;
             }
             const rootKey = normalizedPath(root);
@@ -720,14 +816,22 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
                 this.#options.directoryConcurrency ?? 8,
                 async directory => {
                     try {
-                        const entries = await this.#options.fileSystem.readDirectory(directory);
+                        const key = normalizedPath(directory);
+                        let read = directories.get(key);
+                        if (!read) {
+                            metrics.directories += 1;
+                            read = this.#options.fileSystem.readDirectory(directory);
+                            directories.set(key, read);
+                        }
+                        const entries = await read;
                         const children: string[] = [];
                         const values: string[] = [];
                         for (const entry of entries) {
                             if (entry.type === 'directory') {
-                                if (!IGNORED_DIRECTORIES.has(entry.name.toLocaleLowerCase())) {
-                                    children.push(path.join(directory, entry.name));
-                                }
+                                const child = path.join(directory, entry.name);
+                                const alias = path.resolve(configuredRoot, path.relative(root, child));
+                                if (!IGNORED_DIRECTORIES.has(entry.name.toLocaleLowerCase()) &&
+                                    !(discoveryOnly && excludeDiscoveryPath(coordinator.configuration, alias))) { children.push(child); }
                             } else {
                                 const filePath = path.join(directory, entry.name);
                                 if (isSourcePath(filePath) || isEpfPath(filePath)) {
@@ -741,25 +845,25 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
                         return { children: [], values: [] };
                     }
                 },
-                () => !this.#isCurrent(coordinator)
+                () => !this.#isCurrent(coordinator),
+                { yieldEvery: this.#options.yieldEvery, yieldControl: this.#options.yieldControl }
             );
-            for (const discoveredPath of found) {
-                let physicalPath = discoveredPath;
-                try {
-                    physicalPath = await this.#options.fileSystem.realpath(discoveredPath);
-                } catch {
-                    // A later stat/read produces a file-scoped warning.
-                }
+            // The root is canonical and readdir excludes links, so descendants need no realpath.
+            for (const physicalPath of found) {
                 const key = normalizedPath(physicalPath);
                 if (isSourcePath(physicalPath) && !seenSources.has(key)) {
                     seenSources.add(key);
                     sources.push({ filePath: physicalPath, rootPath: path.resolve(configuredRoot),
-                        uriPath: path.join(path.resolve(configuredRoot), path.relative(root, discoveredPath)) });
+                        uriPath: path.join(path.resolve(configuredRoot), path.relative(root, physicalPath)) });
                 } else if (isEpfPath(physicalPath) && !seenEpfs.has(key)) {
                     seenEpfs.add(key);
                     epfPaths.push(physicalPath);
                 }
             }
+            this.#options.log?.(`pid=${process.pid} profile=${coordinator.configuration.profileId} status=root-completed`
+                + ` configured_root=${JSON.stringify(configuredRoot)} physical_root=${JSON.stringify(root)}`
+                + ` elapsed_ms=${Math.round(performance.now() - rootStarted)}`
+                + ` directories=${metrics.directories - directoriesStarted} candidates=${found.length}`);
         }
 
         sources.sort((left, right) => normalizedPath(left.filePath).localeCompare(normalizedPath(right.filePath)));
@@ -770,7 +874,9 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
     async #readSourceRecord(
         coordinator: FolderCoordinator,
         source: DiscoveredSource,
-        cachedByUri: ReadonlyMap<string, ProjectDefinitionFileRecord>
+        cachedByUri: ReadonlyMap<string, ProjectDefinitionFileRecord>,
+        inspectionCache?: UserStepLibraryInspectionCache,
+        metrics?: ScanMetrics
     ): Promise<ProjectDefinitionFileRecord> {
         const uri = fileUri(source.uriPath);
         let stat: ProjectDefinitionFileStat;
@@ -782,13 +888,16 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         const cached = cachedByUri.get(uri);
         const verifyContent = !!this.#options.resolveUserStepLibrary && path.extname(source.filePath).toLowerCase() === '.bsl';
         if (!verifyContent && cached && sameFileIdentity(cached, uri, stat, this.#options.parserVersion)) {
-            return this.#withLibraryState(cached, source);
+            if (metrics) { metrics.cacheHits += 1; }
+            return this.#withLibraryState(cached, source, inspectionCache);
         }
         try {
+            if (metrics) { metrics.reads += 1; }
             const content = await this.#options.fileSystem.readFile(source.filePath);
             const sourceFingerprint = verifyContent ? createHash('sha256').update(content).digest('hex') : undefined;
             if (sourceFingerprint && cached?.sourceFingerprint === sourceFingerprint && cached.parserVersion === this.#options.parserVersion) {
-                return this.#withLibraryState({ ...cached, size: stat.size, mtimeMs: stat.mtimeMs }, source);
+                if (metrics) { metrics.cacheHits += 1; }
+                return this.#withLibraryState({ ...cached, size: stat.size, mtimeMs: stat.mtimeMs }, source, inspectionCache);
             }
             const extension = path.extname(source.filePath).toLocaleLowerCase();
             const commonContext = {
@@ -801,6 +910,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             const parsed = extension === '.feature'
                 ? parseExportScenarios(content, { ...commonContext, defaultLanguage: 'en' })
                 : parseUserStepSource(content, commonContext);
+            if (metrics) { metrics.parsed += 1; }
             return this.#withLibraryState(Object.freeze({
                 uri,
                 size: stat.size,
@@ -809,7 +919,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
                 ...(sourceFingerprint ? { sourceFingerprint } : {}),
                 definitions: parsed.definitions,
                 warnings: parsed.warnings
-            }), source);
+            }), source, inspectionCache);
         } catch (error) {
             return Object.freeze({
                 ...this.#errorRecord(uri, `Cannot read or parse project definition source: ${String(error)}`),
@@ -819,9 +929,14 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         }
     }
 
-    async #withLibraryState(record: ProjectDefinitionFileRecord, source: DiscoveredSource): Promise<ProjectDefinitionFileRecord> {
-        if (!this.#options.resolveUserStepLibrary || path.extname(source.filePath).toLowerCase() !== '.bsl') { return record; }
-        const state = await this.#options.resolveUserStepLibrary(source.uriPath, source.rootPath).catch(() => ({
+    async #withLibraryState(
+        record: ProjectDefinitionFileRecord,
+        source: DiscoveredSource,
+        inspectionCache?: UserStepLibraryInspectionCache
+    ): Promise<ProjectDefinitionFileRecord> {
+        if (!this.#options.resolveUserStepLibrary || record.definitions.length === 0
+            || path.extname(source.filePath).toLowerCase() !== '.bsl') { return record; }
+        const state = await this.#options.resolveUserStepLibrary(source.uriPath, source.rootPath, inspectionCache).catch(() => ({
             status: 'stale' as const, sourceDirectory: path.dirname(source.filePath)
         }));
         return Object.freeze({ ...record, definitions: Object.freeze(record.definitions.map(definition =>
@@ -969,7 +1084,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             // Deleted files are resolved below from the still-existing library root.
         }
 
-        for (const configuredRoot of coordinator.configuration.libraryRootPaths) {
+        for (const configuredRoot of indexRootPaths(coordinator.configuration)) {
             const configuredRootPath = path.resolve(configuredRoot);
             let physicalRootPath = configuredRootPath;
             try {

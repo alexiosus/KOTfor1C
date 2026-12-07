@@ -24,6 +24,8 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
     const decoration = new VanessaExecutionHighlighter();
     let directory: Promise<string> | undefined; let disposed = false; let sequence = 0;
     let selected: { trial: VanessaYamlTrial; file: string; generation: number } | undefined;
+    let prepared: { uri: string; text: string; file: string } | undefined;
+    const sourceLine = (trial: VanessaYamlTrial, line: number) => trial.sourceLines[line - (trial.sourceMapStart ?? trial.lineNumber)] ?? trial.source.line;
     const texts = new WeakMap<vscode.TextDocument, { version: number; text: string }>();
     const rendered = new WeakMap<vscode.TextEditor, string>();
     const textOf = (document: vscode.TextDocument) => {
@@ -40,7 +42,7 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
         const snapshot = session.snapshot; const execution = snapshot.execution;
         const active = selected?.generation === snapshot.generation && execution && sameVanessaFeaturePath(selected.file, execution.filePath) ? selected : undefined;
         for (const editor of vscode.window.visibleTextEditors) {
-            const line = active ? active.trial.sourceLines[(execution!.currentLineNumber ?? execution!.lineNumber) - active.trial.lineNumber] ?? active.trial.source.line : -1;
+            const line = active ? sourceLine(active.trial, execution!.currentLineNumber ?? execution!.lineNumber) : -1;
             const matches = active && editor.document.uri.toString() === active.trial.source.uri && !editor.document.isDirty && textOf(editor.document) === active.trial.source.text;
             const key = matches && line >= 0 && line < editor.document.lineCount ? `${editor.document.version}:${line}:${execution!.status}:${JSON.stringify(session.failure ?? '')}` : '';
             if (rendered.get(editor) === key) { continue; } rendered.set(editor, key);
@@ -62,12 +64,24 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
             return getDefinitions(uri);
         },
         defaultLanguage: () => getConfiguredScenarioLanguage(),
+        contextual: () => session.supportsExactRunLines,
+        readMetadata: async source => {
+            if (!session.supportsExactRunLines || !/\/scen\.feature$/iu.test(source.uri)) { return; }
+            const metadata = await readNativeScenarioMetadata(vscode.Uri.parse(source.uri));
+            if (!metadata || !nativeDocumentTextMatchesFileText(metadata.text, await fs.readFile(metadata.uri.fsPath, 'utf8'))) {
+                throw new Error('Save the SPPR scenario, script and metadata before controlling Vanessa.');
+            }
+            return metadata.text;
+        },
         materialize: async trial => {
             if (disposed) { throw new Error('Vanessa step control has been closed.'); }
+            if (trial.sourceMapStart !== undefined && prepared?.uri === trial.source.uri && prepared.text === trial.featureText &&
+                await fs.readFile(prepared.file, 'utf8').catch(() => undefined) === trial.featureText) { return prepared.file; }
             directory ??= fs.mkdtemp(path.join(os.tmpdir(), 'kot-vanessa-step-trial-'));
             const root = await directory;
             const file = path.join(root, `step-${++sequence}.feature`);
             await fs.writeFile(file, trial.featureText, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            if (trial.sourceMapStart !== undefined) { prepared = { uri: trial.source.uri, text: trial.featureText, file }; }
             return file;
         },
         execute: async (file, trial, isCurrent) => {
@@ -82,9 +96,12 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
                 if (session.snapshot.execution?.status === 'passed' && isCurrent()) {
                     const editor = vscode.window.activeTextEditor;
                     const lines = trial.source.text.split(/\r\n|\r|\n/u);
-                    let next = trial.sourceLines.at(-1)! + 1;
-                    while (next < lines.length && (!lines[next].trim() || /^\s*(?:#|\/\/)/u.test(lines[next]))) { next++; }
-                    if (editor && next < editor.document.lineCount) {
+                    const runtimeNext = session.snapshot.execution.nextLineNumber;
+                    let next = trial.sourceMapStart === undefined ? trial.sourceLines.at(-1)! + 1
+                        : runtimeNext !== undefined && runtimeNext > trial.lineNumber && trial.executableRuntimeLines?.includes(runtimeNext)
+                            ? sourceLine(trial, runtimeNext) : trial.nextSourceLine;
+                    while (next !== undefined && next < lines.length && (!lines[next].trim() || /^\s*(?:#|\/\/)/u.test(lines[next]))) { next++; }
+                    if (editor && next !== undefined && next < editor.document.lineCount) {
                         editor.selection = new vscode.Selection(next, 0, next, 0);
                         editor.revealRange(editor.document.lineAt(next).range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
                     }
@@ -138,6 +155,6 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
         if (!selected || selected.generation !== session.snapshot.generation || execution?.status !== 'failed'
             || !sameVanessaFeaturePath(selected.file, execution.filePath) || document.isDirty
             || document.uri.toString() !== selected.trial.source.uri || textOf(document) !== selected.trial.source.text) { return false; }
-        return line === (selected.trial.sourceLines[(execution.currentLineNumber ?? execution.lineNumber) - selected.trial.lineNumber] ?? selected.trial.source.line);
+        return line === sourceLine(selected.trial, execution.currentLineNumber ?? execution.lineNumber);
     } };
 }

@@ -171,17 +171,25 @@
 }
 
 .standalone-features-manager label.standalone-feature-row {
-    /* Native file/status icons are 16px; these gaps retain the group's 22px slots. */
-    gap: 6px;
-    padding-inline-start: calc(4px + var(--standalone-depth, 0) * 18px);
+    gap: 4px;
+    padding-inline-start: calc(26px + var(--standalone-depth, 0) * 18px);
 }
 
-.standalone-features-manager .standalone-feature-row .scenario-resource-toggle-spacer {
+.standalone-features-manager .standalone-feature-row .scenario-file-icon { margin-inline-start: 0; }
+
+.standalone-features-manager .standalone-feature-row :is(.scenario-resource-toggle, .scenario-resource-toggle-spacer) {
     inset-inline-start: calc(4px + var(--standalone-depth, 0) * 18px);
 }
 
+.standalone-leading-control[hidden] { display: none; }
+
 .standalone-features-manager label.standalone-feature-row .kot-row-actions {
     max-width: 76px;
+}
+
+.standalone-features-manager label.standalone-feature-row:not(:hover, :focus-within) .run-scenario-btn {
+    opacity: 0;
+    pointer-events: none;
 }
 
 .standalone-features-manager label.standalone-feature-row .run-scenario-log-btn {
@@ -223,11 +231,14 @@
     padding: 0;
 }
 
-.standalone-selection-spacer {
-    flex: 0 0 16px;
-    width: 16px;
-    height: 16px;
+.standalone-feature-scenarios {
+    padding-inline-start: 22px;
 }
+
+.standalone-feature-row.relationship-hidden + .standalone-feature-scenarios {
+    display: none;
+}
+
 
 .standalone-features-manager .standalone-count {
     font-size: 11px;
@@ -270,3 +281,10 @@
 .standalone-features .is-order-drop-before { box-shadow: inset 0 2px 0 var(--vscode-focusBorder); }
 .standalone-features .is-order-drop-after { box-shadow: inset 0 -2px 0 var(--vscode-focusBorder); }
 .standalone-features .is-order-drop-target { background: var(--vscode-list-dropBackground); }
+
+.standalone-features-manager .standalone-group-row :is(.codicon-folder-compact, .codicon-folder-opened-compact) { color: var(--test-group-icon); }
+.standalone-features-manager .standalone-feature-row .open-scenario-btn { color: var(--test-feature-icon); }
+.standalone-features-manager .standalone-feature-scenario .scenario-resource-file-icon { color: var(--test-scenario-icon); }
+.standalone-group-children, .standalone-feature-scenarios { position: relative; }
+.standalone-group-children::before, .standalone-feature-scenarios::before { content: ''; position: absolute; pointer-events: none; z-index: 1; inset-block: 0; inset-inline-start: 31px; border-inline-start: 1px solid var(--vscode-tree-indentGuidesStroke, var(--vscode-panel-border)); }
+.standalone-feature-scenarios::before { inset-inline-start: 49px; }

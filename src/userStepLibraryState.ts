@@ -10,6 +10,12 @@ export interface UserStepLibraryState {
     readonly importedModulePath?: string;
 }
 
+/** Shared only by the files in one scan; subsequent scans verify the contents again. */
+export interface UserStepLibraryInspectionCache {
+    readonly roots: Map<string, Promise<string | undefined>>;
+    readonly states: Map<string, Promise<UserStepLibraryState>>;
+}
+
 const digest = (value: string | Uint8Array): string => createHash('sha256').update(value).digest('hex');
 export const userStepBinaryFingerprint = async (epf: string): Promise<string> => digest(await fs.readFile(epf));
 export const userStepBuildStatePath = (epf: string): string => epf + '.kot-build.json';
@@ -123,7 +129,11 @@ export async function findUserStepRootXml(directory: string): Promise<string | u
     return undefined;
 }
 
-export async function inspectUserStepLibrary(sourcePath: string, libraryRootPath: string): Promise<UserStepLibraryState> {
+export async function inspectUserStepLibrary(
+    sourcePath: string,
+    libraryRootPath: string,
+    cache?: UserStepLibraryInspectionCache
+): Promise<UserStepLibraryState> {
     const root = path.resolve(libraryRootPath);
     let directory = path.dirname(path.resolve(sourcePath));
     const relative = path.relative(root, directory);
@@ -131,28 +141,20 @@ export async function inspectUserStepLibrary(sourcePath: string, libraryRootPath
         return { status: 'sourceOnly', sourceDirectory: directory };
     }
     while (true) {
-        const rootXmlPath = await findUserStepRootXml(directory);
+        const directoryKey = path.sep === '\\' ? directory.toLowerCase() : directory;
+        let rootXml = cache?.roots.get(directoryKey);
+        if (!rootXml) {
+            rootXml = findUserStepRootXml(directory);
+            cache?.roots.set(directoryKey, rootXml);
+        }
+        const rootXmlPath = await rootXml;
         if (rootXmlPath) {
-            let targetEpfPath = path.join(root, 'step_definitions', `${path.basename(directory)}.epf`);
-            try {
-                const association = JSON.parse(await fs.readFile(path.join(directory, '.kot-library.json'), 'utf8'));
-                if (association.version !== 1 || typeof association.epfPath !== 'string' || !association.epfPath.toLowerCase().endsWith('.epf')) {
-                    return { status: 'stale', sourceDirectory: directory, rootXmlPath };
-                }
-                targetEpfPath = path.resolve(directory, association.epfPath);
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { return { status: 'stale', sourceDirectory: directory, rootXmlPath }; }
-            }
-            const base = { sourceDirectory: directory, rootXmlPath, targetEpfPath };
-            const binary = await fs.stat(targetEpfPath).catch(() => undefined);
-            if (!binary?.isFile() || binary.size === 0) { return { ...base, status: 'uncompiled' }; }
-            try {
-                const state = JSON.parse(await fs.readFile(userStepBuildStatePath(targetEpfPath), 'utf8'));
-                const ready = state.version === 1
-                    && state.sourceFingerprint === await userStepSourceFingerprint(rootXmlPath)
-                    && state.epfFingerprint === digest(await fs.readFile(targetEpfPath));
-                return { ...base, status: ready ? 'ready' : 'stale' };
-            } catch { return { ...base, status: 'stale' }; }
+            const stateKey = JSON.stringify([path.sep === '\\' ? root.toLowerCase() : root, directoryKey]);
+            const previous = cache?.states.get(stateKey);
+            if (previous) { return previous; }
+            const inspection = inspectCompiledUserStepLibrary(rootXmlPath, root);
+            cache?.states.set(stateKey, inspection);
+            return inspection;
         }
         // Windows URIs and configured paths can spell the same root with different casing.
         if (path.relative(root, directory) === '') { break; }
@@ -162,4 +164,28 @@ export async function inspectUserStepLibrary(sourcePath: string, libraryRootPath
     }
     const importedModulePath = await importedUserStepModule(sourcePath, root);
     return { status: 'sourceOnly', sourceDirectory: path.dirname(sourcePath), ...(importedModulePath ? { importedModulePath } : {}) };
+}
+
+async function inspectCompiledUserStepLibrary(rootXmlPath: string, root: string): Promise<UserStepLibraryState> {
+    const directory = path.dirname(rootXmlPath);
+    let targetEpfPath = path.join(root, 'step_definitions', `${path.basename(directory)}.epf`);
+    try {
+        const association = JSON.parse(await fs.readFile(path.join(directory, '.kot-library.json'), 'utf8'));
+        if (association.version !== 1 || typeof association.epfPath !== 'string' || !association.epfPath.toLowerCase().endsWith('.epf')) {
+            return { status: 'stale', sourceDirectory: directory, rootXmlPath };
+        }
+        targetEpfPath = path.resolve(directory, association.epfPath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { return { status: 'stale', sourceDirectory: directory, rootXmlPath }; }
+    }
+    const base = { sourceDirectory: directory, rootXmlPath, targetEpfPath };
+    const binary = await fs.stat(targetEpfPath).catch(() => undefined);
+    if (!binary?.isFile() || binary.size === 0) { return { ...base, status: 'uncompiled' }; }
+    try {
+        const state = JSON.parse(await fs.readFile(userStepBuildStatePath(targetEpfPath), 'utf8'));
+        const ready = state.version === 1
+            && state.sourceFingerprint === await userStepSourceFingerprint(rootXmlPath)
+            && state.epfFingerprint === digest(await fs.readFile(targetEpfPath));
+        return { ...base, status: ready ? 'ready' : 'stale' };
+    } catch { return { ...base, status: 'stale' }; }
 }

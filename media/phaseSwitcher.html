@@ -74,12 +74,19 @@
                                     </div>
                                 </div>
                                 <button id="openCompilerBuildReportBtn" class="run-mode-menu-item" type="button"><span class="codicon codicon-checklist"></span><span>${loc.openBuildReport}</span></button>
-                                <div id="driveAccountingModeRow" class="dropdown-control-row assemble-option-group" title="${loc.recordGLSelectTitle}">
+                                <div id="driveAccountingModeRow" class="dropdown-control-row assemble-option-group" title="${loc.recordGLSelectTitle}" hidden>
                                     <label for="recordGLSelect" class="drive-accounting-label section-label">${loc.accountingMode}</label>
                                     <select id="recordGLSelect" class="surface-select assemble-profile-select" aria-label="${loc.accountingMode}" title="${loc.recordGLSelectTitle}">
                                         <option value="0">GL-</option>
                                         <option value="1">GL+</option>
                                         <option value="2" selected>Templates</option>
+                                    </select>
+                                </div>
+                                <div id="driveTradeModeRow" class="dropdown-control-row assemble-option-group" hidden>
+                                    <label for="driveTradeSelect" class="drive-accounting-label section-label">${loc.driveTradeMode}</label>
+                                    <select id="driveTradeSelect" class="surface-select assemble-profile-select">
+                                        <option value="No">${loc.driveProduction}</option>
+                                        <option value="Yes">${loc.driveSalesServices}</option>
                                     </select>
                                 </div>
                             </div>

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit } from '../src/boundedConcurrency';
+import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit, yieldBackgroundWork } from '../src/boundedConcurrency';
 import { buildScenarioCatalog } from '../src/scenarioCatalog';
 import * as descriptors from '../src/scenarioDescriptor';
 import { loadProjectScenarioMetadata, resolveProjectLibraryRoot } from '../src/projectLibraryMetadata';
@@ -50,7 +50,7 @@ test('scanner discovers named compiler YAML descriptors and skips settings and u
                     };
                     case 'fs': return fs;
                     case 'path': return path;
-                    case './boundedConcurrency': return { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit };
+                    case './boundedConcurrency': return { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit, yieldBackgroundWork };
                     case './scenarioCatalog': return { buildScenarioCatalog };
                     case './scenarioScanRoot': return { resolveScenarioScanRootFsPath: () => root, resolveProcessScanRootFsPath: () => processRoot, getScenarioScanRootPath: () => root };
                     case './scenarioDescriptor': return descriptors;

@@ -103,7 +103,9 @@
             }
         });
         root.querySelectorAll(extraSelector || selector).forEach(attach);
-        root.querySelectorAll('input.param-key, input.param-value').forEach(mirror);
+        if (!document.body.hasAttribute('data-native-text-controls')) {
+            root.querySelectorAll('input.param-key, input.param-value').forEach(mirror);
+        }
         for (const [element, track] of clips) {
             if (!document.body.contains(element)) {
                 resize?.unobserve(element); intersection?.unobserve(element); clips.delete(element); movingClips.delete(element);

@@ -2,10 +2,76 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     collectTreeWithConcurrencyLimit,
+    createBackgroundWorkYield,
     ConcurrencyCancelledError,
     mapWithConcurrencyLimit,
     runWithConcurrencyLimit
 } from '../src/boundedConcurrency';
+
+test('a batch pause stops every worker from scheduling more work', async () => {
+    const started: number[] = [];
+    let release!: () => void;
+    let paused!: () => void;
+    let first = true;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pauseStarted = new Promise<void>(resolve => { paused = resolve; });
+    const result = runWithConcurrencyLimit([1, 2, 3, 4, 5, 6], 2, async value => {
+        started.push(value);
+        return value;
+    }, {
+        yieldEvery: 1,
+        yieldControl: () => {
+            if (!first) { return Promise.resolve(); }
+            first = false;
+            paused();
+            return gate;
+        }
+    });
+    await pauseStarted;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, [1, 2]);
+    release();
+    assert.deepEqual(await result, [1, 2, 3, 4, 5, 6]);
+});
+
+test('background jobs share one timed pause and resume with a fresh work slice', async () => {
+    let clock = 0;
+    let pauses = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const yieldWork = createBackgroundWorkYield(() => clock, () => { pauses++; return gate; });
+    clock = 19;
+    await yieldWork();
+    assert.equal(pauses, 0);
+    clock = 20;
+    const first = yieldWork();
+    assert.equal(yieldWork(), first);
+    assert.equal(pauses, 1);
+    clock = 30;
+    release();
+    await first;
+    clock = 49;
+    await yieldWork();
+    assert.equal(pauses, 1);
+});
+
+test('cancellation during a shared pause starts no additional work', async () => {
+    const started: number[] = [];
+    let cancelled = false;
+    let release!: () => void;
+    let paused!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pauseStarted = new Promise<void>(resolve => { paused = resolve; });
+    const result = runWithConcurrencyLimit([1, 2, 3, 4], 2, async value => {
+        started.push(value);
+        return value;
+    }, { shouldCancel: () => cancelled, yieldEvery: 1, yieldControl: () => { paused(); return gate; } });
+    await pauseStarted;
+    cancelled = true;
+    release();
+    await assert.rejects(result, ConcurrencyCancelledError);
+    assert.deepEqual(started, [1, 2]);
+});
 
 test('limits concurrent work and preserves input order', async () => {
     let active = 0;

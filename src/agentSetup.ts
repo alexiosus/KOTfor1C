@@ -108,7 +108,21 @@ export async function configureAgentClient(root: string, directory: string, clie
         const configured = client === 'codex' ? configureCodexServer(configBefore ?? '', server, state.hashes.server)
             : configureClaudeServer(configBefore, server, state.hashes.server);
         const skillBefore = await optional(await safe(skillPath));
-        if (skillBefore !== undefined && skillBefore !== skill && agentHash(skillBefore) !== state.hashes.skill) { throw new Error('The existing kot-testing skill was edited. Keep a copy and review it before reconnecting.'); }
+        // Git can restore an older managed skill while the runtime still records the latest version.
+        const backedUpSkill = async () => {
+            const backups = path.join(directory, 'setup-backups');
+            const entries = await fs.readdir(backups, { withFileTypes: true }).catch(error => { if (error.code !== 'ENOENT') { throw error; } return []; });
+            for (const entry of entries) {
+                if (!entry.isDirectory()) { continue; }
+                const file = path.join(backups, entry.name, 'SKILL.md');
+                const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') { throw error; } return undefined; });
+                if (stat?.isFile() && await optional(file) === skillBefore) { return true; }
+            }
+            return false;
+        };
+        if (skillBefore !== undefined && skillBefore !== skill && agentHash(skillBefore) !== state.hashes.skill && !await backedUpSkill()) {
+            throw new Error('The existing kot-testing skill was edited. Keep a copy and review it before reconnecting.');
+        }
         const changes = [{ relative: configPath, before: configBefore, after: configured.text }, { relative: skillPath, before: skillBefore, after: skill }]
             .filter(change => change.before !== change.after);
         const backups = path.join(directory, 'setup-backups', randomUUID());

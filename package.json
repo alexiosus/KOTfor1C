@@ -9,7 +9,7 @@
   },
   "license": "MIT",
   "repository": "https://github.com/alexiosus/KOTfor1C",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "engines": {
     "vscode": "^1.106.0"
   },
@@ -488,7 +488,7 @@
           },
           "kotTestToolkit.editor.checkRelatedParentScenarios": {
             "type": "boolean",
-            "default": true,
+            "default": false,
             "description": "%config.checkRelatedParentScenarios.description%",
             "order": 5
           },
@@ -558,6 +558,12 @@
             "description": "%config.paths.buildScenarioBddEpf.description%",
             "order": 1
           },
+          "kotTestToolkit.project.spprEnabled": {
+            "type": "boolean",
+            "scope": "resource",
+            "default": true,
+            "description": "%config.project.spprEnabled.description%"
+          },
           "kotTestToolkit.assembleScript.showDriveFeatures": {
             "type": "boolean",
             "default": false,
@@ -590,9 +596,30 @@
         "properties": {
           "kotTestToolkit.runVanessa.vanessaEpfPath": {
             "type": "string",
+            "scope": "resource",
             "default": "tools/vanessa/vanessa-automation.epf",
             "description": "%config.runVanessa.vanessaEpfPath.description%",
             "order": 1
+          },
+          "kotTestToolkit.paths.featureSourceDirectory": {
+            "type": "string",
+            "scope": "resource",
+            "default": "",
+            "description": "%config.paths.featureSourceDirectory.description%"
+          },
+          "kotTestToolkit.paths.definitionSearchDirectories": {
+            "type": "array",
+            "items": { "type": "string" },
+            "scope": "resource",
+            "default": [],
+            "description": "%config.paths.definitionSearchDirectories.description%"
+          },
+          "kotTestToolkit.runVanessa.libraryDirectories": {
+            "type": "array",
+            "items": { "type": "string" },
+            "scope": "resource",
+            "default": [],
+            "description": "%config.runVanessa.libraryDirectories.description%"
           },
           "kotTestToolkit.runVanessa.runtimeDirectory": {
             "type": "string",
@@ -630,7 +657,7 @@
           "kotTestToolkit.runVanessa.interfaceLanguage": {
             "type": "string",
             "enum": ["inherit", "ru", "en"],
-            "default": "inherit",
+            "default": "ru",
             "enumDescriptions": [
               "%config.runVanessa.interfaceLanguage.inherit%",
               "%config.runVanessa.interfaceLanguage.ru%",
@@ -1114,6 +1141,22 @@
         "icon": "$(library)"
       },
       {
+        "command": "kotTestToolkit.openEditorStepInLibrary",
+        "title": "%cmd.openEditorStepInLibrary.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.translateScenarioSteps",
+        "title": "%cmd.translateScenarioSteps.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.newTemporaryScenario",
+        "title": "%cmd.newTemporaryScenario.title%",
+        "category": "%cmd.category%",
+        "icon": "$(gist)"
+      },
+      {
         "command": "kotTestToolkit.openInfobaseManager",
         "title": "%cmd.openInfobaseManager.title%",
         "category": "%cmd.category%",
@@ -1379,6 +1422,12 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "kotTestToolkit.closeScenarioProperties",
+        "title": "%cmd.closeScenarioProperties.title%",
+        "category": "%cmd.category%",
+        "icon": "$(close)"
+      },
+      {
         "command": "kotTestToolkit.changeScenarioGroup",
         "title": "%cmd.changeScenarioGroup.title%",
         "category": "%cmd.category%",
@@ -1465,6 +1514,22 @@
         "title": "%menu.openScenarioEditor.title%"
       },
       {
+        "command": "kotTestToolkit.editorMenu.newTemporaryScenario",
+        "title": "%cmd.newTemporaryScenario.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.showCreateScenarioMenu",
+        "title": "%cmd.showCreateScenarioMenu.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.translateScenarioSteps",
+        "title": "%cmd.translateScenarioSteps.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.openEditorStepInLibrary",
+        "title": "%cmd.openEditorStepInLibrary.title%"
+      },
+      {
         "command": "kotTestToolkit.editorMenu.openNestedScenarioFromFeature",
         "title": "%menu.openNestedScenarioFromFeature.title%"
       },
@@ -1523,6 +1588,12 @@
         "command": "kotTestToolkit.vanessaControl.connect",
         "title": "%cmd.vanessaControl.connect.title%",
         "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.returnToRunningStep",
+        "title": "%cmd.returnToRunningStep.title%",
+        "category": "%cmd.category%",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "kotTestToolkit.vanessaControl.connectionSettings",
@@ -1816,6 +1887,11 @@
         "category": "KOT"
       },
       {
+        "command": "kotTestToolkit.refreshSpprParameterCatalog",
+        "title": "%cmd.refreshSpprParameterCatalog.title%",
+        "category": "KOT"
+      },
+      {
         "command": "kotTestToolkit.vanessaControl.settings",
         "title": "%cmd.vanessaControl.settings.title%",
         "category": "KOT"
@@ -1873,10 +1949,6 @@
         "label": "%submenu.editorContext.workWithFiles%"
       },
       {
-        "id": "kotTestToolkit.editorContext.create",
-        "label": "%submenu.editorContext.create%"
-      },
-      {
         "id": "kotTestToolkit.editorContext.editing",
         "label": "%submenu.editorContext.editing%"
       },
@@ -1891,6 +1963,11 @@
       {
         "id": "kotTestToolkit.phaseSwitcher.ai",
         "label": "%submenu.phaseSwitcher.ai%"
+      },
+      {
+        "id": "kotTestToolkit.phaseSwitcher.settings",
+        "label": "%cmd.openSettings.title%",
+        "icon": "$(settings)"
       },
       {
         "id": "kotTestToolkit.testManager.relationships",
@@ -1984,6 +2061,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "kotTestToolkit.closeScenarioProperties",
+          "when": "view == kotTestToolkit.scenarioProperties",
+          "group": "navigation"
+        },
+        {
           "command": "kotTestToolkit.showCreateScenarioMenu",
           "when": "view == kotTestToolkit.phaseSwitcherView",
           "group": "navigation@1"
@@ -2009,34 +2091,9 @@
           "group": "navigation@4"
         },
         {
-          "submenu": "kotTestToolkit.phaseSwitcher.create",
+          "submenu": "kotTestToolkit.phaseSwitcher.settings",
           "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "1_create@1"
-        },
-        {
-          "command": "kotTestToolkit.openSettings",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "2_tools@1"
-        },
-        {
-          "command": "kotTestToolkit.openYamlParametersManager",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "2_tools@2"
-        },
-        {
-          "command": "kotTestToolkit.managePlatforms",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "2_tools@3"
-        },
-        {
-          "submenu": "kotTestToolkit.phaseSwitcher.maintenance",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "3_maintenance@1"
-        },
-        {
-          "submenu": "kotTestToolkit.phaseSwitcher.ai",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "4_ai@1"
+          "group": "navigation@5"
         },
         {
           "command": "kotTestToolkit.showCreateScenarioMenu",
@@ -2102,12 +2159,13 @@
           "command": "kotTestToolkit.vanessaControl.variables.set",
           "when": "view == kotTestToolkit.vanessaVariables",
           "group": "navigation@2"
-        },
-        {
-          "command": "kotTestToolkit.vanessaControl.connectionSettings",
-          "when": "view == kotTestToolkit.phaseSwitcherView",
-          "group": "2_tools@4"
         }
+      ],
+      "kotTestToolkit.phaseSwitcher.settings": [
+        { "command": "kotTestToolkit.openSettings", "group": "1_settings" },
+        { "submenu": "kotTestToolkit.phaseSwitcher.create", "group": "2_tools@1" },
+        { "submenu": "kotTestToolkit.phaseSwitcher.maintenance", "group": "2_tools@2" },
+        { "submenu": "kotTestToolkit.phaseSwitcher.ai", "group": "2_tools@3" }
       ],
       "kotTestToolkit.testManager.relationships": [
         {
@@ -2361,6 +2419,11 @@
       ],
       "editor/title": [
         {
+          "command": "kotTestToolkit.returnToRunningStep",
+          "when": "resourceScheme == file && resourceExtname == .feature && kotTestToolkit.hasRunningStep",
+          "group": "navigation@89"
+        },
+        {
           "command": "kotTestToolkit.openScenarioEditor",
           "when": "resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature",
           "group": "navigation@9"
@@ -2369,6 +2432,10 @@
           "command": "kotTestToolkit.openStepLibrary",
           "when": "resourceExtname == .yaml || resourceExtname == .feature",
           "group": "navigation@10"
+        },
+        {
+          "command": "kotTestToolkit.newTemporaryScenario",
+          "group": "navigation@11"
         },
         {
           "command": "kotTestToolkit.vanessaControl.recording.start",
@@ -2425,29 +2492,12 @@
           "group": "00_workWithFiles@3"
         }
       ],
-      "kotTestToolkit.editorContext.create": [
-        {
-          "command": "kotTestToolkit.editorMenu.createNestedScenario",
-          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml)",
-          "group": "00_create@0"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.createMainScenario",
-          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml)",
-          "group": "00_create@1"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.createFeature",
-          "when": "editorTextFocus && !editorReadonly && resourceExtname == .feature",
-          "group": "00_create@1.5"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.createProcess",
-          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml)",
-          "group": "00_create@2"
-        }
-      ],
       "kotTestToolkit.editorContext.editing": [
+        {
+          "command": "kotTestToolkit.editorMenu.openEditorStepInLibrary",
+          "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "group": "00_editing@8"
+        },
         {
           "command": "kotTestToolkit.editorMenu.editProcessSteps",
           "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml) && kotTestToolkit.activeScenarioIsProcess",
@@ -2500,6 +2550,22 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "kotTestToolkit.editorMenu.showCreateScenarioMenu",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.newTemporaryScenario",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.translateScenarioSteps",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.openEditorStepInLibrary",
+          "when": "false"
+        },
         {
           "command": "kotTestToolkit.toggleTestManagerRelationshipHighlightChecked",
           "when": "false"
@@ -2847,19 +2913,24 @@
           "group": "00_navigation@2"
         },
         {
-          "submenu": "kotTestToolkit.editorContext.workWithFiles",
-          "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "command": "kotTestToolkit.editorMenu.translateScenarioSteps",
+          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
           "group": "03_files@0"
         },
         {
-          "submenu": "kotTestToolkit.editorContext.create",
-          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "submenu": "kotTestToolkit.editorContext.workWithFiles",
+          "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
           "group": "03_files@1"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.showCreateScenarioMenu",
+          "when": "editorTextFocus && !editorReadonly && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "group": "03_files@2"
         },
         {
           "submenu": "kotTestToolkit.editorContext.editing",
           "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml)",
-          "group": "03_files@2"
+          "group": "03_files@3"
         },
         {
           "command": "kotTestToolkit.editorMenu.runFeature",
@@ -3199,11 +3270,14 @@
         {
           "type": "webview",
           "id": "kotTestToolkit.scenarioProperties",
-          "name": "%view.scenarioProperties.title%"
+          "name": "%view.scenarioProperties.title%",
+          "initialSize": 3,
+          "when": "!kotTestToolkit.testPropertiesHidden"
         },
         {
           "id": "kotTestToolkit.vanessaVariables",
           "name": "%view.vanessaVariables.title%",
+          "when": "!kotTestToolkit.testPropertiesHidden || kotTestToolkit.vanessaVariablesVisible",
           "visibility": "collapsed",
           "initialSize": 1
         }

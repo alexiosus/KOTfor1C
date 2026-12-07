@@ -81,7 +81,7 @@ body {
 }
 
 .step-row {
-    padding-left: calc(4px + var(--step-depth, 0) * 10px);
+    padding-inline-start: calc(var(--step-tree-inset, 4px) + var(--step-depth, 0) * var(--kot-tree-indent));
     border: 1px solid transparent;
 }
 
@@ -275,9 +275,7 @@ body {
         padding-inline: 4px;
     }
 
-    .step-row {
-        padding-left: calc(2px + var(--step-depth, 0) * 8px);
-    }
+    .step-tree { --step-tree-inset: 2px; }
 
 }
 
@@ -285,4 +283,15 @@ body {
     .step-children {
         transition: none;
     }
+}
+
+.step-children { position: relative; }
+.step-children::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(var(--step-tree-inset, 4px) + 10px + var(--step-depth, 0) * var(--kot-tree-indent));
+    border-inline-start: 1px solid var(--kot-tree-guide-color);
+    pointer-events: none;
+    z-index: 1;
 }

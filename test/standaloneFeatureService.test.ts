@@ -1,4 +1,5 @@
 import { createTestLink } from './helpers/symlinks';
+import { nativeInteraction } from './helpers/kotInteraction';
 import * as projectFormatModule from '../src/projectFormat';
 import * as projectLegacyModule from '../src/projectLegacyMetadata';
 import { v3Fixture } from './helpers/projectFormat';
@@ -36,7 +37,7 @@ function loadService(): typeof CatalogService {
     const execute = vm.runInThisContext(`(function(require, module, exports) {\n${compiled}\n})`, {
         filename: 'standaloneFeatureService.js'
     }) as (requireModule: (specifier: string) => unknown, module: unknown, exports: unknown) => void;
-    execute(specifier => specifier === './projectFormat' ? projectFormatModule : specifier === './projectLegacyMetadata' ? projectLegacyModule : specifier === './projectSetupGate' ? projectSetupGate : specifier === './standaloneFeatureModel' ? standaloneFeatureModel
+    execute(specifier => specifier === './kotInteraction' ? nativeInteraction : specifier === './projectFormat' ? projectFormatModule : specifier === './projectLegacyMetadata' ? projectLegacyModule : specifier === './projectSetupGate' ? projectSetupGate : specifier === './standaloneFeatureModel' ? standaloneFeatureModel
         : specifier === './projectEntityDisplayOrder' ? projectEntityDisplayOrder : specifier === './projectLibraryStore' ? projectLibraryStore
         : specifier === './projectLibraryMetadata' ? projectLibraryMetadata : specifier === './projectGroupDisplayOrder' ? projectGroupDisplayOrder : require(specifier), module, module.exports);
     return module.exports.StandaloneFeatureService;

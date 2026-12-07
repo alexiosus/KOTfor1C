@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import net from 'node:net';
 import { VanessaControlSession, type VanessaControlSnapshot } from './vanessaControlSession';
@@ -6,12 +6,15 @@ import { VanessaControlHttpTransport } from './vanessaControlTransport';
 import { normalizeVanessaControlEndpoint, assessVanessaControlCapabilities, sameVanessaFeaturePath } from './vanessaControlProtocol';
 import { awaitVanessaControlReady } from './vanessaControlReadiness';
 import { acquireVanessaControl } from './vanessaControlLease';
-import { VanessaManagedRun, type VanessaManagedRunRequest, type VanessaManagedRunResult } from './vanessaControlManagedRun';
+import { VanessaManagedRun, type VanessaManagedRunRequest, type VanessaManagedRunResult, type VanessaManagedRunSettings } from './vanessaControlManagedRun';
 import { prepareVanessaRunSettings, restoreVanessaRunSettings, vanessaSettingsToRestore, type VanessaSettingRestore, type VanessaSettingsReply } from './vanessaControlSettings';
 import { VanessaSettingsReport } from './vanessaControlSettingsReport';
 import fs from 'node:fs/promises';
+import type { CheckProjectLibraries } from './projectLibraryPreflight';
 import { canShowLocalVanessaWindow, discoverVanessaControlEndpoints, localOneCListener, localOneCListeners, showLocalVanessaWindow,
     type LocalOneCListener } from './vanessaControlDiscovery';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -36,10 +39,12 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
     managedRunLog?(port: number): string | undefined;
     attachedRunLog?(endpoint: string): Promise<string | undefined>;
     trackRun?(filePath: string, sessionRunLogPath?: string): (passed: boolean) => Promise<void>;
+    checkProjectLibraries?: CheckProjectLibraries;
 }): { session: VanessaControlSession; ensureConnected(startWhenAbsent?: boolean): Promise<boolean>; ensureAgentConnected(): Promise<boolean>;
     manager(action: 'list' | 'connect' | 'start', endpoint?: string): Promise<unknown>;
-    runLogPath(): string | undefined; runFeature(request: VanessaManagedRunRequest): Promise<VanessaManagedRunResult> } {
-    const session = new VanessaControlSession();
+    runLogPath(): string | undefined; runFeature(request: VanessaManagedRunRequest): Promise<VanessaManagedRunResult>;
+    applyCompiledSettings(source: VanessaManagedRunSettings, isCurrent: () => boolean, filePath: string): Promise<void> } {
+    const session = new VanessaControlSession(file => fs.readFile(file, 'utf8'));
     let managedLog: { generation: number; path: string } | undefined;
     let unlinkedLogWarningGeneration: number | undefined;
     const runLogPath = () => managedLog?.generation === session.snapshot.generation ? managedLog.path : undefined;
@@ -143,7 +148,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         if (bearerToken && new URL(endpoint).protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(new URL(endpoint).hostname)) {
             throw new Error(vscode.l10n.t('Use HTTPS for a remote authenticated Vanessa endpoint.'));
         }
-        const runTimeoutMinutes = vscode.workspace.getConfiguration('kotTestToolkit.agent').get<number>('runTimeoutMinutes', 120);
+        const runTimeoutMinutes = workspaceSettings.getConfiguration('kotTestToolkit.agent').get<number>('runTimeoutMinutes', 120);
         const timeoutMs = Number.isFinite(runTimeoutMinutes) ? Math.max(15, Math.min(720, runTimeoutMinutes)) * 60_000 : 900_000;
         await session.attach(new VanessaControlHttpTransport({ allowRemote, bearerToken, initializeTimeoutMs: 3_000, timeoutMs }), endpoint, allowRemote);
         const generation = session.snapshot.generation;
@@ -184,8 +189,8 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         });
         return discovery;
     };
-    const autoAttachEnabled = () => vscode.workspace.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoAttach', true);
-    const autoStartEnabled = () => vscode.workspace.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoStart', false);
+    const autoAttachEnabled = () => workspaceSettings.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoAttach', true);
+    const autoStartEnabled = () => workspaceSettings.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoStart', false);
     const autoConnect = async (interactive: boolean): Promise<'attached' | 'none' | 'cancelled'> => {
         if (session.snapshot.capabilities) {
             if (session.snapshot.status !== 'unknown' && (!interactive || session.busy)) { return 'attached'; }
@@ -330,12 +335,80 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         return connectionAttempt;
     };
     let settingsReport: VanessaSettingsReport | undefined;
+    const canApplySettings = () => {
+        const capabilities = session.snapshot.capabilities;
+        return !!(capabilities?.settingsRead.supported && capabilities.settingsWrite.supported && capabilities.settingsPreserveCi.supported);
+    };
+    const applySettings = async (source: VanessaManagedRunSettings, generation: number, isCurrent: () => boolean, filePath: string, runAfterApply = true) => {
+        const featureWasOpen = isFeatureOpen(filePath);
+        if (!settingsReport) {
+            settingsReport = new VanessaSettingsReport(context, session);
+            context.subscriptions.push(settingsReport);
+        }
+        const view = settingsReport;
+        const connected = () => !disposed && trusted() && session.snapshot.generation === generation;
+        const current = () => connected() && isCurrent();
+        try {
+            const { parameters, retained } = prepareVanessaRunSettings(source.parameters);
+            const report = (result: VanessaSettingsReply): VanessaSettingsReply => ({
+                ...result, ignored: [...result.ignored, ...retained.map(key => ({
+                    key, message: vscode.l10n.t('The current session keeps its launch and execution-log settings.')
+                }))]
+            });
+            const { list, preview } = await session.withSettingsControl(async settings => {
+                const list = await settings.list();
+                if (list.ok && !list.items) { throw new Error('Unconfirmed Vanessa settings response.'); }
+                return { list, preview: list.ok && !list.errors.length
+                    ? await settings.apply(parameters, source.basePath, list.revision, true, true) : list };
+            }, current);
+            const label = runAfterApply ? vscode.l10n.t('Apply settings and run test') : vscode.l10n.t('Apply settings');
+            if (!await view.confirm(report(preview), list.items ?? [], current, label) || !current()) {
+                return { applied: false };
+            }
+            const result = await session.withSettingsControl(async settings => {
+                const before = await settings.list();
+                if (!before.ok || before.errors.length) { return { applied: before, changes: [] }; }
+                if (!before.items || !current()) { throw new Error('The test artifact or Vanessa settings changed.'); }
+                const applied = await settings.apply(parameters, source.basePath, preview.revision, false, true);
+                if (!applied.changed.length) { return { applied, changes: [] }; }
+                const after = await settings.list().catch(() => undefined);
+                return { applied, changes: after?.ok && !after.errors.length && after.revision === applied.revision
+                    ? vanessaSettingsToRestore(before.items, after.items ?? [], applied.changed) : [] };
+            }, connected);
+            view.show(report(result.applied), list.items, 'result');
+            const applied = result.applied.ok && !result.applied.errors.length;
+            if (!result.applied.changed.length) { return { applied }; }
+            pendingSettingsRestore = undefined;
+            if (!result.changes.length) {
+                void kotUi.showWarningMessage(vscode.l10n.t('Vanessa changed settings that KOT could not capture for restoration. Review the settings report.'));
+                return { applied };
+            }
+            const total = new Set(result.applied.changed).size;
+            const pending: PendingVanessaSettingsRestore = { filePath, generation, changes: result.changes, total, finished: !runAfterApply,
+                reminder: featureWasOpen && !isFeatureOpen(filePath) ? 'close' : undefined };
+            pendingSettingsRestore = pending;
+            return { applied, offerRestore: () => {
+                pending.finished = true;
+                pending.reminder ??= 'run';
+                showRestoreReminder();
+            } };
+        } catch {
+            view.unconfirmed();
+            void kotUi.showErrorMessage(vscode.l10n.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.'));
+            return { applied: false };
+        }
+    };
+    const applyCompiledSettings = async (source: VanessaManagedRunSettings, isCurrent: () => boolean, filePath: string) => {
+        if (!trusted() || session.snapshot.status !== 'ready' || session.busy || session.snapshot.runActive || !canApplySettings()) {
+            void kotUi.showWarningMessage(vscode.l10n.t('Connect to an idle Vanessa session that supports applying compiled test settings.'));
+            return;
+        }
+        try { await applySettings(source, session.snapshot.generation, isCurrent, filePath, false); }
+        finally { managed.forgetAcceptedSettings(); }
+    };
     const managed = new VanessaManagedRun({ start: startConfigured,
         currentGeneration: () => !disposed && session.snapshot.status === 'ready' && session.snapshot.capabilities ? session.snapshot.generation : undefined,
-        canApplySettings: () => {
-            const capabilities = session.snapshot.capabilities;
-            return !!(capabilities?.settingsRead.supported && capabilities.settingsWrite.supported && capabilities.settingsPreserveCi.supported);
-        },
+        canApplySettings,
         chooseSession: async canApply => {
             const current = vscode.l10n.t('Run with current session settings');
             const configured = vscode.l10n.t('Prepare configured session');
@@ -344,64 +417,12 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
                 { modal: true }, ...(canApply ? [apply, current, configured] : [current, configured]));
             return selected === apply ? 'apply' : selected === current ? 'current' : selected === configured ? 'configured' : 'cancelled';
         },
-        applySettings: async (source, generation, isCurrent, filePath) => {
-            const featureWasOpen = isFeatureOpen(filePath);
-            if (!settingsReport) {
-                settingsReport = new VanessaSettingsReport(context, session);
-                context.subscriptions.push(settingsReport);
-            }
-            const view = settingsReport;
-            const connected = () => !disposed && trusted() && session.snapshot.generation === generation;
-            const current = () => connected() && isCurrent();
-            try {
-                const { parameters, retained } = prepareVanessaRunSettings(source.parameters);
-                const report = (result: VanessaSettingsReply): VanessaSettingsReply => ({
-                    ...result, ignored: [...result.ignored, ...retained.map(key => ({
-                        key, message: vscode.l10n.t('The current session keeps its launch and execution-log settings.')
-                    }))]
-                });
-                const { list, preview } = await session.withSettingsControl(async settings => {
-                    const list = await settings.list();
-                    if (list.ok && !list.items) { throw new Error('Unconfirmed Vanessa settings response.'); }
-                    return { list, preview: list.ok && !list.errors.length
-                        ? await settings.apply(parameters, source.basePath, list.revision, true, true) : list };
-                }, current);
-                if (!await view.confirm(report(preview), list.items ?? [], connected, vscode.l10n.t('Apply settings and run test')) || !current()) {
-                    return { applied: false };
-                }
-                const result = await session.withSettingsControl(async settings => {
-                    const before = await settings.list();
-                    if (!before.ok || before.errors.length) { return { applied: before, changes: [] }; }
-                    if (!before.items || !current()) { throw new Error('The test artifact or Vanessa settings changed.'); }
-                    const applied = await settings.apply(parameters, source.basePath, preview.revision, false, true);
-                    if (!applied.changed.length) { return { applied, changes: [] }; }
-                    const after = await settings.list().catch(() => undefined);
-                    return { applied, changes: after?.ok && !after.errors.length && after.revision === applied.revision
-                        ? vanessaSettingsToRestore(before.items, after.items ?? [], applied.changed) : [] };
-                }, connected);
-                view.show(report(result.applied), list.items, 'result');
-                const applied = result.applied.ok && !result.applied.errors.length;
-                if (!result.applied.changed.length) { return { applied }; }
-                pendingSettingsRestore = undefined;
-                if (!result.changes.length) {
-                    void kotUi.showWarningMessage(vscode.l10n.t('Vanessa changed settings that KOT could not capture for restoration. Review the settings report.'));
-                    return { applied };
-                }
-                const total = new Set(result.applied.changed).size;
-                const pending: PendingVanessaSettingsRestore = { filePath, generation, changes: result.changes, total, finished: false,
-                    reminder: featureWasOpen && !isFeatureOpen(filePath) ? 'close' : undefined };
-                pendingSettingsRestore = pending;
-                return { applied, offerRestore: () => {
-                    pending.finished = true;
-                    pending.reminder ??= 'run';
-                    showRestoreReminder();
-                } };
-            } catch {
-                view.unconfirmed();
-                void kotUi.showErrorMessage(vscode.l10n.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.'));
-                return { applied: false };
-            }
-        },
+        applySettings,
+        beforeRun: options.checkProjectLibraries ? async (request, configured) => {
+            const { checkLiveProjectLibraries } = await import('./projectLibraryPreflight.js');
+            return checkLiveProjectLibraries(options.checkProjectLibraries!, session,
+                { uri: vscode.Uri.file(request.filePath).toString(), text: request.sourceText }, configured);
+        } : undefined,
         run: async (filePath, sourceText, isCurrent, breakpointLines) => {
             const generation = session.snapshot.generation;
             // The client catalog can take the local lease as soon as a new session reports Ready.
@@ -461,12 +482,12 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             ] : []),
             ...(!connectionOnly ? [
             { label: vscode.l10n.t('Test clients and saved connections…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.clients') },
-            { label: vscode.l10n.t('Vanessa variables…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.variables') },
+            ...(snapshot.capabilities?.variablesRead.supported ? [{ label: vscode.l10n.t('Vanessa variables…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.variables') }] : []),
             ...(snapshot.capabilities?.settingsRead?.supported ? [{ label: vscode.l10n.t('Vanessa session settings…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.settings') }] : []),
             ...(pending && canRestore(pending) ? [{ label: vscode.l10n.t('Restore previous settings'), action: () => restoreSettings(pending) }] : []),
             { label: vscode.l10n.t('Diagnostics…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.diagnostics') },
-            { label: vscode.l10n.t('Search runtime steps…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.searchRuntimeSteps') },
-            { label: vscode.l10n.t('Check feature syntax in Vanessa'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.checkRuntimeSyntax') },
+            ...(snapshot.capabilities?.runtimeSearch.supported ? [{ label: vscode.l10n.t('Search runtime steps…'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.searchRuntimeSteps') }] : []),
+            ...(snapshot.capabilities?.runtimeSyntax.supported ? [{ label: vscode.l10n.t('Check feature syntax in Vanessa'), action: () => vscode.commands.executeCommand('kotTestToolkit.vanessaControl.checkRuntimeSyntax') }] : []),
             ] : []),
             ...(snapshot.capabilities ? [
                 ...(endpoint ? [
@@ -479,9 +500,14 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
                     } }] : [])
                 ] : []),
                 { label: vscode.l10n.t('Execution log…'), detail: runLogPath() ?? vscode.l10n.t('Select an existing execution log for live step highlighting. This does not change Vanessa settings.'), action: chooseRunLog },
+                { label: vscode.l10n.t('Refresh Vanessa tools'), action: async () => {
+                    if (session.snapshot.generation !== snapshot.generation) { return; }
+                    await session.refreshTools();
+                    if (session.snapshot.generation === snapshot.generation && session.snapshot.capabilities?.state.supported) { await session.refreshState(); }
+                } },
                 ...(!connectionOnly ? [
-                { label: vscode.l10n.t('Refresh state'), action: () => session.refreshState() },
-                { label: vscode.l10n.t('Stop execution'), action: () => session.stop() },
+                ...(snapshot.capabilities.state.supported ? [{ label: vscode.l10n.t('Refresh state'), action: () => session.refreshState() }] : []),
+                ...(snapshot.capabilities.stop.supported ? [{ label: vscode.l10n.t('Stop execution'), action: () => session.stop() }] : []),
                 ...(snapshot.execution?.status === 'stopped' && snapshot.execution.stopReason === 'breakpoint'
                     ? [{ label: vscode.l10n.t('Continue from breakpoint'), action: resume }] : []),
                 ] : []),
@@ -524,7 +550,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.detach', () => report(() => { cancelDiscovery(); launchCancellation?.abort(); return session.detach(); })),
         { dispose: () => { disposed = true; pendingSettingsRestore = undefined; cancelDiscovery(); launchCancellation?.abort(); clearTimeout(initialDiscovery); clearInterval(timer); void session.detach(); } });
     const timer = setInterval(() => {
-        if (disposed || refreshing || !session.snapshot.capabilities?.state.supported) { return; }
+        if (disposed || refreshing || session.snapshot.status === 'connecting' || !session.snapshot.capabilities?.state.supported) { return; }
         refreshing = true;
         void session.refreshState().catch(() => undefined).finally(() => { refreshing = false; });
     }, 1_000);
@@ -541,6 +567,6 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         })().catch(() => undefined);
     }, 500);
     initialDiscovery.unref();
-    return { session, ensureConnected, ensureAgentConnected, manager, runLogPath, runFeature: request => managed.run({ ...request,
+    return { session, ensureConnected, ensureAgentConnected, manager, runLogPath, applyCompiledSettings, runFeature: request => managed.run({ ...request,
         breakpointLines: Object.freeze([...session.ownedBreakpointsForSource(request.filePath, request.sourceText)]) }) };
 }

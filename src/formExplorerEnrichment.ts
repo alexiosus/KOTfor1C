@@ -186,7 +186,7 @@ function findElementSourceLocation(
     return undefined;
 }
 
-function parseXml(xmlText: string): XmlNode | null {
+export function parseXml(xmlText: string): XmlNode | null {
     const sanitized = stripBom(xmlText);
     const tokenPattern = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>|<\/[^>]+>|<[^>]+>|[^<]+/g;
     const root: XmlNode = {
@@ -269,7 +269,7 @@ function findFirstNode(node: XmlNode | null, localName: string): XmlNode | null 
     return null;
 }
 
-function getChildNodes(node: XmlNode | null, localName: string): XmlNode[] {
+export function getChildNodes(node: XmlNode | null, localName: string): XmlNode[] {
     if (!node) {
         return [];
     }
@@ -277,11 +277,11 @@ function getChildNodes(node: XmlNode | null, localName: string): XmlNode[] {
     return node.children.filter(child => xmlLocalName(child.tagName) === localName);
 }
 
-function getFirstChildNode(node: XmlNode | null, localName: string): XmlNode | undefined {
-    return getChildNodes(node, localName)[0];
+export function getFirstChildNode(node: XmlNode | null | undefined, localName: string): XmlNode | undefined {
+    return getChildNodes(node ?? null, localName)[0];
 }
 
-function getNodeText(node: XmlNode | null | undefined): string | undefined {
+export function getNodeText(node: XmlNode | null | undefined): string | undefined {
     if (!node) {
         return undefined;
     }
@@ -294,7 +294,7 @@ function getNodeText(node: XmlNode | null | undefined): string | undefined {
     return normalizeText(combined);
 }
 
-function getLocalizedNodeText(node: XmlNode | null | undefined, preferredLanguageCode: string | undefined): string | undefined {
+export function getLocalizedNodeText(node: XmlNode | null | undefined, preferredLanguageCode: string | undefined, allowFallback = true): string | undefined {
     if (!node) {
         return undefined;
     }
@@ -323,7 +323,7 @@ function getLocalizedNodeText(node: XmlNode | null | undefined, preferredLanguag
         }
     }
 
-    return fallback;
+    return allowFallback ? fallback : undefined;
 }
 
 function chooseStaticLabel(metadata: StaticFormElementMetadata, fallbackName: string | undefined): string | undefined {

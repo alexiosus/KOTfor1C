@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createProjectDefinitionView, normalizeProjectDefinitionTemplate, type ProjectDefinition } from '../src/projectDefinition';
-import { prepareVanessaYamlTrial, VanessaYamlTrialControl } from '../src/vanessaControlYamlTrial';
+import { prepareVanessaScenarioTrial, prepareVanessaYamlTrial, VanessaYamlTrialControl } from '../src/vanessaControlYamlTrial';
 import type { VanessaFeatureDocument } from '../src/vanessaControlFeature';
 
 const definitions = (kind: ProjectDefinition['kind'] = 'builtInStep', template = 'And Delay "%1 seconds"') => createProjectDefinitionView('trial', [{
@@ -17,6 +17,50 @@ test('a plain YAML step becomes one exact runtime step without copying surroundi
     assert.equal(trial.featureText, '# language: en\nFeature: KOT step trial\nScenario: KOT step trial\n    And Delay 1\n');
     assert.equal(trial.lineNumber, 4);
     assert.deepEqual(trial.sourceLines, [3]);
+});
+
+test('VA .52 preview retains source line numbers, normalizes conditional depth, and skips calls in either SPPR format', () => {
+    const script = 'And Delay 0\nIf "Flag" variable is equal to "Yes" Then\nAnd Delay [Wait]\nAnd a nested call\n    Flag = "Yes"\nElse\nAnd Delay 2\nEndIf\nAnd Delay 3';
+    const metadata = 'ПараметрыСценария:\n    - ПараметрыСценария1:\n        Имя: Wait\n        Значение: "1"\n';
+    for (const native of [false, true]) {
+        const doc = native ? { ...source(''), uri: 'file:///KOT/scen.feature', text: script, line: 2 }
+            : { ...source(script.split('\n').map(line => '    ' + line).join('\n'), 5), text: source(script.split('\n').map(line => '    ' + line).join('\n'), 5).text + metadata };
+        const trial = prepareVanessaScenarioTrial(doc, definitions(), 'en', native ? metadata : doc.text);
+        const runtime = trial.featureText.split('\n');
+        assert.equal(trial.lineNumber, native ? 6 : 7);
+        assert.equal(trial.sourceLines[trial.lineNumber - trial.sourceMapStart!], doc.line);
+        assert.equal(runtime[trial.lineNumber - 1], '\t\tAnd Delay 1');
+        assert.match(trial.featureText, /\tIf .+ Then\n\t\tAnd Delay 1\n\n\n\tElse\n\t\tAnd Delay 2\n\n\tAnd Delay 3/u);
+        assert.equal(trial.nextSourceLine, undefined);
+        assert.equal(prepareVanessaScenarioTrial({ ...doc, line: doc.line + 4 }, definitions(), 'en', native ? metadata : doc.text).featureText, trial.featureText);
+        assert.throws(() => prepareVanessaScenarioTrial({ ...doc, line: doc.line + 1 }, definitions(), 'en', metadata), /ordinary Vanessa step/u);
+        assert.throws(() => prepareVanessaScenarioTrial(doc, definitions(), 'en', ''), /Parameter substitution/u);
+    }
+});
+
+test('VA .52 preview keeps native indentation-only conditions intact', () => {
+    const text = 'If "Flag" variable is equal to "Yes" Then\n\tAnd Delay 1\nElse\n\tAnd Delay 2\nAnd Delay 3';
+    const source = { uri: 'file:///KOT/scen.feature', filePath: '/KOT/scen.feature', text, line: 1, version: 1, dirty: false };
+    const trial = prepareVanessaScenarioTrial(source, definitions(), 'en');
+    assert.equal(trial.lineNumber, 5);
+    assert.match(trial.featureText, /\n\tIf .+ Then\n\t\tAnd Delay 1\n\tElse\n\t\tAnd Delay 2\n\tAnd Delay 3\n/u);
+    const condition = prepareVanessaScenarioTrial({ ...source, line: 0 }, definitions(), 'en');
+    assert.equal(condition.lineNumber, 4);
+    assert.equal(condition.featureText, trial.featureText);
+    assert.throws(() => prepareVanessaScenarioTrial({ ...source, line: 2 }, definitions(), 'en'), /ordinary Vanessa step/u);
+});
+
+test('an explicitly empty SPPR string default becomes an empty quoted step argument in a reusable preview', () => {
+    const text = '#language: en\nAnd I save [FillByBaseDocument] in "FillByBaseDocument" variable\nAnd I save [FillByBaseDocument] in "Other" variable\n';
+    const document = { ...source(''), uri: 'file:///KOT/scen.feature', text, line: 1 };
+    const metadata = 'ПараметрыСценария:\n    - ПараметрыСценария1:\n        Имя: "FillByBaseDocument"\n        Значение: ""\n        ТипПараметра: "Строка"\n';
+    const one = definitions('builtInStep', 'And I save "%1 Expression" in "%2 VariableName" variable').all[0];
+    const view = createProjectDefinitionView('save-variable', [{ ...one, parameters: [
+        { name: 'Expression', index: 0, source: 'quoted' }, { name: 'VariableName', index: 1, source: 'quoted' }
+    ] }]);
+    const trial = prepareVanessaScenarioTrial(document, view, 'en', metadata);
+    assert.match(trial.featureText, /And I save "" in "FillByBaseDocument" variable\n\tAnd I save "" in "Other" variable/u);
+    assert.equal(prepareVanessaScenarioTrial({ ...document, line: 2 }, view, 'en', metadata).featureText, trial.featureText);
 });
 
 test('a native SPPR fragment executes just the selected step and keeps its original payload line numbers', async () => {

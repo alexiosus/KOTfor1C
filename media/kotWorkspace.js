@@ -3,7 +3,7 @@
     'use strict';
     const api = acquireVsCodeApi();
     const saved = api.getState() || {};
-    const state = { view:'settings', setupOpen:false, step:0, folder:'', scope:'folder', section:'editor', query:'', tour:0, ...saved };
+    const state = { view:'settings', step:0, folder:'', scope:'folder', section:'editor', query:'', tour:0, ...saved };
     let boot; let rows = []; let sequence = 0; let readGeneration = 0; let review; let inspection; let runtime; let writing = false; let noticeRevision = 0; let activeTasks = 0; let setupRequest;
     let executionPreparing = false;
     let vanessaDownloading = false; let vanessaDownloadRequest; let vanessaDownloadProgress;
@@ -17,11 +17,11 @@
     const escape = value => String(value ?? '').replace(/[&<>"']/gu, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     const t = text => boot?.model.strings[text] || text;
     const draftId = (folder,scope,key) => JSON.stringify([folder,scope,key]);
-    function persist() { api.setState({ view:state.view,setupOpen:state.setupOpen,step:state.step,folder:state.folder,scope:state.scope,section:state.section,query:state.query,tour:state.tour,setup:state.setup }); }
+    function persist() { api.setState({ ...api.getState(), view:state.view,step:state.step,folder:state.folder,scope:state.scope,section:state.section,query:state.query,tour:state.tour,setup:state.setup, profileScope:state.profileScope }); }
     function notice(text,error=false) { noticeRevision++;$('notice').textContent=text;$('notice').classList.toggle('notice-error',error); }
     function rpc(type,data={}) { const id=String(++sequence);if(type==='applySetup')setupRequest=id;if(type==='downloadVanessa')vanessaDownloadRequest=id;return new Promise((resolve,reject)=>{waiting.set(id,{resolve,reject});api.postMessage({id,type,folder:state.folder||undefined,scope:state.scope,...data});}); }
     function setupControls(disabled) {
-        for(const id of ['brand','section-select','start-setup','native-settings','to-start','back','next'])if($(id))$(id).disabled=disabled;
+        for(const id of ['brand','section-select','start-setup','native-settings','settings-profiles-tab','to-start','back','next'])if($(id))$(id).disabled=disabled;
         for(const id of ['navigation','section-navigation'])$(id).querySelectorAll('[data-view]').forEach(button=>button.disabled=disabled);
         $('notice').classList.toggle('notice-busy',disabled);
     }
@@ -33,6 +33,7 @@
         finally { if(--activeTasks===0)content.removeAttribute('aria-busy'); }
     }
     const folder = () => boot.folders.find(folder=>folder.id===state.folder);
+    const settingsSections = () => boot.model.sections.filter(section => section.id !== 'build' || boot.catalogSettings?.[state.folder]?.sppr !== false);
     function defaultSetup() { return { transition:false,route:'new',mode:'vanessa',language:'ru',format:'native',sources:'tests',libraries:'libraries',run:false,platform:'',catalogMode:boot.catalogSettings?.[state.folder]?.mode||'online',vanessa:boot.catalogSettings?.[state.folder]?.vanessa||'tools/vanessa/vanessa-automation.epf',compiler:'build/BuildScenarioBDD.epf',profileId:'new' }; }
     function pathControl(id,label,value,key) { return '<div class="path-control"><input id="'+id+'" aria-label="'+escape(t(label))+'" value="'+escape(value)+'"><button type="button" data-path="'+key+'" data-target="'+id+'" aria-label="'+escape(t('Browse')+': '+t(label))+'">'+t('Browse')+'…</button></div>'; }
     function pathField(id,label,value,key,hint='') { return '<div class="field"><label for="'+id+'">'+escape(t(label))+'</label>'+pathControl(id,label,value,key)+(hint?'<small>'+escape(t(hint))+'</small>':'')+'</div>'; }
@@ -61,28 +62,64 @@
     function navigation() {
         $('brand').setAttribute('aria-label',t('KOT settings'));
         $('brand').onclick=()=>{if(state.view==='setup')state.step=0;else state.view='settings';persist();render();};
-        $('navigation').innerHTML=(state.setupOpen?'<button data-view="setup" class="nav-button '+(state.view==='setup'?'selected':'')+'">'+t('Project setup')+'</button>':'')+'<button data-view="settings" class="nav-button '+(state.view==='settings'?'selected':'')+'">'+t('Settings')+'</button><button data-view="help" class="nav-button '+(state.view==='help'?'selected':'')+'">'+t('Where to find tools')+'</button>';
-        $('navigation').querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>{state.view=button.dataset.view;persist();render();});
-        const sections=state.view==='settings'?boot.model.sections:[];
-        $('section-navigation').innerHTML=sections.map(section=>'<button data-section="'+section.id+'" class="section-button '+(section.id===state.section?'selected':'')+'">'+escape(section.title)+'</button>').join('');
-        $('section-navigation').querySelectorAll('[data-section]').forEach(button=>button.onclick=()=>{state.section=button.dataset.section;state.query='';persist();render();});
-        $('navigation-actions').innerHTML='<button id="start-setup" class="text-button">'+t('Start project setup')+'…</button><button id="native-settings" class="text-button">'+t('Open VS Code Settings')+'</button><button id="repository-link" class="text-button">'+t('Project GitHub')+'</button><button id="changelog-link" class="text-button">'+t('Changelog')+'</button>';
-        $('navigation-actions').insertAdjacentHTML('afterbegin','<button id="connect-ai" class="text-button">'+t('Connect AI')+'…</button>');
-        $('connect-ai').onclick=()=>task('Connecting AI to KOT…',()=>rpc('action',{action:'agent'}));
-        $('start-setup').onclick=startSetup;
-        $('native-settings').onclick=()=>rpc('openNative');
-        $('repository-link').onclick=()=>task('Opening repository…',()=>rpc('openRepository'));
-        $('changelog-link').onclick=()=>task('Opening changelog…',()=>rpc('openChangelog'));
-        const selector=$('section-select');selector.hidden=!sections.length;selector.setAttribute('aria-label',t('Settings section'));
-        selector.innerHTML=sections.map(section=>'<option value="'+section.id+'">'+escape(section.title)+'</option>').join('');selector.value=state.section;
-        selector.onchange=()=>{state.section=selector.value;state.query='';persist();render();};
+        const setupActive = state.view === 'setup' && state.step < 6;
+        const profileBar = $('workspace-profile');
+        if (profileBar) {
+            const profiles = boot.profiles;
+            profileBar.hidden = setupActive || !boot.supportsProfiles || !state.folder;
+            if (!profileBar.hidden) {
+                profileBar.innerHTML='<label for="settings-profile">'+escape(t('Profile'))+'</label><select id="settings-profile">'+profiles.profiles.map(item=>'<option value="'+escape(item.id)+'" '+(item.id===profiles.activeProfileId?'selected':'')+'>'+escape(item.name)+'</option>').join('')+'</select><button class="profile-manage" id="settings-manage-profiles" type="button" title="'+escape(t('Manage profiles'))+'" aria-label="'+escape(t('Manage profiles'))+'"><span class="codicon codicon-settings-gear" aria-hidden="true"></span></button>';
+                const changeProfile=async value=>{
+                    await task('Reading settings…',()=>rpc('profile',value===undefined?{}:{value}));
+                    if($('settings-profile'))$('settings-profile').value=boot.profiles.activeProfileId;
+                };
+                $('settings-profile').onchange=()=>changeProfile($('settings-profile').value);
+                $('settings-manage-profiles').onclick=()=>changeProfile();
+            }
+        }
+        const stepTitles = ['Where shall we start?', 'Inspect the project', 'Prepare the editor', 'Connect execution?', 'Where to find tools', 'Review changes'];
+        $('navigation').innerHTML = setupActive
+            ? '<span class="nav-button selected">' + t('Project setup') + '</span>'
+            : '<button data-view="settings" class="nav-button selected">' + t('Settings') + '</button><button id="settings-profiles-tab" class="nav-button" type="button">' + t('Compilation and run parameters') + '</button>';
+        const profilesTab = $('settings-profiles-tab');
+        if (profilesTab) profilesTab.onclick = () => task('Opening editor…', () => rpc('action', { action: 'parameters' }));
+        $('navigation').querySelectorAll('[data-view]').forEach(button => button.onclick = () => { state.view = button.dataset.view; persist(); render(); });
+        const sections = setupActive
+            ? stepTitles.map((title, index) => ({ id: String(index), title: t(title) }))
+            : state.view === 'settings' ? settingsSections() : [];
+        if (!setupActive && state.view === 'settings' && !sections.some(section => section.id === state.section)) { state.section = sections[0]?.id || 'editor'; }
+        const activeSection = setupActive ? String(state.step) : state.section;
+        const selectSection = id => {
+            if (setupActive) { if (Number(id) <= state.step) nextStep(Number(id)); return; }
+            state.section = id; state.query = ''; persist(); render();
+        };
+        $('section-navigation').innerHTML = sections.map(section => '<button data-section="' + section.id + '" class="section-button ' + (section.id === activeSection ? 'selected' : '') + '"' + (setupActive && Number(section.id) > state.step ? ' disabled' : '') + '>' + escape(section.title) + '</button>').join('');
+        $('section-navigation').querySelectorAll('[data-section]').forEach(button => button.onclick = () => selectSection(button.dataset.section));
+        const links = [
+            ...(setupActive ? [] : [
+                ['connect-ai', 'Connect AI', '…', () => task('Connecting AI to KOT…', () => rpc('action', { action: 'agent' }))],
+                ['start-setup', 'Start project setup', '…', startSetup],
+                ['native-settings', 'Open VS Code Settings', '', () => rpc('openNative')]
+            ]),
+            ['repository-link', 'Project GitHub', '', () => task('Opening repository…', () => rpc('openRepository'))],
+            ['changelog-link', 'Changelog', '', () => task('Opening changelog…', () => rpc('openChangelog'))]
+        ];
+        $('navigation-actions').innerHTML = links.map(([id, title, suffix]) => '<button id="' + id + '" class="text-button">' + escape(t(title)) + suffix + '</button>').join('');
+        for (const [id, , , action] of links) { $(id).onclick = action; }
+        const selector = $('section-select');
+        selector.hidden = !sections.length;
+        selector.setAttribute('aria-label', t(setupActive ? 'Project setup' : 'Settings section'));
+        selector.innerHTML = sections.map(section => '<option value="' + section.id + '"' + (setupActive && Number(section.id) > state.step ? ' disabled' : '') + '>' + escape(section.title) + '</option>').join('');
+        selector.value = activeSection;
+        selector.onchange = () => selectSection(selector.value);
     }
-    function startSetup() { state.view='setup';state.setupOpen=true;state.step=0;state.setup ||=defaultSetup();review=undefined;persist();render(); }
+    function startSetup() { state.view='setup';state.step=0;state.setup ||=defaultSetup();review=undefined;persist();render(); }
     function closePopup() { content.querySelectorAll('.setting-info').forEach(info=>{info.classList.remove('pinned');info.classList.add('dismissed');info.querySelector('button').setAttribute('aria-expanded','false');}); }
     document.addEventListener('keydown',event=>{if(event.key==='Escape')closePopup();});
     document.addEventListener('click',event=>{content.querySelectorAll('.setting-info.pinned').forEach(info=>{if(!info.contains(event.target)){info.classList.remove('pinned');info.classList.add('dismissed');}});});
     function currentRow(item) { return rows.find(row=>row.key===item.key); }
-    function currentValue(item) { const draft=drafts.get(draftId(state.folder,state.scope,item.key));return draft?(draft.reset?currentRow(item)?.inheritedValue??item.default:draft.value):currentRow(item)?.value ?? item.default; }
+    function settingDraftId(item) { return draftId(state.folder,currentRow(item)?.editScope||state.scope,item.key); }
+    function currentValue(item) { const draft=drafts.get(settingDraftId(item));return draft?(draft.reset?currentRow(item)?.inheritedValue??item.default:draft.value):currentRow(item)?.value ?? item.default; }
     function catalogProgressHtml() {
         return '<div id="catalog-progress" class="catalog-progress muted" role="status" aria-live="polite" hidden><span id="catalog-progress-label"></span><progress id="catalog-progress-bar" max="100" aria-label="'+escape(t('Preparing the offline step catalog…'))+'"></progress></div>';
     }
@@ -125,7 +162,7 @@
     }
     function lockDownloadNavigation() {
         if(vanessaDownloading){
-            for(const id of ['back','next','skip-check','project']){
+            for(const id of ['back','next','skip-check','project','settings-profiles-tab']){
                 const control=$(id);if(!control)continue;
                 if(!downloadControls.has(control))downloadControls.set(control,control.disabled);
                 control.disabled=true;
@@ -153,17 +190,25 @@
     }
     function stage(item,value,reset=false) {
         const row=currentRow(item);if(!row||writing)return;
-        const id=draftId(state.folder,state.scope,item.key);const previous=drafts.get(id);
-        drafts.set(id,{key:item.key,folder:state.folder,scope:state.scope,token:previous?.token||row.token,...(reset?{reset:true}:{value})});
+        const id=settingDraftId(item);const previous=drafts.get(id);
+        drafts.set(id,{key:item.key,folder:state.folder,scope:row.editScope||state.scope,token:previous?.token||row.token,...(reset?{reset:true}:{value})});
         void rpc('draft',{data:[...drafts.values()]});updatePending();persist();
     }
     function controls(item,id,value) {
-        const draft=drafts.get(draftId(state.folder,state.scope,item.key));
+        const draft=drafts.get(settingDraftId(item));
         const explicit=draft?!draft.reset:currentRow(item)?.explicit;
-        if(item.editor==='manager'||item.editor==='action')return '<button data-external="'+item.key+'">'+t(item.manager?'Open editor':'Edit in VS Code Settings')+'…</button><small class="muted"> '+t('This editor saves independently of this page.')+'</small>';
+        if(item.editor==='manager'||item.editor==='action'){
+            return '<button data-external="'+item.key+'">'+t(item.manager?'Open editor':'Edit in VS Code Settings')+'…</button>';
+        }
         if(item.inheritsFrom)return '<select id="'+id+'" data-key="'+item.key+'" data-kind="inherit"><option value="inherit" '+(!explicit?'selected':'')+'>'+t('Use the shared preference')+'</option><option value="true" '+(explicit&&value===true?'selected':'')+'>'+t('Show')+'</option><option value="false" '+(explicit&&value===false?'selected':'')+'>'+t('Hide')+'</option></select>';
         if(item.editor==='choices')return '<details class="multi-select"><summary id="'+id+'">'+t('Choose checks')+' · <span class="choice-count">'+value.length+'</span></summary><div class="choice-options">'+item.itemEnum.map((code,i)=>'<label><input type="checkbox" data-choice="'+item.key+'" value="'+escape(code)+'" '+(value.includes(code)?'checked':'')+'>'+escape(boot.model.russian?item.choiceLabels[i]:code.replace('kotTestToolkit.',''))+'</label>').join('')+'</div></details><div class="selected-checks">'+choiceChips(item,value)+'</div>';
-        if(item.pathKind==='directories')return '<div class="directory-list">'+value.map((directory,index)=>'<div><code>'+escape(directory)+'</code><button data-remove-directory="'+item.key+'" data-index="'+index+'" aria-label="'+escape(t('Remove folder')+': '+directory)+'">×</button></div>').join('')+'</div><button data-add-directory="'+item.key+'">'+t('Add folder')+'…</button>';
+        if(item.pathKind==='directories'||item.editor==='string-list'){
+            const directories=item.pathKind==='directories';
+            return '<div class="directory-list">'+(Array.isArray(value)?value:[]).map((entry,index)=>{
+                const name=directories?'<code>'+escape(entry)+'</code>':'<input type="text" data-setting-list-entry="'+item.key+'" data-index="'+index+'" aria-label="'+escape(item.label+' '+(index+1))+'" value="'+escape(entry)+'">';
+                return '<div>'+name+'<button type="button" data-remove-setting-list="'+item.key+'" data-index="'+index+'" aria-label="'+escape(t(directories?'Remove folder':'Remove item')+': '+entry)+'">×</button></div>';
+            }).join('')+'</div><button type="button" id="'+id+'" data-add-setting-list="'+item.key+'">'+t(directories?'Add folder':'Add item')+'…</button>';
+        }
         if(item.pathKind)return pathControl(id,item.label,value,item.key).replace('<input ','<input data-key="'+item.key+'" ');
         if(item.enum)return '<select id="'+id+'" data-key="'+item.key+'">'+item.enum.map((option,i)=>'<option value="'+escape(option)+'" '+(option===value?'selected':'')+'>'+escape(item.optionLabels?.[i]||option)+'</option>').join('')+'</select>';
         if(item.type==='boolean')return '<label class="inline-choice"><input id="'+id+'" type="checkbox" data-key="'+item.key+'" '+(value?'checked':'')+'> '+t('Enabled')+'</label>';
@@ -172,19 +217,27 @@
     }
     function choiceChips(item,value) { return value.length?value.map(code=>'<span class="choice-chip">'+escape(boot.model.russian?item.choiceLabels[item.itemEnum.indexOf(code)]||code:code.replace('kotTestToolkit.',''))+'</span>').join(''):'<span class="muted">'+t('All checks enabled')+'</span>'; }
     function fieldHtml(item) {
-        const id='field-'+item.key.replace(/\./gu,'-');const row=currentRow(item);const draft=drafts.get(draftId(state.folder,state.scope,item.key));
+        const id='field-'+item.key.replace(/\./gu,'-');const row=currentRow(item);const draft=drafts.get(settingDraftId(item));
         const conflict=draft&&row&&draft.token!==row.token;
         const info='<span class="setting-info"><button class="info-button" aria-label="'+escape(t('Details')+': '+item.label)+'" aria-expanded="false" aria-describedby="'+id+'-info">i</button><span class="info-popup" role="tooltip" id="'+id+'-info"><strong>'+t('Technical name')+'</strong><code>'+escape(item.key)+'</code><span class="technical">'+escape(item.description)+'</span><span class="technical">'+t('Default')+': <code>'+escape(JSON.stringify(item.default))+'</code></span></span></span>';
-        const hint=item.hint||item.description.split('\n')[0].replace(/\*\*/gu,'');
-        const download=item.key==='kotTestToolkit.paths.fileWorkshopExe'?'<button class="text-button" data-file-workshop-download>'+t('Download File Workshop from the official 1C website')+'</button>':item.key==='kotTestToolkit.paths.buildScenarioBddEpf'&&state.folder?'<button class="text-button" data-export-compiler="" '+(compilerExporting?'disabled':'')+'>'+t('Export from SPPR…')+'</button>':'';
-        return '<div class="setting '+(conflict?'setting-conflict':'')+'" data-setting="'+item.key+'"><div class="setting-heading"><label for="'+id+'">'+escape(item.label)+'</label>'+info+'</div><div class="description">'+escape(hint)+'</div><div class="control">'+controls(item,id,currentValue(item))+'</div>'+download+(item.key==='kotTestToolkit.steps.catalogMode'?catalogProgressHtml():'')+(conflict?'<p class="field-error">'+t('Changed outside this page. Keep the external value or review your draft before applying.')+' <button class="text-button" data-use-current="'+item.key+'">'+t('Use current value')+'</button></p>':'')+'<div class="source">'+t('Source')+': '+t(row?.source||'default')+(item.editor==='manager'||item.editor==='action'?'':' <button class="text-button reset" data-reset="'+item.key+'">'+t('Reset in this scope')+'</button>')+' <button class="text-button reset" data-native="'+item.key+'">'+t('VS Code Settings')+'</button></div></div>';
+        const description=item.hint||item.description.split('\n')[0].replace(/\*\*/gu,'');
+        const scopeNote=row?.editScope==='folder'?t('This catalog is shared by all profiles of the project.')
+            :row?.supported===false?t(state.scope==='profile'?'This setting cannot be saved in a project profile.':'This setting applies to the whole window. Choose Workspace or User scope.') : '';
+        const hint=[description, scopeNote].filter(Boolean).join(' ');
+        const download=item.key==='kotTestToolkit.paths.fileWorkshopExe'?'<button class="text-button" data-file-workshop-download>'+t('Download File Workshop from the official 1C website')+'</button>':item.key==='kotTestToolkit.paths.buildScenarioBddEpf'&&state.folder?'<button class="text-button" data-export-compiler="" '+(compilerExporting?'disabled':'')+'>'+t('Export from SPPR…')+'</button>'
+            :item.key==='kotTestToolkit.runVanessa.vanessaEpfPath'&&state.folder?'<div class="settings-related-actions"><button class="text-button" data-settings-download-vanessa '+(vanessaDownloading?'disabled':'')+'>'+t('Download Vanessa Automation')+'…</button><button class="text-button" data-settings-build-profiles>'+t('Compilation and run parameters')+'…</button></div>':'';
+        const source=row?.source==='profile'?'Active profile':row?.source||'default';
+        return '<div class="setting '+(conflict?'setting-conflict':'')+'" data-setting="'+item.key+'"><div class="setting-heading"><label for="'+id+'">'+escape(item.label)+'</label>'+info+'</div><div class="description">'+escape(hint)+'</div><div class="control">'+controls(item,id,currentValue(item))+'</div>'+download+(item.key==='kotTestToolkit.steps.catalogMode'?catalogProgressHtml():'')+(conflict?'<p class="field-error">'+t('Changed outside this page. Keep the external value or review your draft before applying.')+' <button class="text-button" data-use-current="'+item.key+'">'+t('Use current value')+'</button></p>':'')+'<div class="source">'+t('Source')+': '+t(source)+(item.editor==='manager'||item.editor==='action'?'':' <button class="text-button reset" data-reset="'+item.key+'">'+t('Reset in this scope')+'</button>')+' <button class="text-button reset" data-native="'+item.key+'">'+t('VS Code Settings')+'</button></div></div>';
     }
     async function loadRows() {
         const generation=++readGeneration;const next=await rpc('settings');if(generation!==readGeneration)return;rows=next;renderFields();
     }
     function settings() {
         const section=boot.model.sections.find(section=>section.id===state.section)||boot.model.sections[0];
-        content.innerHTML='<header class="settings-header"><div class="eyebrow">KOT</div><h1>'+escape(section.title)+'</h1>'+projectSelect(true)+'<div class="settings-bar"><input id="search" aria-label="'+t('Search settings')+'" placeholder="'+t('Search by purpose or technical name')+'" value="'+escape(state.query)+'"><select id="scope" aria-label="'+t('Change scope')+'"><option value="user">'+t('User')+'</option><option value="workspace">'+t('Workspace')+'</option><option value="folder">'+t('Selected folder')+'</option></select></div><p id="result-count" class="muted"></p></header><div class="settings-fields"><div id="setting-fields">'+t('Reading settings…')+'</div></div><footer class="save-bar"><span id="pending-count"></span><button id="discard">'+t('Discard')+'</button><button id="apply" class="primary">'+t('Apply')+'</button></footer>';
+        content.innerHTML='<header class="settings-header"><h1>'+escape(section.title)+'</h1>'+projectSelect(true)+'<div class="settings-bar"><input id="search" aria-label="'+t('Search settings')+'" placeholder="'+t('Search by purpose or technical name')+'" value="'+escape(state.query)+'"><select id="scope" aria-label="'+t('Change scope')+'"><option value="user">'+t('User')+'</option><option value="workspace">'+t('Workspace')+'</option><option value="folder">'+t('Selected folder')+'</option></select></div><p id="result-count" class="muted"></p></header><div class="settings-fields"><div id="setting-fields">'+t('Reading settings…')+'</div></div><footer class="save-bar"><span id="pending-count"></span><button id="discard">'+t('Discard')+'</button><button id="apply" class="primary">'+t('Apply')+'</button></footer>';
+        if(boot.supportsProfiles&&state.folder){
+            $('scope').insertAdjacentHTML('afterbegin','<option value="profile">'+t('Active profile')+'</option>');
+        }
         bindProject();
         $('scope').value=state.scope;$('scope').onchange=()=>{state.scope=$('scope').value;persist();void task('Reading settings…',loadRows);};
         $('search').oninput=()=>{state.query=$('search').value;persist();renderFields();};
@@ -193,7 +246,10 @@
             writing=true;document.querySelector('.workbench').inert=true;$('apply').disabled=true;
             try {
                 const result=await rpc('applySettings',{data:[...drafts.values()]});
+                boot.catalogSettings=result.catalogSettings||boot.catalogSettings;
                 for(const [id,change]of drafts)if(result.applied.includes(`${change.folder}:${change.scope}:${change.key}`))drafts.delete(id);
+                const previousSection=state.section;navigation();
+                if(state.section!==previousSection){persist();render();return;}
                 await loadRows();notice(t('Settings saved.'));
             } catch(error) {
                 for(const [id,change]of drafts)if(error.applied?.includes(`${change.folder}:${change.scope}:${change.key}`))drafts.delete(id);
@@ -224,21 +280,63 @@
             area.querySelector('.choice-count').textContent=values.length;area.querySelector('.selected-checks').innerHTML=choiceChips(item,values);
         });
         content.querySelectorAll('[data-reset]').forEach(button=>button.onclick=()=>{stage(boot.model.settings.find(item=>item.key===button.dataset.reset),undefined,true);renderFields();});
-        content.querySelectorAll('[data-use-current]').forEach(button=>button.onclick=()=>{drafts.delete(draftId(state.folder,state.scope,button.dataset.useCurrent));void rpc('draft',{data:[...drafts.values()]});renderFields();});
+        content.querySelectorAll('[data-use-current]').forEach(button=>button.onclick=()=>{drafts.delete(settingDraftId({key:button.dataset.useCurrent}));void rpc('draft',{data:[...drafts.values()]});renderFields();});
         content.querySelectorAll('[data-native]').forEach(button=>button.onclick=()=>rpc('openNative',{key:button.dataset.native}));
         content.querySelectorAll('[data-external]').forEach(button=>button.onclick=()=>{
             const item=boot.model.settings.find(item=>item.key===button.dataset.external);
             if(item.manager)void task('Opening editor…',()=>rpc('action',{action:item.manager==='kotTestToolkit.managePlatforms'?'platforms':item.manager==='kotTestToolkit.manageSystemFunctions'?'functions':item.manager==='kotTestToolkit.manageTestNumbering'?'numbering':'parameters'}));
             else void rpc('openNative',{key:item.key});
         });
-        content.querySelectorAll('[data-add-directory]').forEach(button=>button.onclick=()=>task('Choosing a path…',async()=>{
-            const item=boot.model.settings.find(item=>item.key===button.dataset.addDirectory);const value=await rpc('pickPath',{key:item.key});
-            if(value!==undefined){stage(item,[...new Set([...currentValue(item),value])]);renderFields();}notice('');
-        }));
-        content.querySelectorAll('[data-remove-directory]').forEach(button=>button.onclick=()=>{const item=boot.model.settings.find(item=>item.key===button.dataset.removeDirectory);stage(item,currentValue(item).filter((_,i)=>i!==Number(button.dataset.index)));renderFields();});
+        const listEntries=item=>Array.isArray(currentValue(item))?currentValue(item):[];
+        const duplicates=(entries,value,index=-1)=>entries.some((entry,i)=>i!==index&&entry.toLocaleLowerCase()===value.toLocaleLowerCase());
+        content.querySelectorAll('[data-add-setting-list]').forEach(button=>button.onclick=()=>{
+            const item=boot.model.settings.find(item=>item.key===button.dataset.addSettingList);
+            const directories=item.pathKind==='directories';
+            const folder=state.folder, scope=state.scope;
+            return task(directories?'Choosing a path…':'Enter an item to add',async()=>{
+                const value=await rpc(directories?'pickPath':'pickListEntry',{key:item.key});
+                if(value===undefined||state.folder!==folder||state.scope!==scope)return;
+                const entries=listEntries(item);
+                if(!directories&&duplicates(entries,value)){notice(t('This item is already in the list.'),true);return;}
+                stage(item,[...new Set([...entries,value])]);renderFields();
+            });
+        });
+        content.querySelectorAll('[data-remove-setting-list]').forEach(button=>button.onclick=()=>{
+            const item=boot.model.settings.find(item=>item.key===button.dataset.removeSettingList);
+            stage(item,listEntries(item).filter((_,i)=>i!==Number(button.dataset.index)));renderFields();
+        });
+        content.querySelectorAll('[data-setting-list-entry]').forEach(input=>input.onchange=()=>{
+            const item=boot.model.settings.find(item=>item.key===input.dataset.settingListEntry);
+            const entries=listEntries(item), index=Number(input.dataset.index), value=input.value.trim();
+            if(!value||duplicates(entries,value,index)){
+                input.value=entries[index];notice(t(value?'This item is already in the list.':'Value cannot be empty'),true);return;
+            }
+            input.value=value;
+            input.parentElement?.querySelector('button')?.setAttribute('aria-label',t('Remove item')+': '+value);
+            stage(item,entries.map((entry,i)=>i===index?value:entry));notice('');
+        });
         content.querySelectorAll('.info-button').forEach(button=>{const info=button.parentElement;button.onclick=()=>{const pin=info.classList.toggle('pinned');info.classList.toggle('dismissed',!pin);button.setAttribute('aria-expanded',String(pin));};info.onpointerenter=()=>info.classList.remove('dismissed');button.onfocus=()=>info.classList.remove('dismissed');});
-        content.querySelectorAll('.setting').forEach(area=>{if(rows.find(row=>row.key===area.dataset.setting)?.supported===false){area.querySelectorAll('[data-key],[data-choice],[data-reset],[data-add-directory],[data-remove-directory]').forEach(control=>control.disabled=true);area.insertAdjacentHTML('beforeend','<p class="field-error">'+t('This setting applies to the whole window. Choose Workspace or User scope.')+'</p>');}});
+        content.querySelectorAll('.setting').forEach(area=>{if(rows.find(row=>row.key===area.dataset.setting)?.supported===false){area.querySelectorAll('[data-key],[data-choice],[data-reset],[data-add-setting-list],[data-remove-setting-list],[data-setting-list-entry],[data-settings-download-vanessa]').forEach(control=>control.disabled=true);}});
         content.querySelectorAll('[data-file-workshop-download]').forEach(button=>button.onclick=()=>rpc('openFileWorkshopDownload'));
+        content.querySelectorAll('[data-settings-build-profiles]').forEach(button=>button.onclick=()=>rpc('action',{action:'parameters'}));
+        content.querySelectorAll('[data-settings-download-vanessa]').forEach(button=>button.onclick=()=>task('Loading official Vanessa releases…',async()=>{
+            if(vanessaDownloading)return;
+            const item=boot.model.settings.find(item=>item.key==='kotTestToolkit.runVanessa.vanessaEpfPath');
+            const identity=state.folder,scope=state.scope,original=currentValue(item);
+            vanessaDownloading=true;button.disabled=true;
+            try {
+                const result=await rpc('downloadVanessa',{action:'settings'});
+                if(!result){notice(t('Vanessa download cancelled.'));return;}
+                if(state.view!=='settings'||state.folder!==identity||state.scope!==scope||currentValue(item)!==original){
+                    notice(t('Vanessa was saved to {0}. The selected path was kept.').replace('{0}',result.path));return;
+                }
+                stage(item,result.path);
+                notice(t('Vanessa {0} downloaded. Apply the settings to save its path.').replace('{0}',result.version));
+            } finally {
+                vanessaDownloading=false;vanessaDownloadRequest=undefined;vanessaDownloadProgress=undefined;
+                renderFields();
+            }
+        }));
         content.querySelectorAll('[data-export-compiler]').forEach(button=>button.onclick=()=>{
             const item=boot.model.settings.find(item=>item.key==='kotTestToolkit.paths.buildScenarioBddEpf');
             const identity=state.folder,scope=state.scope,original=currentValue(item);
@@ -435,7 +533,7 @@
     }
     function showInspection() {
         if(!$('scan-result')||!inspection)return;
-        const groups=[['SPPR scenarios',inspection.sppr],['Processes',inspection.processes],['Vanessa features',inspection.features],['Export libraries',inspection.libraries],['Launch JSON files',inspection.launchJson],['Existing project metadata',inspection.metadata]];
+        const groups=[['SPPR scenarios',inspection.sppr],['Processes',inspection.processes],['Vanessa feature files',inspection.features],['Export libraries',inspection.libraries],['Launch JSON files',inspection.launchJson],['Existing project metadata',inspection.metadata]];
         $('scan-result').innerHTML='<ul class="result-list">'+groups.map(([label,files])=>'<li>'+t(label)+' · '+files.length+(files.length?'<small>'+files.slice(0,3).map(escape).join('<br>')+'</small>':'')+'</li>').join('')+'</ul>'+(inspection.truncated?'<p class="field-error">'+t('Inspection reached its limit. Choose a smaller project folder.')+'</p>':'');
     }
     function renderRuntime() {
@@ -480,7 +578,7 @@
         if(!boot)return;notice('');navigation();
         content.classList.toggle('settings-page',state.view==='settings');
         content.classList.toggle('setup-page',state.view==='setup');
-        if(state.view==='settings')settings();else if(state.view==='help'){content.innerHTML='<h1>'+t('Where to find tools')+'</h1>'+tourHtml();bindTour();}else setup();
+        if(state.view==='settings')settings();else setup();
         content.scrollTop=0;persist();lockDownloadNavigation();
     }
     window.addEventListener('message',event=>{
@@ -497,10 +595,11 @@
             if(message.error){const error=new Error(message.error);error.applied=message.applied;pending.reject(error);}else pending.resolve(message.data);
         }else if(message.type==='boot'){
             boot=message;state.folder=boot.folders.some(folder=>folder.id===state.folder)?state.folder:boot.folder;state.scope=state.folder?state.scope:'user';
+            if(boot.supportsProfiles&&state.folder&&!state.profileScope){state.scope='profile';state.profileScope=true;persist();}
             if(!boot.model.sections.some(section=>section.id===state.section)){
                 state.section=boot.model.sections.find(section=>section.id==='agent')?.id||boot.model.sections[0]?.id||'editor';
             }
-            state.view=boot.view;state.setupOpen=boot.view==='setup';
+            state.view=boot.view;
             if(boot.progress?.draft){state.setup=boot.progress.draft;state.step=boot.progress.complete?0:boot.progress.step;state.readiness=boot.progress.readiness;}
             for(const change of boot.drafts||[])drafts.set(draftId(change.folder,change.scope,change.key),change);
             render();
@@ -509,7 +608,11 @@
         }else if(message.type==='configurationChanged'){
             boot.catalogSettings=message.catalogSettings||boot.catalogSettings;
             renderCatalogProgress();
-            if(state.view==='settings')void task('Reading changed settings…',async()=>{await loadRows();notice(drafts.size?t('External settings changed. Review marked drafts before applying.'):'');});
+            if(state.view==='settings'){
+                const previousSection=state.section;navigation();
+                if(state.section!==previousSection){persist();render();return;}
+                void task('Reading changed settings…',async()=>{await loadRows();notice(drafts.size?t('External settings changed. Review marked drafts before applying.'):'');});
+            }
         }
     });
     void rpc('ready');

@@ -1,4 +1,4 @@
-import { kotWindow, assertKotPath } from './kotInteraction';
+import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
 import * as cp from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -18,6 +18,7 @@ import { getTranslator, type Translator } from './localization';
 import {
     buildFileInfobaseConnectionArgument,
     buildInfobaseConnectionArgument,
+    buildServerInfobaseConnectionArgument,
     coerceInfobaseConnection,
     describeInfobaseConnection,
     getFileInfobasePath,
@@ -38,6 +39,8 @@ import { ensureSharedStartupInfobaseReady, getSharedStartupInfobasePaths } from 
 import { resolveSharedStartupPlatform } from './sharedStartupPlatform';
 import { formatProcessCommandForDisplay } from './processCommandDisplay';
 import { buildDestructiveInfobaseImportConfirmation } from './infobaseDestructiveConfirmation';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -116,6 +119,7 @@ export interface ManagedInfobaseMetadataPatch {
     addRoles?: readonly ManagedInfobaseRole[];
     stateHint?: ManagedInfobaseStateHint | null;
     hidden?: boolean | null;
+    excludedFromKot?: boolean;
 }
 
 interface StoredManagedInfobaseMetadata {
@@ -133,6 +137,7 @@ interface StoredManagedInfobaseMetadata {
     roles?: ManagedInfobaseRole[];
     stateHint?: ManagedInfobaseStateHint;
     hidden?: boolean;
+    excludedFromKot?: boolean;
 }
 
 interface StoredManualInfobaseEntry {
@@ -483,7 +488,7 @@ function getStoredManagedInfobaseMetadata(
 
 function getConfiguredGlobalStartupParameters(): string | null {
     return sanitizeStartupParameters(
-        vscode.workspace.getConfiguration('kotTestToolkit').get<string>('startupParams.parameters')
+        workspaceSettings.getConfiguration('kotTestToolkit').get<string>('startupParams.parameters')
         || ''
     );
 }
@@ -917,6 +922,8 @@ export async function updateManagedInfobaseMetadata(
             delete nextEntry.hidden;
         }
     }
+    if (patch.excludedFromKot === true) { nextEntry.excludedFromKot = true; }
+    if (patch.excludedFromKot === false) { delete nextEntry.excludedFromKot; }
 
     metadataMap[metadataKey] = nextEntry;
     await saveStoredMetadataMap(context, metadataMap);
@@ -928,6 +935,48 @@ export async function setManagedInfobaseHidden(
     hidden: boolean
 ): Promise<void> {
     await updateManagedInfobaseMetadata(context, infobasePath, { hidden });
+}
+
+export async function removeInfobaseFromKot(context: vscode.ExtensionContext, infobasePath: string): Promise<void> {
+    await updateManagedInfobaseMetadata(context, infobasePath, { excludedFromKot: true });
+    await forgetManualInfobase(context, infobasePath);
+}
+
+export async function createOrAddInfobaseInteractive(context: vscode.ExtensionContext): Promise<string | undefined> {
+    const t = await getTranslator(context.extensionUri);
+    const choices = [{ label: t('Create infobase'), create: true }, { label: t('Add existing infobase'), create: false }];
+    const choice = await kotUi.showQuickPick(choices, { title: t('Add infobase') });
+    if (!choice) { return; }
+    if (choice.create) {
+        const target = await createInfobaseInteractive(context);
+        if (target) { await updateManagedInfobaseMetadata(context, target, { hidden: false, excludedFromKot: false }); }
+        return target ?? undefined;
+    }
+    return addExistingInfobaseInteractive(context);
+}
+
+export async function addExistingInfobaseInteractive(context: vscode.ExtensionContext): Promise<string | undefined> {
+    const t = await getTranslator(context.extensionUri);
+    const type = await kotUi.showQuickPick([{ label: t('File infobase'), server: false }, { label: t('Server infobase'), server: true }],
+        { title: t('Add existing infobase') });
+    if (!type) { return; }
+    let target: string | undefined;
+    if (type.server) {
+        const validateInput = (value: string) => !value.trim() || /[;="\p{Cc}]/u.test(value) ? t('Enter a valid infobase connection field.') : undefined;
+        const server = await kotUi.showInputBox({ title: t('1C server address'), ignoreFocusOut: true, validateInput });
+        if (!server) { return; }
+        const ref = await kotUi.showInputBox({ title: t('Infobase name on server'), ignoreFocusOut: true, validateInput });
+        if (!ref) { return; }
+        target = buildServerInfobaseConnectionArgument(server, ref, { trailingSemicolon: true });
+    } else {
+        target = (await kotUi.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+            title: t('Choose infobase folder'), openLabel: t('Use this folder') }))?.[0]?.fsPath;
+    }
+    if (target) {
+        await rememberManualInfobase(context, target, null);
+        await updateManagedInfobaseMetadata(context, target, { hidden: false, excludedFromKot: false });
+    }
+    return target;
 }
 
 async function collectSnapshotObservations(): Promise<SnapshotObservation[]> {
@@ -993,7 +1042,7 @@ async function collectSnapshotObservations(): Promise<SnapshotObservation[]> {
 function getVanessaRuntimeDirectory(): string | null {
     const workspaceRootPath = getWorkspaceRootPath();
     const configuredPath = (
-        vscode.workspace.getConfiguration('kotTestToolkit.runVanessa').get<string>('runtimeDirectory')
+        workspaceSettings.getConfiguration('kotTestToolkit.runVanessa').get<string>('runtimeDirectory')
         || '.vscode/kot-runtime/vanessa'
     ).trim();
     if (!configuredPath) {
@@ -1369,6 +1418,7 @@ export async function collectManagedInfobases(
 
     const finalizedRecords: ManagedInfobaseRecord[] = [];
     for (const record of records.values()) {
+        if (metadataMap[normalizePathForCompare(record.infobasePath)]?.excludedFromKot) { continue; }
         const fileInfobasePath = getFileInfobaseDirectory(record.infobasePath);
         const exists = fileInfobasePath
             ? await directoryExists(fileInfobasePath)
@@ -2035,7 +2085,7 @@ export async function createInfobaseWithLauncherRegistration(
             await ensureDirectory(infobasePath);
             await runOneCCommand(
                 designerExePath,
-                templateCreationArguments(buildFileInfobaseConnectionArgument(infobasePath, { trailingSemicolon: true }), options?.templateFilePath),
+                templateCreationArguments(buildFileInfobaseConnectionArgument(infobasePath, { trailingSemicolon: true, commandLine: true }), options?.templateFilePath),
                 workspaceRootPath,
                 t('Create infobase'),
                 logPath,
@@ -2195,7 +2245,7 @@ export async function exportInfobaseToDtInteractive(
         '/DisableStartupDialogs',
         '/DisableStartupMessages',
         '/IBConnectionString',
-        buildInfobaseConnectionArgument(infobasePath),
+        buildInfobaseConnectionArgument(infobasePath, { commandLine: true }),
         '/DumpIB',
         targetDtPath
     ];
@@ -2263,7 +2313,7 @@ export async function exportInfobaseConfigurationToCfInteractive(
         '/DisableStartupDialogs',
         '/DisableStartupMessages',
         '/IBConnectionString',
-        buildInfobaseConnectionArgument(infobasePath),
+        buildInfobaseConnectionArgument(infobasePath, { commandLine: true }),
         '/DumpCfg',
         targetCfPath
     ];
@@ -2362,7 +2412,7 @@ export async function recreateInfobaseInteractive(
             await ensureDirectory(fileInfobasePath);
             await runOneCCommand(
                 designerExePath,
-                ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(fileInfobasePath, { trailingSemicolon: true })],
+                ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(fileInfobasePath, { trailingSemicolon: true, commandLine: true })],
                 workspaceRootPath,
                 t('Create infobase'),
                 recreateLogPath,
@@ -2447,7 +2497,7 @@ export async function restoreInfobaseFromDtInteractive(
         '/DisableStartupDialogs',
         '/DisableStartupMessages',
         '/IBConnectionString',
-        buildInfobaseConnectionArgument(infobase.infobasePath),
+        buildInfobaseConnectionArgument(infobase.infobasePath, { commandLine: true }),
         '/RestoreIB',
         dtPath
     ];
@@ -2488,7 +2538,7 @@ export async function updateInfobaseConfigurationInteractive(
     assertNonWebInfobaseRecord(t, infobase, t('Update configuration'));
     const workspaceRootPath = getWorkspaceRootPath() || process.cwd();
     const configuredSourceDirectoryRaw = (
-        vscode.workspace.getConfiguration('kotTestToolkit').get<string>('formExplorer.configurationSourceDirectory')
+        workspaceSettings.getConfiguration('kotTestToolkit').get<string>('formExplorer.configurationSourceDirectory')
         || ''
     ).trim();
     const configuredSourceDirectory = configuredSourceDirectoryRaw
@@ -2604,7 +2654,7 @@ export async function updateInfobaseConfigurationInteractive(
         '/DisableStartupDialogs',
         '/DisableStartupMessages',
         '/IBConnectionString',
-        buildInfobaseConnectionArgument(infobase.infobasePath),
+        buildInfobaseConnectionArgument(infobase.infobasePath, { commandLine: true }),
         ...commandArgs
     ];
 
@@ -3163,7 +3213,7 @@ export async function openInfobaseInEnterprise(
         [
             'ENTERPRISE',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(infobase.infobasePath, { trailingSemicolon: true }),
+            buildInfobaseConnectionArgument(infobase.infobasePath, { trailingSemicolon: true, commandLine: true }),
             ...startupArgs
         ],
         output,
@@ -3214,7 +3264,7 @@ export async function openInfobaseInDesigner(
         [
             'DESIGNER',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(infobase.infobasePath, { trailingSemicolon: true })
+            buildInfobaseConnectionArgument(infobase.infobasePath, { trailingSemicolon: true, commandLine: true })
         ],
         output,
         t,
@@ -3333,24 +3383,16 @@ export async function pickManagedInfobasePath(
     ) {
         quickPickItems.push({
             label: t('Use selected snapshot infobase'),
-            description: getInfobaseLocationLabel(preferredInfobasePath),
-            detail: t('Use infobase parsed from selected snapshot'),
+            detail: getInfobaseLocationLabel(preferredInfobasePath),
             actionKey: 'managed',
             infobasePath: normalizeInfobaseReferenceValue(preferredInfobasePath)
         });
     }
 
     for (const record of records) {
-        const rolesSummary = record.roles.length > 0
-            ? record.roles.join(', ')
-            : t('no roles');
-        const sourcesSummary = record.sources.length > 0
-            ? record.sources.join(', ')
-            : t('unknown source');
         quickPickItems.push({
             label: record.displayName,
-            description: record.locationLabel,
-            detail: `${t('Kind')}: ${record.infobaseKind} | ${t('Roles')}: ${rolesSummary} | ${t('Sources')}: ${sourcesSummary} | ${t('State')}: ${record.state}`,
+            detail: `${t('Kind')}: ${record.infobaseKind} | ${record.locationLabel}`,
             actionKey: 'managed',
             infobasePath: record.infobasePath
         });
@@ -3358,6 +3400,7 @@ export async function pickManagedInfobasePath(
 
     const selection = await kotUi.showQuickPick(quickPickItems, {
         placeHolder: options?.placeHolder || t('Choose target infobase'),
+        matchOnDetail: true,
         ignoreFocusOut: true
     });
     if (!selection) {

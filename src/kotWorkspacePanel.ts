@@ -1,11 +1,11 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import { projectFormat, type ProjectFormat } from './projectFormat';
 import { transitionProjectFormat3 } from './projectFormatTransition';
 import * as vscode from 'vscode';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { loadKotSettingsModel, type KotSettingsModel } from './kotSettingsModel';
+import { canProfileSetting, isSharedProjectSetting, loadKotSettingsModel, type KotSettingsModel } from './kotSettingsModel';
 import { createWorkspaceSettingsSession } from './kotWorkspaceConfiguration';
 import { SettingsApplyError, type SettingsChange, type SettingsDraftSession, type SettingsScope } from './kotSettingsSession';
 import { portableSettingPath } from './kotSettingsPaths';
@@ -20,6 +20,8 @@ import { detectInstalledOneCPlatforms, getConfiguredOneCPlatforms, saveConfigure
 import type { ProjectFileProgress } from './projectLibraryStore';
 import type { StepCatalogService } from './stepCatalogService';
 import type { LocalStepCatalogProgress } from './localStepCatalog';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -40,6 +42,8 @@ const inRoot = (root: string, file: string) => { const relative = path.relative(
 
 export class KotWorkspacePanel implements vscode.Disposable {
     private panel?: vscode.WebviewPanel;
+    private parametersMount?: vscode.Disposable;
+    private pageRevision = 0;
     private model?: KotSettingsModel;
     private session?: SettingsDraftSession;
     private view: 'settings' | 'setup' = 'settings';
@@ -62,7 +66,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
     private drafts: SettingsChange[] = [];
     private readonly subscriptions: vscode.Disposable[] = [];
     constructor(private readonly context: vscode.ExtensionContext) {
-        this.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+        this.subscriptions.push(workspaceSettings.onDidChangeConfiguration(event => {
             if (this.panel && !this.applying && event.affectsConfiguration('kotTestToolkit')) { void this.panel.webview.postMessage({ type: 'configurationChanged', catalogSettings: this.catalogSettings() }); }
         }), vscode.workspace.onDidChangeWorkspaceFolders(() => { KotWorkspacePanel.initialize(this.context); if (this.panel) { void this.sendBoot(); } }));
     }
@@ -73,32 +77,78 @@ export class KotWorkspacePanel implements vscode.Disposable {
         if (!folder) { throw new Error(this.t('Open a local project folder first.')); } return folder;
     }
     private assertTrusted(): void { if (!vscode.workspace.isTrusted) { throw new Error(this.t('Trust the workspace before applying project changes.')); } }
-    private catalogSettings(): Record<string, { mode: string; vanessa: string; progress?: LocalStepCatalogProgress }> {
+    private catalogSettings(): Record<string, { mode: string; vanessa: string; sppr: boolean; progress?: LocalStepCatalogProgress }> {
         return Object.fromEntries((vscode.workspace.workspaceFolders ?? []).map(folder => {
-            const config = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
-            return [folder.uri.toString(), { mode: config.get<string>('steps.catalogMode', 'online'), vanessa: config.get<string>('runVanessa.vanessaEpfPath', 'tools/vanessa/vanessa-automation.epf'), progress: this.stepCatalogs?.getPreparationState(folder.uri) }];
+            const config = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
+            return [folder.uri.toString(), { mode: config.get<string>('steps.catalogMode', 'online'), vanessa: config.get<string>('runVanessa.vanessaEpfPath', 'tools/vanessa/vanessa-automation.epf'),
+                sppr: config.get('project.spprEnabled', true), progress: this.stepCatalogs?.getPreparationState(folder.uri) }];
         }));
     }
     async open(view: 'settings' | 'setup' = 'settings'): Promise<void> {
         this.view = view;
-        const override = vscode.workspace.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
+        this.pageRevision++;
+        const override = workspaceSettings.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
         const russian = override === 'Русский' || override === 'System' && vscode.env.language.startsWith('ru');
         this.model = await loadKotSettingsModel(this.context.extensionPath, russian);
-        this.session = createWorkspaceSettingsSession(this.model);
-        if (this.panel) { this.panel.reveal(); await this.sendBoot(); return; }
+        const profileManager = YamlParametersManager.getInstance(this.context);
+        this.session = createWorkspaceSettingsSession(this.model, (id, key, value) => profileManager.updateProfileSetting(id, key, value));
+        if (this.panel) {
+            this.panel.reveal();
+            if (this.parametersMount) {
+                this.parametersMount.dispose(); this.parametersMount = undefined;
+                this.showWorkspace(this.panel, russian);
+            } else { await this.sendBoot(); }
+            return;
+        }
         const active = vscode.window.activeTextEditor?.document.uri;
         this.selectedFolder = (active && vscode.workspace.getWorkspaceFolder(active)?.uri.toString()) || vscode.workspace.workspaceFolders?.[0]?.uri.toString() || '';
         this.panel = vscode.window.createWebviewPanel('kotTestToolkit.workspace', this.t('KOT settings'), vscode.ViewColumn.One,
             { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media'), vscode.Uri.joinPath(this.context.extensionUri, 'res')] });
         const panel = this.panel;
-        const nonce = randomUUID().replace(/-/gu, '');
-        const asset = (file: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, file)).toString();
-        panel.webview.html = `<!doctype html><html lang="${russian ? 'ru' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${panel.webview.cspSource}; style-src ${panel.webview.cspSource}; font-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${asset('media/kotWorkspace.css')}"></head><body><div class="workbench"><aside class="navigation"><button id="brand" class="brand"><span class="brand-icon" aria-hidden="true"></span><strong>KOT for 1C</strong></button><nav id="navigation" aria-label="KOT"></nav><div id="section-navigation"></div><select id="section-select" hidden></select><div id="navigation-actions" class="navigation-actions"></div></aside><main id="content" tabindex="-1"><p>…</p></main></div><div id="notice" role="status" aria-live="polite"></div><script nonce="${nonce}" src="${asset('media/kotWorkspace.js')}"></script></body></html>`;
+        this.showWorkspace(panel, russian);
         const receive = panel.webview.onDidReceiveMessage(message => { void this.receive(message, panel); });
         const close = panel.onDidDispose(() => {
+            this.parametersMount?.dispose(); this.parametersMount = undefined;
             receive.dispose(); close.dispose(); this.panel = undefined; this.cancelled = true; this.vanessaDownload?.controller.abort();
             if (this.drafts.length) { void this.handleCloseDraft(); }
         });
+    }
+    private showWorkspace(panel: vscode.WebviewPanel, russian: boolean): void {
+        const nonce = randomUUID().replace(/-/gu, '');
+        const asset = (file: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, file)).toString();
+        panel.webview.html = `<!doctype html><html lang="${russian ? 'ru' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${panel.webview.cspSource}; style-src ${panel.webview.cspSource}; font-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${asset('media/kotWorkspace.css')}"><link rel="stylesheet" href="${asset('media/codicon.css')}"></head><body><div class="workbench"><aside class="navigation"><button id="brand" class="brand"><span class="brand-icon" aria-hidden="true"></span><strong>KOT for 1C</strong></button><nav id="navigation" aria-label="KOT"></nav><div id="section-navigation"></div><select id="section-select" hidden></select><div id="navigation-actions" class="navigation-actions"></div><div id="workspace-profile" class="settings-profile" hidden></div></aside><div class="workspace-main"><main id="content" tabindex="-1"><p>…</p></main><div id="notice" role="status" aria-live="polite"></div></div></div><script nonce="${nonce}" src="${asset('media/kotWorkspace.js')}"></script></body></html>`;
+    }
+    async openParameters(tab: 'build' | 'additional' | 'launch' = 'build'): Promise<void> {
+        try {
+            if (!this.panel) { await this.open('settings'); }
+            this.panel?.reveal();
+            await this.showBuildProfiles(tab);
+        } catch (error) {
+            void kotUi.showErrorMessage(this.t('Error opening Compilation and run parameters: {0}').replace('{0}', String(error)));
+        }
+    }
+
+    private async showBuildProfiles(tab: 'build' | 'additional' | 'launch' = 'launch'): Promise<void> {
+        const panel = this.panel;
+        if (!panel) { return; }
+        if (this.parametersMount) { await panel.webview.postMessage({ command: 'selectTab', tab }); return; }
+        const revision = ++this.pageRevision;
+        const current = () => panel === this.panel && this.pageRevision === revision;
+        const manager = YamlParametersManager.getInstance(this.context);
+        const mounted = await manager.mountParameters(panel, tab, async action => {
+            switch (action) {
+                case 'setup': await this.open('setup'); return;
+                case 'agent': await this.dispatch({ id: '', type: 'action', action }); return;
+                case 'native': await this.dispatch({ id: '', type: 'openNative' }); return;
+                case 'repository': await this.dispatch({ id: '', type: 'openRepository' }); return;
+                case 'changelog': await this.dispatch({ id: '', type: 'openChangelog' }); return;
+                default: await this.open('settings');
+            }
+        }, current, () => {
+            this.assertTrusted();
+            if (this.drafts.some(change => change.scope === 'profile')) { throw new Error(this.t('Apply or discard profile changes before switching profiles.')); }
+        });
+        if (current()) { this.parametersMount = mounted; } else { mounted.dispose(); }
     }
     private async handleCloseDraft(): Promise<void> {
         const closing = this.drafts; const session = this.session!;
@@ -122,9 +172,9 @@ export class KotWorkspacePanel implements vscode.Disposable {
         const profiles = await manager.getProfilesSummary();
         const activeProfile = await manager.loadActiveProfileSnapshot();
         await this.panel.webview.postMessage({ type: 'boot', model: this.model, view: this.view, folders, folder: this.selectedFolder,
-            scope: this.selectedFolder ? 'folder' : 'user', trusted: vscode.workspace.isTrusted, platform: process.platform, primaryFolder: folders[0]?.id,
+            scope: this.selectedFolder ? 'profile' : 'user', supportsProfiles: true, trusted: vscode.workspace.isTrusted, platform: process.platform, primaryFolder: folders[0]?.id,
             profiles, catalogSettings: this.catalogSettings(), fileSettings: Object.fromEntries(folders.map(folder => {
-                const config = vscode.workspace.getConfiguration('kotTestToolkit', vscode.Uri.parse(folder.id));
+                const config = workspaceSettings.getConfiguration('kotTestToolkit', vscode.Uri.parse(folder.id));
                 return [folder.id, { mode: config.get('files.mxlOpeningMode', 'fileWorkshop'), fileWorkshop: config.get('paths.fileWorkshopExe', '') }];
             })), profilePaths: { sources: getCompilerBuildParameterValue(activeProfile.buildParameters, 'TestFolder', 'ScenarioFolder'), libraries: getCompilerBuildParameterValue(activeProfile.buildParameters, 'Libraries', 'VanessaLibraries') }, progress: this.context.workspaceState.get(progressKey(this.selectedFolder)), drafts: this.drafts,
             pendingSetup: this.selectedFolder ? isProjectSetupPending(this.folder().uri.fsPath) : false });
@@ -145,14 +195,32 @@ export class KotWorkspacePanel implements vscode.Disposable {
         if (request.folder) { this.selectedFolder = request.folder; }
         switch (request.type) {
             case 'ready': await this.sendBoot(); return;
-            case 'settings': return session.snapshot(identity, request.scope ?? 'folder').map(row => ({ ...row,
-                supported: request.scope !== 'folder' || !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1
-                    || ['resource', 'language-overridable', 'machine-overridable'].includes(model.settings.find(item => item.key === row.key)?.configScope ?? 'window') }));
+            case 'settings': {
+                const scope = request.scope ?? 'folder';
+                const shared = scope === 'profile' && identity ? new Map(session.snapshot(identity, 'folder').map(row => [row.key, row])) : undefined;
+                return session.snapshot(identity, scope).map(row => {
+                    const definition = model.settings.find(item => item.key === row.key)!;
+                    const sharedRow = isSharedProjectSetting(row.key) ? shared?.get(row.key) : undefined;
+                    if (sharedRow) { return { ...sharedRow, supported: true, editScope: 'folder' }; }
+                    return { ...row, supported: scope === 'profile' ? canProfileSetting(definition)
+                        : scope !== 'folder' || !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1
+                        || ['resource', 'language-overridable', 'machine-overridable'].includes(definition.configScope ?? 'window') };
+                });
+            }
+            case 'profile': {
+                this.assertTrusted();
+                if (this.drafts.some(change => change.scope === 'profile')) { throw new Error(this.t('Apply or discard profile changes before switching profiles.')); }
+                const manager = YamlParametersManager.getInstance(this.context);
+                if (typeof request.value === 'string') { await manager.setActiveProfile(request.value); }
+                else if (this.panel) { await manager.manageProfiles(this.panel, {}); }
+                await this.open('settings');
+                return;
+            }
             case 'applySettings': {
                 const changes = request.data;
                 if (!Array.isArray(changes) || changes.length > 200 || changes.some(change => !change || typeof change !== 'object' || !['', ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.toString())].includes(change.folder))) { throw new Error('Invalid settings request'); }
                 this.applying = true;
-                try { const applied = await session.apply(changes); this.drafts = []; return { applied }; } finally { this.applying = false; }
+                try { const applied = await session.apply(changes); this.drafts = []; return { applied, catalogSettings: this.catalogSettings() }; } finally { this.applying = false; }
             }
             case 'draft': {
                 if (!Array.isArray(request.data) || request.data.length > 200) { throw new Error('Invalid settings request'); }
@@ -178,6 +246,13 @@ export class KotWorkspacePanel implements vscode.Disposable {
             case 'loadProgress': return this.context.workspaceState.get(progressKey(identity));
             case 'retryExecution': return this.retryExecution(identity);
             case 'pickPath': return this.pickPath(request);
+            case 'pickListEntry': {
+                const setting = model.settings.find(item => item.key === request.key && item.editor === 'string-list');
+                if (!setting) { throw new Error('Unknown setting'); }
+                const value = await kotUi.showInputBox({ title: setting.label, prompt: this.t('Enter an item to add'),
+                    validateInput: input => input.trim() ? undefined : this.t('Value cannot be empty') });
+                return value?.trim() || undefined;
+            }
             case 'suggestVanessaLibrary': return this.suggestVanessaLibrary(request);
             case 'downloadVanessa': return this.downloadVanessa(request);
             case 'exportSpprCompiler': {
@@ -200,6 +275,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
             case 'action': {
                 if (request.action === 'agent' && identity !== vscode.workspace.workspaceFolders?.[0]?.uri.toString()) { throw new Error(this.t('Open this project in its own window before connecting AI.')); }
                 if (['functions', 'numbering', 'parameters'].includes(request.action!)) { this.assertTrusted(); }
+                if (request.action === 'parameters') { await this.showBuildProfiles(); return; }
                 await vscode.commands.executeCommand(workspaceActions[request.action!]); return;
             }
             case 'openExample': return this.openExample(identity);
@@ -275,6 +351,14 @@ export class KotWorkspacePanel implements vscode.Disposable {
                         if (!chosen.release) { continue; }
                         job.controller.signal.throwIfAborted();
                         const projectRoot = await fs.realpath(folder.uri.fsPath);
+                        let destinationFolder: string | undefined;
+                        if (request.action === 'settings') {
+                            const selected = await kotUi.showOpenDialog({ title: this.t('Choose a folder for Vanessa Automation.'),
+                                canSelectFiles: false, canSelectFolders: true, canSelectMany: false, defaultUri: vscode.Uri.file(projectRoot) });
+                            if (selected?.[0]?.scheme !== 'file') { return; }
+                            destinationFolder = selected[0].fsPath;
+                            showProgress(this.t('Downloading Vanessa Automation…'));
+                        }
                         const epf = await installVanessaRelease(projectRoot, chosen.release, { signal: job.controller.signal, progress: value => {
                             const now = Date.now();
                             if (value.phase === 'download' && now - lastProgress < 150 && value.completed !== value.total) { return; }
@@ -283,8 +367,8 @@ export class KotWorkspacePanel implements vscode.Disposable {
                                 : value.phase === 'license' ? 'Saving the Vanessa license…' : 'Verifying the Vanessa download…');
                             showProgress(label, value.completed, value.total);
                             progress.report({ message: value.total ? `${label} ${Math.floor((value.completed ?? 0) / value.total * 100)}%` : label });
-                        } });
-                        return { path: portableSettingPath(projectRoot, epf, 'relative', 'folder'), version: chosen.release.version };
+                        }, destinationFolder });
+                        return { path: portableSettingPath(projectRoot, epf, 'relative', request.action === 'settings' ? request.scope ?? 'folder' : 'folder'), version: chosen.release.version };
                     }
                 } finally { cancelled.dispose(); }
             });
@@ -305,7 +389,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
         if (draft.skipRuntimeCheck !== undefined && typeof draft.skipRuntimeCheck !== 'boolean') { throw new Error('Invalid runtime check option'); }
         if (draft.mxlOpeningMode !== undefined && !['fileWorkshop', 'platform'].includes(draft.mxlOpeningMode)) { throw new Error('Invalid MXL opening mode'); }
         if (draft.fileWorkshop !== undefined && (typeof draft.fileWorkshop !== 'string' || draft.fileWorkshop.length > 4096 || draft.fileWorkshop.includes('\0'))) { throw new Error('Invalid setup path'); }
-        return { ...draft, catalogMode: draft.catalogMode ?? vscode.workspace.getConfiguration('kotTestToolkit', this.folder().uri).get<'online' | 'offline'>('steps.catalogMode', 'online') };
+        return { ...draft, catalogMode: draft.catalogMode ?? workspaceSettings.getConfiguration('kotTestToolkit', this.folder().uri).get<'online' | 'offline'>('steps.catalogMode', 'online') };
     }
     private async checkRuntime(draft: SetupDraft, identity: string): Promise<unknown> {
         const root = this.folder(identity).uri.fsPath;
@@ -348,7 +432,12 @@ export class KotWorkspacePanel implements vscode.Disposable {
         };
         const target = (key: string): SettingsScope => !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1 || this.model!.settings.find(item => item.key === key)?.configScope === 'resource' ? 'folder' : 'workspace';
         stage('kotTestToolkit.editor.newScenarioLanguage', draft.language, target('kotTestToolkit.editor.newScenarioLanguage'));
+        stage('kotTestToolkit.project.spprEnabled', draft.mode === 'sppr' || inspection.sppr.length > 0 || inspection.processes.length > 0, 'folder');
         if (draft.mode === 'sppr') { stage('kotTestToolkit.newScenarioDefaults.format', draft.format, target('kotTestToolkit.newScenarioDefaults.format')); }
+        else if (draft.profileId === 'new') { stage('kotTestToolkit.paths.featureSourceDirectory', draft.sources, 'folder'); }
+        if (draft.profileId === 'new' && draft.libraries.trim()) {
+            stage('kotTestToolkit.runVanessa.libraryDirectories', draft.libraries.split('|').map(value => value.trim()).filter(Boolean), 'folder');
+        }
         if (draft.run || draft.catalogMode === 'offline' || draft.vanessa.trim()) {
             stage('kotTestToolkit.runVanessa.vanessaEpfPath', draft.vanessa, target('kotTestToolkit.runVanessa.vanessaEpfPath'));
             if (draft.run && draft.mode === 'sppr') { stage('kotTestToolkit.paths.buildScenarioBddEpf', draft.compiler, target('kotTestToolkit.paths.buildScenarioBddEpf')); }
@@ -394,7 +483,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
                     report({ label: 'Preparing the project parameter profile…' });
                     if (review.draft.profileId === 'new') {
                         const current = review.draft.route === 'new' ? manager.getDefaultParameters() : [...(await manager.loadActiveProfileSnapshot()).buildParameters];
-                        await manager.createSetupProfile(`KOT · ${folder.name}`, setupProfileParameters(current, root, review.draft.sources, review.draft.libraries));
+                        await manager.createSetupProfile(`KOT · ${folder.name}`, setupProfileParameters(current, root, review.draft.sources, ''));
                     } else { await manager.setActiveProfile(review.draft.profileId); }
                     review.profileApplied = true;
                 }
@@ -474,7 +563,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
         const key = `kot.setup.offered:${folder.uri.toString()}`;
         if (this.context.workspaceState.get(key, false)) { return; }
         await this.context.workspaceState.update(key, true);
-        const override = vscode.workspace.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
+        const override = workspaceSettings.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
         const russian = override === 'Русский' || override === 'System' && vscode.env.language.startsWith('ru');
         const start = russian ? 'Настроить KOT' : 'Set up KOT'; const hide = russian ? 'Больше не предлагать' : 'Do not offer again';
         const answer = await kotUi.showInformationMessage(russian ? 'KOT: подготовим проект и покажем, где находятся основные инструменты?' : 'KOT: set up this project and find your way around the tools?', start, hide);

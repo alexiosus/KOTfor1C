@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import { permitsNativeScenario, assertProjectFormat3, projectFormatRoot } from './projectFormat';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -20,6 +20,8 @@ import type { ScenarioCatalog } from './scenarioCatalog';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import type { ProjectDefinitionReferenceService } from './projectDefinitionReferences';
 import type { ExportScenarioLibraryRoot } from './exportScenarioCommand';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -224,14 +226,14 @@ export async function handleConvertCallableScenario(services: CallableConversion
             const code = ((archive ? parseScenarioDescriptor(archive.source).scenarioCode : answer) || 'nested').replace(/[\\/:*?"<>|]/gu, '_');
             const previousFolder = archive?.originalFolder === undefined ? path.dirname(uri.fsPath) : path.resolve(path.dirname(uri.fsPath), archive.originalFolder);
             const folder = roots.length && !roots.some(root => within(previousFolder, root)) ? path.join(roots[0], code) : previousFolder;
-            const preferredFormat = !permitsNativeScenario(folder) ? 'legacy' : archive?.format ?? vscode.workspace.getConfiguration('kotTestToolkit', uri).get<string>('newScenarioDefaults.format', 'native');
+            const preferredFormat = !permitsNativeScenario(folder) ? 'legacy' : archive?.format ?? workspaceSettings.getConfiguration('kotTestToolkit', uri).get<string>('newScenarioDefaults.format', 'native');
             const destination = await kotUi.showSaveDialog({ title: t('Nested scenario file'), defaultUri: vscode.Uri.file(path.join(folder, preferredFormat === 'native' ? 'meta.yaml' : 'scen.yaml')), filters: { YAML: ['yaml'] } });
             if (!destination) { return; }
             if (destination.scheme !== 'file' || roots.length && !roots.some(root => within(destination.fsPath, root))) { throw new Error(t('Choose a destination inside a configured SPPR scenario folder.')); }
             if (!['scen.yaml', 'meta.yaml'].includes(path.basename(destination.fsPath))) { throw new Error(t('Choose scen.yaml or meta.yaml as the nested scenario filename.')); }
             let source = converted.source;
             if (!archive) {
-                const defaults = getNewScenarioDefaults(vscode.workspace.getConfiguration('kotTestToolkit', destination));
+                const defaults = getNewScenarioDefaults(workspaceSettings.getConfiguration('kotTestToolkit', destination));
                 const yaml = parseDocument(splitLegacySpprScenario(source).metadata);
                 const used = new Set((services.catalog()?.all ?? []).map(item => item.scenarioCode?.toLowerCase()).filter(Boolean));
                 const baseCode = answer.trim().replace(/[^\p{L}\p{N}_-]+/gu, '_') || 'nested'; let newCode = baseCode; let suffix = 2;

@@ -1,4 +1,5 @@
-import { kotWindow, assertKotPath } from './kotInteraction';
+import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
+import { getDriveLaunchModes } from './driveLaunchVariables';
 import { projectFormat } from './projectFormat';
 ﻿import * as vscode from 'vscode';
 import * as cp from 'child_process';
@@ -13,6 +14,7 @@ import { applyVanessaManualDebugOverlay, VanessaDebugClientStore, writeVanessaDe
     type VanessaDebugClientSelection, type VanessaDebugRuntimeJson } from './vanessaDebugClients';
 import type { DebugClientConfigurationUi } from './vanessaDebugClientConfiguration';
 import { readScenarioInfo, scanWorkspaceForScenarioCatalog, resolveScanDirFsPath } from './workspaceScanner';
+import { mapWithConcurrencyLimit, yieldBackgroundWork } from './boundedConcurrency';
 import { assertProjectMetadataSaved, assertProjectOrderingSourcesSaved, projectLibraryEnvironment, projectedProjectScenario, persistProjectMetadata } from './projectLibraryIntegration';
 import { applyCachedProjectScenarioMetadata, cacheProjectLibrarySnapshot, getCachedProjectLibrarySnapshot, createProjectLibraryStore, loadProjectLibraryOwnedGroups, reloadProjectScenarioMetadata, remapProjectScenarioMetadata, renameProjectLibraryGroup, resolveProjectLibraryRoot, resolveProjectEntityIdentity } from './projectLibraryMetadata';
 import { projectEntityKey, type ProjectGroup, type ProjectSection } from './projectLibraryStore';
@@ -144,13 +146,16 @@ import type { StandaloneFeatureService } from './standaloneFeatureService';
 import type { StandaloneFeatureSnapshot } from './standaloneFeatureModel';
 import { StandaloneFeatureController, getStandaloneFeatureLabels, type StandaloneFeatureControllerOptions } from './standaloneFeatureController';
 import { ensureStandaloneFeatureTestClientInfobase, targetStandaloneFeatureLaunchJson } from './standaloneFeatureLaunch';
+import type { CheckProjectLibraries } from './projectLibraryPreflight';
 import { planCompilerBuildJobs, runCompilerBuildJobs, mergeCompilerBuildOutputs } from './compilerBuildRuntime';
 import { writeCompilerBuildReport, aggregateCompilerJUnit, upgradeCompilerReportFileLinks } from './compilerBuildReport';
-import { normalizeBuildParameterKey, getCompilerBuildParameterValue, resolveCompilerPath } from './compilerBuildParameters';
+import { normalizeBuildParameterKey, getCompilerBuildParameterValue, getEffectiveCompilerLibraries, getEffectiveVanessaFolder, findCompilerBuildParameter, resolveCompilerPath } from './compilerBuildParameters';
 import { collectDisabledProcessSettingsFiles, collectDisabledScenarioSettingsFiles, adaptNestedProcessFilters } from './compilerProcessSelection';
 import { parseCompilerSourceMap, findCompilerSourceLocation, extractCompilerFeatureScenarioUids, extractCompilerFeatureProcessCodes, parseCompilerJUnit } from './compilerArtifacts';
 import { canEmbedCompilerProcess } from './compilerProcesses';
 import { getCompilerScenarioBody } from './scenarioCompilerSyntax';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -491,6 +496,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     } | null = null;
     private _lastCompilerBuildReportPath?: string;
     private _compilerBuildPreflightIssues: readonly CompilerBuildPreflightIssue[] = [];
+    public checkProjectLibraries?: CheckProjectLibraries;
     private _isBuildInProgress: boolean = false;
     private _isScenarioRepairInProgress: boolean = false;
     private _isScenarioRepairCancelling: boolean = false;
@@ -507,6 +513,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private _managedVanessaLogsByPort = new Map<number, { jsonPath: string; logPath: string }>();
     private _vanessaDebugRuntimeFiles = new Map<string, VanessaDebugRuntimeJson>();
     private _vanessaManagedRunner?: (request: VanessaManagedRunRequest) => Promise<VanessaManagedRunResult>;
+    private _applyBuiltVanessaSettings?: (settings: NonNullable<VanessaManagedRunRequest['settings']>, isCurrent: () => boolean, filePath: string) => Promise<void>;
     private _staleBuiltScenarioNames: Set<ScenarioRuntimeKey> = new Set();
     private _scenarioExecutionStates: Map<ScenarioRuntimeKey, ScenarioExecutionState> = new Map();
     private _scenarioLastLaunchContexts: Map<ScenarioRuntimeKey, ScenarioLaunchContext> = new Map();
@@ -524,7 +531,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private _failedFeatureStepHighlights: Map<ScenarioRuntimeKey, FailedFeatureStepHighlight> = new Map();
     private _featureExecutionHighlighter!: VanessaExecutionHighlighter;
     private _isRunningFeatureStepAutoFollowEnabled: boolean = true;
-    private _runningFeatureStepUnlockHintShown: boolean = false;
+    private _runningStepActionVisible = false;
     private _runningFeatureStepRevealGuardByEditorUri: Map<string, number> = new Map();
     private _lastAutoFollowLineByEditorUri: Map<string, number> = new Map();
     private _featureLineCountCache: Map<string, FeatureLineCountCacheEntry> = new Map();
@@ -980,13 +987,13 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         if (this._relationshipService) {
             return this._relationshipService.getState().enabled;
         }
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('phaseSwitcher.highlightAffectedMainScenarios', true);
     }
 
     private isRelatedScenarioFilterEnabled(): boolean {
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('phaseSwitcher.filterRelatedScenarios', false);
     }
@@ -1328,7 +1335,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private isLegacyDisabledTestsMoveOnBuildEnabled(): boolean {
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('legacy.enableDisabledTestsDirectoryMoveOnBuild', false);
     }
@@ -2001,7 +2008,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         context.subscriptions.push(this._featureExecutionHighlighter);
 
 
-        context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
+        context.subscriptions.push(workspaceSettings.onDidChangeConfiguration(e => {
             if (e.affectsConfiguration('kotTestToolkit.assembleScript.showDriveFeatures')
                 || e.affectsConfiguration('kotTestToolkit.paths.firstLaunchFolder')) {
                 void this.refreshFirstLaunchArchiveAvailabilityContext();
@@ -2044,6 +2051,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(() => {
             this.applyRunningFeatureStepDecorations();
         }));
+        context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => this.updateRunningStepAction()));
 
         context.subscriptions.push(vscode.window.onDidChangeTextEditorVisibleRanges(event => {
             this.handleRunningStepVisibleRangesChanged(event);
@@ -2176,7 +2184,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async loadLocalizationBundleIfNeeded(): Promise<void> {
-        const cfg = vscode.workspace.getConfiguration('kotTestToolkit.localization');
+        const cfg = workspaceSettings.getConfiguration('kotTestToolkit.localization');
         const override = (cfg.get<string>('languageOverride') as 'System' | 'English' | 'Русский') || 'System';
         this._langOverride = override;
         if (override === 'Русский') {
@@ -2231,13 +2239,13 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private isAdvancedOutputLoggingEnabled(): boolean {
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('output.advancedLogging', false);
     }
 
     private shouldShowVanessaOutputPanel(): boolean {
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('runVanessa.showOutputPanel', false);
     }
@@ -2315,7 +2323,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private getLiveRunLogRefreshIntervalMs(): number {
-        const seconds = vscode.workspace
+        const seconds = workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<number>('runVanessa.liveLogRefreshSeconds', 2);
         const safeSeconds = Number.isFinite(seconds) ? Math.max(1, Math.min(60, Math.round(seconds))) : 2;
@@ -2323,14 +2331,14 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private getVanessaAutoDetectMinStartupUpdates(): number {
-        const value = vscode.workspace
+        const value = workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<number>('runVanessa.autoDetectMinStartupUpdates', 2);
         return Number.isFinite(value) ? Math.max(1, Math.min(10, Math.round(value))) : 2;
     }
 
     private getVanessaAutoDetectInactivityTimeoutMs(): number {
-        const seconds = vscode.workspace
+        const seconds = workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<number>('runVanessa.autoDetectInactivityTimeoutSeconds', 20);
         const safeSeconds = Number.isFinite(seconds) ? Math.max(5, Math.min(3600, Math.round(seconds))) : 20;
@@ -3104,13 +3112,20 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return;
         }
         this._isRunningFeatureStepAutoFollowEnabled = enabled;
-        if (enabled) {
-            this._runningFeatureStepUnlockHintShown = false;
+    }
+
+    private updateRunningStepAction(): void {
+        const editor = vscode.window.activeTextEditor;
+        const visible = !!editor && !!this.getLatestRunningStepForEditor(editor);
+        if (visible !== this._runningStepActionVisible) {
+            this._runningStepActionVisible = visible;
+            void vscode.commands.executeCommand('setContext', 'kotTestToolkit.hasRunningStep', visible);
         }
     }
 
-    private returnToRunningFeatureStepAndRelock(preferredEditor?: vscode.TextEditor): void {
+    returnToRunningFeatureStepAndRelock(uri?: vscode.Uri): void {
         const visibleEditors = vscode.window.visibleTextEditors;
+        const preferredEditor = uri && visibleEditors.find(editor => editor.document.uri.toString() === uri.toString());
         const preferred = preferredEditor ? this.getLatestRunningStepForEditor(preferredEditor) : null;
         if (preferredEditor && preferred) {
             this.setRunningFeatureStepAutoFollowEnabled(true);
@@ -3163,22 +3178,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
 
         this.setRunningFeatureStepAutoFollowEnabled(false);
-        if (this._runningFeatureStepUnlockHintShown) {
-            return;
-        }
-        this._runningFeatureStepUnlockHintShown = true;
-
-        const returnAction = this.t('Return to running step');
-        const keepUnlockedAction = this.t('Keep scroll unlocked');
-        void kotUi.showInformationMessage(
-            this.t('Auto-follow for running step is unlocked while you scroll.'),
-            returnAction,
-            keepUnlockedAction
-        ).then(selection => {
-            if (selection === returnAction) {
-                this.returnToRunningFeatureStepAndRelock(editor);
-            }
-        });
     }
 
     private setRunningFeatureStepHighlight(
@@ -3269,6 +3268,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private applyRunningFeatureStepDecorations(): void {
+        this.updateRunningStepAction();
         const editors = vscode.window.visibleTextEditors;
         if (editors.length === 0) {
             return;
@@ -5647,6 +5647,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         };
         return {
             run: id => this.runStandaloneFeature(id),
+            canDeleteFeature: id => !this._isBuildInProgress && !this._preparingStandaloneFeatureRuns.has(id) &&
+                !this.isScenarioRunInProgress(this._standaloneFeatureService?.find(id)?.name ?? '', id),
             openLog: withFeature((name, id) => this.openRunScenarioLog(name, id)),
             watchLog: withFeature((name, id) => this.openLiveRunLog(name, id)),
             openRunStep: withFeature((name, id) => this.openScenarioRunStepInFeature(name, id))
@@ -6473,21 +6475,42 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     public async findSourceForCompiledFeature(feature: vscode.Uri): Promise<vscode.Uri | undefined> {
+        const sources = await this.compiledFeatureSources(feature);
+        if (sources.size > 1) { throw new Error(this.t('The generated feature has more than one source. Open the required YAML source.')); }
+        return sources.size === 1 ? vscode.Uri.parse([...sources][0], true) : undefined;
+    }
+
+    public async isCompiledFeature(feature: vscode.Uri): Promise<boolean> {
+        return (await this.compiledFeatureSources(feature)).size > 0;
+    }
+
+    public async listSourcesForCompiledFeature(feature: vscode.Uri): Promise<vscode.Uri[]> {
+        return [...await this.compiledFeatureSources(feature)].map(uri => vscode.Uri.parse(uri, true));
+    }
+
+    public compiledFeatureForSource(source: vscode.Uri): vscode.Uri | undefined {
+        const path = this.normalizeFilePathForComparison(source.fsPath);
+        const artifact = [...this._scenarioBuildArtifacts.values()].find(item => item.featurePath &&
+            this.normalizeFilePathForComparison(item.sourceUri.fsPath) === path);
+        return artifact?.featurePath ? vscode.Uri.file(artifact.featurePath) : undefined;
+    }
+
+    private async compiledFeatureSources(feature: vscode.Uri): Promise<Set<string>> {
         const root = vscode.workspace.getWorkspaceFolder(feature)?.uri;
         if (root) {
             await this.ensureFreshScenarioCatalog();
             await this.restoreScenarioBuildArtifactsFromDiskIfNeeded(root);
         }
         const normalized = this.normalizeFilePathForComparison(feature.fsPath);
-        const sources = new Set([...this._scenarioBuildArtifacts.values()]
+        return new Set([...this._scenarioBuildArtifacts.values()]
             .filter(artifact => artifact.featurePath && this.normalizeFilePathForComparison(artifact.featurePath) === normalized)
             .map(artifact => artifact.sourceUri?.toString()).filter((uri): uri is string => !!uri));
-        if (sources.size > 1) { throw new Error(this.t('The generated feature has more than one source. Open the required YAML source.')); }
-        return sources.size === 1 ? vscode.Uri.parse([...sources][0], true) : undefined;
     }
 
-    public attachVanessaManagedRunner(runner: (request: VanessaManagedRunRequest) => Promise<VanessaManagedRunResult>): void {
+    public attachVanessaManagedRunner(runner: (request: VanessaManagedRunRequest) => Promise<VanessaManagedRunResult>,
+        applySettings?: PhaseSwitcherProvider['_applyBuiltVanessaSettings']): void {
         this._vanessaManagedRunner = runner;
+        this._applyBuiltVanessaSettings = applySettings;
     }
 
     public async openScenarioInVanessaManualFromCommandPalette(): Promise<void> {
@@ -6679,7 +6702,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
     private async writeVanessaManualDebugJson(source: JsonValue, selected: VanessaDebugClientSelection, name: string, workspaceRoot: string, mcpPort?: number): Promise<string> {
         const parameters = await this.loadVanessaLaunchOverlayParameters();
-        const language = vscode.workspace.getConfiguration('kotTestToolkit').get<string>('editor.newScenarioLanguage', 'en');
+        const language = workspaceSettings.getConfiguration('kotTestToolkit').get<string>('editor.newScenarioLanguage', 'en');
         const launchJson = withVanessaAuthoringLanguageDefault(source, language === 'ru' ? 'ru' : 'en', parameters.additionalParameters);
         const overlay = applyVanessaManualDebugOverlay(launchJson, selected);
         const runtimeRoot = this.resolveVanessaRuntimeDirectory(workspaceRoot);
@@ -6793,11 +6816,12 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         await this.runScenarioInVanessa(picked.label, picked.scenarioKey);
     }
 
-    public canAutoStartVanessaManagedControl(): boolean {
+    public async canAutoStartVanessaManagedControl(): Promise<boolean> {
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         if (!root || this._isBuildInProgress) { return false; }
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
-        const epf = config.get<string>('runVanessa.vanessaEpfPath')?.trim();
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        const epf = await YamlParametersManager.getInstance(this._context).loadVanessaEpfPath();
         const platforms = config.get<Array<{ clientExePath?: string; path?: string }>>('platforms.catalog') ?? [];
         return !!epf && fs.existsSync(this.resolvePathFromWorkspaceSetting(epf, root)) &&
             platforms.some(platform => !!(platform.clientExePath || platform.path) && fs.existsSync(platform.clientExePath || platform.path!));
@@ -6887,7 +6911,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async prepareVanessaInterfaceLanguage(oneCPath: string, startupInfobase: EnsureSharedStartupInfobaseResult): Promise<void> {
-        const language = vscode.workspace.getConfiguration('kotTestToolkit').get<string>('runVanessa.interfaceLanguage');
+        const language = workspaceSettings.getConfiguration('kotTestToolkit').get<string>('runVanessa.interfaceLanguage');
         if (language !== 'ru' && language !== 'en') { return; }
         const { setSharedVanessaInterfaceLanguage } = await loadStartupInfobase();
         await kotUi.withProgress({ location: vscode.ProgressLocation.Notification,
@@ -6940,8 +6964,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 () => ensureSharedStartupInfobaseMcpReady(this._context, oneCPath, startupInfobase));
         }
 
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
-        const vanessaEpfSetting = (config.get<string>('runVanessa.vanessaEpfPath') || '').trim();
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        const vanessaEpfSetting = await YamlParametersManager.getInstance(this._context).loadVanessaEpfPath(workspaceFolder.uri);
         if (!vanessaEpfSetting) {
             kotUi.showErrorMessage(
                 this.t('Path to Vanessa Automation EPF is not specified in settings.'),
@@ -7063,7 +7088,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         if (!service) {
             return Object.freeze({});
         }
-        const entries = await Promise.all(this.getMainScenariosFromCatalog().map(async scenario => {
+        const entries = await mapWithConcurrencyLimit(this.getMainScenariosFromCatalog(), 4, async scenario => {
             const scenarioKey = getScenarioRuntimeKey(scenario);
             const compiled = this.compiledScenarioFileItem(scenarioKey);
             const item: StepLibraryItem = {
@@ -7092,7 +7117,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             };
             const paths = await service.listAttachmentPaths(item).catch(() => Object.freeze([]));
             return [scenarioKey, paths] as const;
-        }));
+        }, { yieldEvery: 1, yieldControl: yieldBackgroundWork });
         return Object.freeze(Object.fromEntries(entries));
     }
 
@@ -7330,6 +7355,18 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         this._vanessaRuntimeLogMonitorEnabled = true;
         this.startVanessaRuntimeLogMonitor();
 
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        const parameters = YamlParametersManager.getInstance(this._context);
+        let driveModesSave = Promise.resolve();
+        const profileListener = parameters.onDidChangeActiveProfile(async change => {
+            if (!webviewView.visible || !workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false)) { return; }
+            const profile = await parameters.loadActiveProfileSnapshot();
+            if (profile.id !== change.newProfileId) { return; }
+            await webviewView.webview.postMessage({ command: 'updateDriveModes', profileId: profile.id,
+                modes: getDriveLaunchModes(profile.globalVanessaVariables) });
+        });
+        webviewView.onDidDispose(() => profileListener.dispose());
+
         webviewView.webview.options = {
             enableScripts: true,
             localResourceRoots: [
@@ -7380,6 +7417,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 addProcessSteps: this.t('Add process steps'),
                 openBuildReport: this.t('Open build report'),
                 compiledTestsInPhase: this.t('Compiled tests in group: {0} of {1}'),
+                compiledTestAvailable: this.t('Compiled test available'),
                 scenarioSearchPlaceholder: this.t('Search main scenario'),
                 scenarioSearchTitle: this.t('Search main scenarios and focus match in list'),
                 scenarioSearchClearTitle: this.t('Clear scenario search'),
@@ -7395,6 +7433,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 cancelBuild: this.t('Cancel build'),
                 cancelBuildTitle: this.t('Cancel running build'),
                 recordGLSelectTitle: this.t('Record GL Accounts (0=No, 1=Yes, 2=Templates)'),
+                driveTradeMode: this.t('Drive mode'),
+                driveProduction: this.t('Production'),
+                driveSalesServices: this.t('Sales & Services'),
                 collapsePhaseTitle: this.t('Collapse group'),
                 dragToReorder: this.t('Drag to reorder'),
                 expandPhaseTitle: this.t('Expand group'),
@@ -7406,6 +7447,16 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 phaseSwitcherDisabled: this.t('Test Manager is disabled in settings.'),
                 errorWithDetails: this.t('Error: {0}', '{0}'),
                 openScenarioFileTitle: this.t('Open scenario file {0}', '{0}'),
+                openFeatureProperties: this.t('Open compiled feature properties'),
+                revealFeatureFolder: this.t('Open feature folder'),
+                loadFeatureInVanessa: this.t('Load feature in Vanessa'),
+                deleteFeature: this.t('Delete feature'),
+                featureScenarios: this.t('Feature scenarios'),
+                noFeatureScenarios: this.t('No scenarios in this feature.'),
+                runWholeCompiledFeature: this.t('Run all scenarios in this compiled feature'),
+                runFeatureScenario: this.t('Run scenario from the start'),
+                runCompiledFeatureTitle: this.t('Run all scenarios in this compiled feature'),
+                compiledFeatureLabel: this.t('Compiled SPPR feature'),
                 runVanessaTopTitle: this.t('Connect Vanessa'),
                 vanessaConnectionSettings: this.t('Connection settings'),
                 vanessaControlsTitle: this.t('Control Vanessa'),
@@ -7455,6 +7506,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 resourceActionFailed: this.t('The resource action could not be completed.'),
                 emptyDirectory: this.t('Empty directory'),
                 openTestSettingsTitle: this.t('Open run settings'),
+                applyBuiltVanessaSettings: this.t('Apply built test settings to Vanessa…'),
                 openScenarioProperties: this.t('Open test properties'),
                 changeScenarioGroup: this.t('Change group'),
                 configureVanessaDebugClients: this.t('Configure debug clients'),
@@ -7462,8 +7514,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 createGroup: this.t('New group'),
                 renameScenarioTitle: this.t('Rename scenario'),
                 renameProcessTitle: this.t('Rename process'),
-                mainScenariosSection: this.t('Main scenarios'),
-                processesSection: this.t('Processes'),
+                mainScenariosSection: this.t('SPPR main scenarios'),
+                processesSection: this.t('SPPR processes'),
                 noMainScenarios: this.t('No main scenarios.'),
                 noProcesses: this.t('No processes.'),
                 deleteMainScenarioTitle: this.t('Delete main scenario'),
@@ -7498,6 +7550,48 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 uri: typeof message.uri === 'string' && message.uri.trim() ? message.uri.trim() : undefined
             });
             switch (message.command) {
+                case 'compiledFeatureAction': {
+                    const { parseTestManagerFeatureRequest, runTestManagerFeatureAction } = await import('./testManagerFeatureActions.js');
+                    const request = parseTestManagerFeatureRequest(message);
+                    if (!request || typeof message.itemId !== 'string') { return; }
+                    const itemId = message.itemId;
+                    const requestId = typeof message.requestId === 'string' ? message.requestId : undefined;
+                    try {
+                        const item = await this.resolveCompiledScenarioFileItem(itemId);
+                        const file = item?.compiledFeatureUri ? vscode.Uri.parse(item.compiledFeatureUri, true) : undefined;
+                        const artifact = this._scenarioBuildArtifacts.get(itemId);
+                        if (!file || !artifact) { throw new Error(this.t('The feature changed. Run the action again.')); }
+                        const matchesFile = (other: ScenarioBuildArtifact) => !!other.featurePath &&
+                            this.normalizeFilePathForComparison(other.featurePath) === this.normalizeFilePathForComparison(file.fsPath);
+                        const isCurrent = () => this._scenarioBuildArtifacts.get(itemId) === artifact && matchesFile(artifact) &&
+                            (request.action !== 'deleteFeature' || !this._isBuildInProgress && ![...this._scenarioBuildArtifacts.values()]
+                                .some(other => matchesFile(other) && this.isScenarioRunInProgress(other.scenarioName, other.scenarioKey)));
+                        const result = await runTestManagerFeatureAction(file, request, isCurrent);
+                        if (result && 'scenarios' in result) {
+                            await webviewView.webview.postMessage({ command: 'compiledFeatureScenarios', itemId, requestId, ...result });
+                        } else if (result?.deleted) {
+                            for (const [key, other] of this._scenarioBuildArtifacts) {
+                                if (matchesFile(other)) {
+                                    this.disposeScenarioRuntimeKey(key);
+                                }
+                            }
+                            this.sendRunArtifactsStateToWebview();
+                        }
+                    } catch (error) {
+                        if (requestId) { await this.postScenarioFileFailure(error, { requestId }); }
+                        else {
+                            await webviewView.webview.postMessage({ command: 'scenarioFileInvalidated', itemId });
+                            void kotUi.showErrorMessage(error instanceof Error ? error.message : String(error));
+                        }
+                    }
+                    return;
+                }
+                case 'openCompiledFeatureProperties': {
+                    if (typeof message.itemId !== 'string') { return; }
+                    const item = await this.resolveCompiledScenarioFileItem(message.itemId);
+                    if (item?.compiledFeatureUri) { await vscode.commands.executeCommand('kotTestToolkit.openScenarioEditor', vscode.Uri.parse(item.compiledFeatureUri, true)); }
+                    return;
+                }
                 case 'updateScenarioSelectionStates':
                     if (!message.data || typeof message.data !== 'object') {
                         return;
@@ -7513,8 +7607,24 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 case 'runAssembleScript':
                     const params = message.params || {};
                     const recordGL = typeof params.recordGL === 'string' ? params.recordGL : 'No';
+                    await driveModesSave;
                     await this._handleRunAssembleScriptTypeScript(recordGL);
                     return;
+                case 'setDriveMode': {
+                    const { profileId, mode, value } = message;
+                    if (typeof profileId !== 'string' || typeof value !== 'string' ||
+                        !workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false)) { return; }
+                    const modes = mode === 'accounting' && /^[012]$/u.test(value) ? { accounting: value }
+                        : mode === 'trade' && (value === 'Yes' || value === 'No') ? { trade: value } as const : undefined;
+                    if (!modes) { return; }
+                    driveModesSave = driveModesSave.then(async () => {
+                        await parameters.saveDriveLaunchVariables(profileId, modes);
+                    }).catch(async error => {
+                        void kotUi.showErrorMessage(error instanceof Error ? error.message : String(error));
+                        await this._sendInitialState(webviewView.webview);
+                    });
+                    return;
+                }
                 case 'setYamlParametersProfile':
                     if (typeof message.profileId === 'string' && message.profileId.trim().length > 0) {
                         const { YamlParametersManager } = await import('./yamlParametersManager.js');
@@ -7565,6 +7675,18 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                         }
                     }
                     return;
+                case 'applyBuiltVanessaSettings': {
+                    const scenario = await this.resolveScenarioRuntimeOperationTarget(runtimeTargetFromMessage());
+                    if (scenario) {
+                        const root = vscode.workspace.getWorkspaceFolder(scenario.yamlFileUri)?.uri;
+                        if (root) { await this.restoreScenarioBuildArtifactsFromDiskIfNeeded(root); }
+                        const artifact = this.getScenarioBuildArtifact(scenario.name, getScenarioRuntimeKey(scenario));
+                        if (!artifact) { throw new Error(this.t('The test has no Vanessa launch JSON. Build it or choose launch settings first.')); }
+                        const { settings, isCurrent, filePath } = await this.readBuiltVanessaSettings(scenario.name, artifact);
+                        await this._applyBuiltVanessaSettings?.(settings, isCurrent, filePath);
+                    }
+                    return;
+                }
                 case 'openRunScenarioLog':
                     if (typeof message.name === 'string' && message.name.trim().length > 0) {
                         const scenarioInfo = await this.resolveScenarioRuntimeOperationTarget(runtimeTargetFromMessage());
@@ -7733,7 +7855,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         // Panels are always enabled now
         const switcherEnabled = true;
         const assemblerEnabled = true;
-        const driveFeaturesEnabled = vscode.workspace
+        const driveFeaturesEnabled = workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('assembleScript.showDriveFeatures', false);
         const highlightAffectedMainScenariosEnabled = this.isAffectedMainScenarioHighlightEnabled();
@@ -7824,6 +7946,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const { YamlParametersManager } = await import('./yamlParametersManager.js');
         const yamlParametersManager = YamlParametersManager.getInstance(this._context);
         const yamlParametersProfiles = await yamlParametersManager.getProfilesSummary();
+        const driveModes = driveFeaturesEnabled
+            ? getDriveLaunchModes(await yamlParametersManager.loadGlobalVanessaVariables()) : undefined;
         webview.postMessage({
             command: 'loadInitialState',
             vanessaControlState: this._vanessaControlState,
@@ -7834,6 +7958,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             attachmentPathsByScenario,
             relationshipState,
             yamlParametersProfiles,
+            driveModes,
             settings: {
                 assemblerEnabled: assemblerEnabled,
                 switcherEnabled: switcherEnabled,
@@ -7953,12 +8078,12 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         startupInfobasePath: string,
         authentication: SharedStartupInfobaseAuthentication | null
     ): string[] {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const startupParameters = config.get<string>('startupParams.parameters') || '/L ru /DisableStartupMessages /DisableStartupDialogs';
 
         const params = [
             "ENTERPRISE",
-            `/IBConnectionString`, buildFileInfobaseConnectionArgument(startupInfobasePath, { trailingSemicolon: true })
+            `/IBConnectionString`, buildFileInfobaseConnectionArgument(startupInfobasePath, { trailingSemicolon: true, commandLine: true })
         ];
 
         if (authentication?.username) {
@@ -7986,7 +8111,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
      * Gets project structure paths from configuration
      */
     private async refreshFirstLaunchArchiveAvailabilityContext(): Promise<boolean> {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const driveFeaturesEnabled = config.get<boolean>('assembleScript.showDriveFeatures', false);
         const firstLaunchFolderSetting = (config.get<string>('paths.firstLaunchFolder') || '').trim();
         const workspaceRootUri = vscode.workspace.workspaceFolders?.[0]?.uri;
@@ -8013,7 +8138,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private getProjectPaths(workspaceRootUri: vscode.Uri) {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const firstLaunchFolderSetting = (config.get<string>('paths.firstLaunchFolder') || '').trim();
         const firstLaunchFolder = firstLaunchFolderSetting.length > 0
             ? (path.isAbsolute(firstLaunchFolderSetting)
@@ -8089,7 +8214,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private resolveBuildPathUri(workspaceRootUri: vscode.Uri): vscode.Uri {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const buildPathSetting = (config.get<string>('runtime.directory') || '').trim();
 
         if (buildPathSetting && path.isAbsolute(buildPathSetting)) {
@@ -8446,7 +8571,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             modelDbSettingsPath: model ? resolveCompilerPath(model, root) : undefined,
             uriForPath: file => vscode.Uri.file(file).toString(),
             configuration: { formatRevision: 1, profile: JSON.parse(JSON.stringify(profile)), enabledKeys: [...selection.enabledKeys].sort(), disabledKeys: [...selection.disabledKeys].sort(),
-                showDriveFeatures: vscode.workspace.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false),
+                showDriveFeatures: workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false),
                 azureProject: process.env.SYSTEM_TEAM_PROJECT || '' }
         });
     }
@@ -8454,7 +8579,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private async verifyCompilerBuildPreflight(
         parameters: readonly YamlParameter[], enabledRootUris: readonly string[], catalog: ScenarioCatalog,
         workspaceRootPath: string, outputChannel: vscode.OutputChannel, capturedSources?: readonly CompilerBuildSource[]
-    ): Promise<void> {
+    ): Promise<CompilerBuildSource[]> {
         const roots = new Set([
             getCompilerBuildParameterValue(parameters, 'TestFolder', 'ScenarioFolder'),
             getCompilerBuildParameterValue(parameters, 'TestFolder', 'ProcessFolder')
@@ -8486,7 +8611,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 throw new Error(this.t('Save selected compiler sources before building: {0}', vscode.Uri.parse(source.uri).fsPath));
             }
         }
-        const compilerParameters = vscode.workspace.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false)
+        const compilerParameters = workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('assembleScript.showDriveFeatures', false)
             ? parameters : parameters.filter(parameter => normalizeBuildParameterKey(parameter.key) !== 'splitfeaturefiles');
         const issues = collectCompilerBuildPreflightIssues(compilerParameters, selected, enabledRootUris);
         this._compilerBuildPreflightIssues = issues;
@@ -8504,6 +8629,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             this._lastCompilerBuildReportPath = reportPath;
             throw new Error(this.t('SPPR preflight failed with {0} error(s). See KOT output.', String(errors.length)));
         }
+        return selected;
     }
 
     private async _handleRunAssembleScriptTypeScript(recordGLValue: string, agentSelection?: readonly string[]): Promise<boolean> {
@@ -8521,7 +8647,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const outputChannel = this.getOutputChannel();
         outputChannel.clear();
         
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const showOutputPanel = config.get<boolean>('assembleScript.showOutputPanel');
 
         if (showOutputPanel) {
@@ -8588,7 +8714,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 const { YamlParametersManager } = await import('./yamlParametersManager.js');
                 const yamlParametersManager = YamlParametersManager.getInstance(this._context);
                 await this.ensureFreshScenarioCatalog();
-                const buildProfile = await yamlParametersManager.loadActiveProfileSnapshot();
+                let buildProfile = await yamlParametersManager.loadActiveProfileSnapshot(workspaceRootUri);
+                const isDrive = workspaceSettings.getConfiguration('kotTestToolkit', workspaceRootUri).get<boolean>('assembleScript.showDriveFeatures', false);
+                if (isDrive) { buildProfile = await yamlParametersManager.saveDriveLaunchVariables(buildProfile.id, undefined, workspaceRootUri); }
                 const baseBuildParameters = buildProfile.buildParameters.map(item => ({ ...item }));
                 const parameterErrors = yamlParametersManager.validateCompilerBuildParameters(baseBuildParameters);
                 if (parameterErrors.length) { throw new Error(this.t('SPPR build parameters are invalid: {0}', parameterErrors.join('; '))); }
@@ -8633,11 +8761,37 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
                 progress.report({ message: this.t('Checking compiler inputs...') });
                 const controlOutputRoot = this.resolveFeatureFolderUriFromBuildParameters(workspaceRootUri, effectiveBuildParameters)?.fsPath;
-                if (controlOutputRoot) { await invalidateCompilerBuildManifest(controlOutputRoot); }
                 let controlInputsBefore: CompilerBuildCapturedInputs | undefined;
                 try { controlInputsBefore = await this.captureCompilerControlInputs(workspaceRootUri, buildProfile, selectionSnapshot); }
                 catch { this.outputInfo(outputChannel, this.t('YAML step control is unavailable for this build: compiler inputs could not be fingerprinted.')); }
-                await this.verifyCompilerBuildPreflight(effectiveBuildParameters, selectionSnapshot.enabledKeys, catalog, workspaceRootPath, outputChannel, controlInputsBefore?.sources);
+                const selectedSources = await this.verifyCompilerBuildPreflight(effectiveBuildParameters, selectionSnapshot.enabledKeys, catalog, workspaceRootPath, outputChannel, controlInputsBefore?.sources);
+                const dependencySources = this.checkProjectLibraries ? await Promise.all(selectedSources.map(async source => {
+                    const metadata = vscode.Uri.parse(source.uri);
+                    if (path.basename(metadata.fsPath) !== 'meta.yaml') { return source; }
+                    const { readScenarioSource } = await import('./spprScenarioFiles.js');
+                    return { ...source, text: await readScenarioSource(metadata) };
+                })) : [];
+                const compilerLibraries = getEffectiveCompilerLibraries(effectiveBuildParameters, workspaceRootPath);
+                const compilerVanessaFolder = getEffectiveVanessaFolder(effectiveBuildParameters);
+                // The compiler always adds this folder to its generated Vanessa JSON.
+                if (compilerVanessaFolder) { compilerLibraries.unshift(path.join(resolveCompilerPath(compilerVanessaFolder, workspaceRootPath), 'features', 'Libraries')); }
+                if (this.checkProjectLibraries && !await this.checkProjectLibraries(dependencySources,
+                    compilerLibraries, async folders => {
+                        this.throwIfBuildCancellationRequested();
+                        await yamlParametersManager.withProjectLibraryFolder(buildProfile.id, workspaceRootPath, folders, async () => undefined);
+                        const updated = await yamlParametersManager.loadActiveProfileSnapshot(workspaceRootUri);
+                        if (updated.id !== buildProfile.id) { throw new Error(this.t('The active build profile changed. Retry the conversion.')); }
+                        buildProfile = updated;
+                        const libraries = findCompilerBuildParameter(updated.buildParameters, 'Libraries', 'VanessaLibraries');
+                        if (libraries) {
+                            effectiveBuildParameters = effectiveBuildParameters.filter(row => !['libraries', 'vanessalibraries'].includes(normalizeBuildParameterKey(row.key)));
+                            effectiveBuildParameters.push({ ...libraries });
+                        }
+                        try { controlInputsBefore = await this.captureCompilerControlInputs(workspaceRootUri, buildProfile, selectionSnapshot); }
+                        catch { controlInputsBefore = undefined; }
+                        return true;
+                    })) { return; }
+                if (controlOutputRoot) { await invalidateCompilerBuildManifest(controlOutputRoot); }
                 ensureBuildNotCancelled();
 
                 const { resolveSharedStartupPlatform } = await loadSharedStartupPlatform();
@@ -8826,6 +8980,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     discoveredArtifacts.jsonPaths.map(vscode.Uri.file)
                 );
                 await this.ensureUniqueVanessaRuntimePathsForArtifacts(outputChannel, workspaceRootPath);
+                const driveModes = isDrive ? getDriveLaunchModes(buildProfile.globalVanessaVariables) : undefined;
                 await this.ensureCombinedScenarioJsonArtifacts(workspaceRootPath, outputChannel);
                 this.sendRunArtifactsStateToWebview();
 
@@ -8837,9 +8992,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     for (const fileUri of featureFiles) {
                         ensureBuildNotCancelled();
                         let fileContent = Buffer.from(await vscode.workspace.fs.readFile(fileUri)).toString('utf-8');
-                        fileContent = fileContent.replace(/RecordGLAccountsParameterFromPipeline/g, recordGLValue);
+                        fileContent = fileContent.replace(/RecordGLAccountsParameterFromPipeline/g, () => driveModes?.accounting ?? recordGLValue);
                         fileContent = fileContent.replace(/AzureProjectNameParameterFromPipeline/g, azureProjectName);
-                        fileContent = fileContent.replace(/DriveTradeParameterFromPipeline/g, 'No');
+                        fileContent = fileContent.replace(/DriveTradeParameterFromPipeline/g, () => driveModes?.trade ?? 'No');
                         await vscode.workspace.fs.writeFile(fileUri, Buffer.from(fileContent, 'utf-8'));
                     }
                 }
@@ -9798,7 +9953,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 canOpenRunLog: Boolean(runLogPath),
                 canWatchLiveLog: rawRunStatus === 'running'
                     && Boolean(runLogPath),
-                canRun: Boolean(this._standaloneFeatureArtifacts?.has(scenarioKey) || artifact?.jsonPath || artifact?.combinedJsonPath || (artifact?.featurePath && vscode.workspace.getConfiguration('kotTestToolkit').get<string>('runVanessa.commandTemplate')?.trim())),
+                canRun: Boolean(this._standaloneFeatureArtifacts?.has(scenarioKey) || artifact?.jsonPath || artifact?.combinedJsonPath || (artifact?.featurePath && workspaceSettings.getConfiguration('kotTestToolkit').get<string>('runVanessa.commandTemplate')?.trim())),
                 sharedScenarioNames: this.getSharedArtifactKeys(scenarioKey).map(key => artifacts.get(key)?.scenarioName).filter((name): name is string => Boolean(name))
             };
         }
@@ -9984,7 +10139,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         preferredKind?: 'feature' | 'json',
         showWarnings: boolean = true
     ): { targetKind: 'feature' | 'json'; targetPath: string } | null {
-        const template = vscode.workspace.getConfiguration('kotTestToolkit').get<string>('runVanessa.commandTemplate')?.trim();
+        const template = workspaceSettings.getConfiguration('kotTestToolkit').get<string>('runVanessa.commandTemplate')?.trim();
         if (!artifact.jsonPath && !artifact.combinedJsonPath && !template) {
             if (showWarnings) { kotUi.showWarningMessage(this.t('This build contains feature files only. Enable CreateJson or configure a Vanessa command template to run it.')); }
             return null;
@@ -10609,12 +10764,14 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         try {
             const { YamlParametersManager } = await import('./yamlParametersManager.js');
             const manager = YamlParametersManager.getInstance(this._context);
-            const normalize = (params: Array<{ key: string; value: string; overrideExisting?: boolean; valueKind?: AdditionalLaunchVanessaParameter['valueKind'] }>): AdditionalLaunchVanessaParameter[] => params
+            const normalize = (params: readonly AdditionalLaunchVanessaParameter[]): AdditionalLaunchVanessaParameter[] => params
                 .map(item => ({
                     key: String(item.key || '').trim(),
                     value: String(item.value ?? ''),
-                    overrideExisting: Boolean((item as any).overrideExisting),
-                    ...(item.valueKind ? { valueKind: item.valueKind } : {})
+                    overrideExisting: Boolean(item.overrideExisting),
+                    ...(item.jsonValue ? { jsonValue: true } : {}),
+                    ...(item.valueKind ? { valueKind: item.valueKind } : {}),
+                    ...(item.aliases?.length ? { aliases: item.aliases } : {})
                 }))
                 .filter(item => item.key.length > 0);
 
@@ -10691,7 +10848,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private resolveVanessaRuntimeDirectory(workspaceRootPath: string, jsonPath?: string): string {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const configuredRuntimeDir = (config.get<string>('runVanessa.runtimeDirectory') || '').trim();
         if (configuredRuntimeDir.length > 0) {
             return path.resolve(this.resolvePathFromWorkspaceSetting(configuredRuntimeDir, workspaceRootPath));
@@ -11207,7 +11364,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private resolveConfiguredFormExplorerConfigurationSourceDirectory(workspaceRootPath: string): string | null {
-        const configuredPath = (vscode.workspace.getConfiguration('kotTestToolkit').get<string>('formExplorer.configurationSourceDirectory') || '').trim();
+        const configuredPath = (workspaceSettings.getConfiguration('kotTestToolkit').get<string>('formExplorer.configurationSourceDirectory') || '').trim();
         if (!configuredPath) {
             return null;
         }
@@ -11724,7 +11881,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(plan.targetInfobasePath)
+            buildInfobaseConnectionArgument(plan.targetInfobasePath, { commandLine: true })
         ];
 
         const plannedSteps: Array<{ title: string; run: () => Promise<void> }> = [];
@@ -11758,7 +11915,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     }
                     await this.runVanessaDesignerCommand(
                         designerExePath,
-                        ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(targetFileInfobasePath, { trailingSemicolon: true })],
+                        ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(targetFileInfobasePath, { trailingSemicolon: true, commandLine: true })],
                         workspaceRootPath,
                         this.t('Create target infobase'),
                         makeLogPath('01-create-infobase'),
@@ -12132,7 +12289,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const manualDebug = !!options?.manualDebug;
         const managed = options?.mcpPort !== undefined;
         const keepOpen = manualDebug || managed;
-        const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+        const workspaceFolder = (artifact.sourceUri && vscode.workspace.getWorkspaceFolder(artifact.sourceUri)) ?? vscode.workspace.workspaceFolders?.[0];
         if (!workspaceFolder) {
             kotUi.showErrorMessage(this.t('Project folder must be opened.'));
             return 'skipped';
@@ -12141,6 +12298,42 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const workspaceRootPath = workspaceFolder.uri.fsPath;
         const debugClients = manualDebug ? await this.resolveVanessaDebugClientsForLaunch() : undefined;
         if (manualDebug && !debugClients) { return 'aborted'; }
+        const jsonLaunchPath = artifact.combinedJsonPath || artifact.jsonPath || (targetKind === 'json' ? targetPath : '');
+        if (!jsonLaunchPath) {
+            kotUi.showWarningMessage(this.t('Built-in Vanessa launcher requires JSON artifact for "{0}". Switch launch mode to json or set command template.', scenarioName));
+            return 'skipped';
+        }
+        if (!fs.existsSync(jsonLaunchPath)) {
+            kotUi.showWarningMessage(this.t('JSON launch file not found at path: {0}', jsonLaunchPath));
+            return 'skipped';
+        }
+        let launchFolder: string | undefined;
+        let addedLibraries: readonly string[] = [];
+        if (!manualDebug) {
+            const { launchLibraryCatalogs, launchVanessaFolder } = await import('./standaloneFeatureLaunch.js');
+            const initialJson = await fs.promises.readFile(jsonLaunchPath, 'utf8');
+            let launchSettings: JsonValue;
+            try { launchSettings = JSON.parse(initialJson.replace(/^\uFEFF/u, '')) as JsonValue; }
+            catch {
+                kotUi.showErrorMessage(this.t('Could not parse Vanessa launch JSON for "{0}".', scenarioName));
+                return 'aborted';
+            }
+            launchFolder = launchVanessaFolder(launchSettings);
+            if (this.checkProjectLibraries && artifact.featurePath) {
+                const { resolveVanessaLibraryCatalogs } = await import('./projectLibraryRoots.js');
+                const uri = vscode.Uri.file(artifact.featurePath).toString();
+                const text = await fs.promises.readFile(artifact.featurePath, 'utf8');
+                const catalogs = launchLibraryCatalogs(launchSettings);
+                const roots = catalogs ? resolveVanessaLibraryCatalogs(catalogs.owner[catalogs.key], workspaceRootPath) : undefined;
+                if (!await this.checkProjectLibraries([{ uri, text }], roots, catalogs ? async folders => {
+                    addedLibraries = folders;
+                    return true;
+                } : undefined)) { return 'aborted'; }
+                if (await fs.promises.readFile(jsonLaunchPath, 'utf8') !== initialJson || await fs.promises.readFile(artifact.featurePath, 'utf8') !== text) {
+                    throw new Error(this.t('The test artifact changed. Run the test again.'));
+                }
+            }
+        }
         const { resolveOneCDesignerExePath } = await loadOneCPlatform();
         const { resolveSharedStartupPlatform } = await loadSharedStartupPlatform();
         const selectedPlatform = await resolveSharedStartupPlatform(this.t.bind(this));
@@ -12181,8 +12374,16 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 () => ensureSharedStartupInfobaseMcpReady(this._context, oneCPath, startupInfobase));
         }
 
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
-        const vanessaEpfSetting = (config.get<string>('runVanessa.vanessaEpfPath') || '').trim();
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        let vanessaEpfSetting = await YamlParametersManager.getInstance(this._context).loadVanessaEpfPath(workspaceFolder.uri);
+        if (launchFolder) {
+            const epf = path.join(this.resolvePathFromWorkspaceSetting(launchFolder, workspaceRootPath), 'vanessa-automation.epf');
+            if (await fs.promises.stat(epf).then(stat => stat.isFile(), () => false) &&
+                (!vanessaEpfSetting || path.relative(path.dirname(epf), path.dirname(this.resolvePathFromWorkspaceSetting(vanessaEpfSetting, workspaceRootPath))) !== '')) {
+                vanessaEpfSetting = epf;
+            }
+        }
         if (!vanessaEpfSetting) {
             kotUi.showErrorMessage(
                 this.t('Path to Vanessa Automation EPF is not specified in settings.'),
@@ -12204,21 +12405,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     vscode.commands.executeCommand('workbench.action.openSettings', 'kotTestToolkit.runVanessa.vanessaEpfPath');
                 }
             });
-            return 'skipped';
-        }
-
-        const jsonLaunchPath = artifact.combinedJsonPath || artifact.jsonPath
-            || (targetKind === 'json' ? targetPath : '');
-        if (!jsonLaunchPath) {
-            kotUi.showWarningMessage(
-                this.t('Built-in Vanessa launcher requires JSON artifact for "{0}". Switch launch mode to json or set command template.', scenarioName)
-            );
-            return 'skipped';
-        }
-        if (!fs.existsSync(jsonLaunchPath)) {
-            kotUi.showWarningMessage(
-                this.t('JSON launch file not found at path: {0}', jsonLaunchPath)
-            );
             return 'skipped';
         }
 
@@ -12245,11 +12431,28 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const startupInfobasePathForRun = launchContext.startupInfobasePath;
         const scenarioInfobasePath = launchContext.scenarioInfobasePath;
         let launchJsonPath = launchContext.vaParamsJsonPath;
-        if (managed) {
+        const librariesPatched = addedLibraries.length > 0;
+        if (managed || librariesPatched) {
             const prepared = launchJsonPath;
-            launchJsonPath = await this.writeVanessaManualDebugJson(JSON.parse(await fs.promises.readFile(prepared, 'utf8')) as JsonValue,
-                { mode: 'scenario', clients: [] }, scenarioName, workspaceRootPath, options!.mcpPort);
-            if (launchContext.jsonWasPatched) { await fs.promises.unlink(prepared).catch(() => undefined); }
+            try {
+                const runtime = JSON.parse((await fs.promises.readFile(prepared, 'utf8')).replace(/^\uFEFF/u, '')) as JsonValue;
+                if (librariesPatched) {
+                    const { launchLibraryCatalogs } = await import('./standaloneFeatureLaunch.js');
+                    const { appendVanessaLibraryCatalogs } = await import('./projectLibraryRoots.js');
+                    const catalogs = launchLibraryCatalogs(runtime);
+                    if (catalogs) { catalogs.owner[catalogs.key] = appendVanessaLibraryCatalogs(catalogs.owner[catalogs.key], addedLibraries); }
+                }
+                if (managed) {
+                    launchJsonPath = await this.writeVanessaManualDebugJson(runtime, { mode: 'scenario', clients: [] }, scenarioName, workspaceRootPath, options!.mcpPort);
+                } else {
+                    const runtimeRoot = this.resolveVanessaRuntimeDirectory(workspaceRootPath);
+                    await fs.promises.mkdir(runtimeRoot, { recursive: true });
+                    launchJsonPath = path.join(runtimeRoot, `kot-libraries-${randomUUID()}.json`);
+                    await fs.promises.writeFile(launchJsonPath, JSON.stringify(runtime, null, 2), { encoding: 'utf8', flag: 'wx' });
+                }
+            } finally {
+                if (launchContext.jsonWasPatched) { await fs.promises.unlink(prepared).catch(() => undefined); }
+            }
         }
 
         const vaCommandParts = [
@@ -12348,7 +12551,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             });
         } finally {
             if (keepOpen && !manualDebugStarted) { await this.releaseVanessaDebugRuntimeJson(launchJsonPath); }
-            if (launchContext.jsonWasPatched && !keepOpen) {
+            if ((launchContext.jsonWasPatched || librariesPatched) && !keepOpen) {
                 try {
                     await fs.promises.unlink(launchJsonPath);
                 } catch {
@@ -12403,7 +12606,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const commandTemplate = (config.get<string>('runVanessa.commandTemplate') || '').trim();
         if (commandTemplate) {
             kotUi.showInformationMessage(
@@ -13482,9 +13685,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async runScenarioInVanessaManaged(scenarioName: string, targetKind: 'feature' | 'json', targetPath: string,
-        artifact: ScenarioBuildArtifact): Promise<VanessaManagedRunResult> {
-        if (!this._vanessaManagedRunner || !artifact.featurePath) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
+    private async readBuiltVanessaSettings(scenarioName: string, artifact: ScenarioBuildArtifact) {
+        if (!artifact.featurePath) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
         const filePath = artifact.featurePath;
         const settingsPath = artifact.combinedJsonPath || artifact.jsonPath;
         if (!settingsPath) { throw new Error(this.t('The test has no Vanessa launch JSON. Build it or choose launch settings first.')); }
@@ -13496,10 +13698,16 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     && fs.readFileSync(filePath, 'utf8') === sourceText && fs.readFileSync(settingsPath, 'utf8') === settingsText;
             } catch { return false; }
         };
-        const basePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+        const basePath = (artifact.sourceUri && vscode.workspace.getWorkspaceFolder(artifact.sourceUri)?.uri.fsPath)
+            ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
         const configurationKey = createHash('sha256').update(JSON.stringify([settingsPath, settingsText, basePath])).digest('hex');
-        return this._vanessaManagedRunner({ filePath, sourceText, isCurrent, configurationKey,
-            settings: { parameters: settingsText.replace(/^\uFEFF/u, ''), basePath },
+        return { filePath, sourceText, isCurrent, configurationKey, settings: { parameters: settingsText.replace(/^\uFEFF/u, ''), basePath } };
+    }
+
+    private async runScenarioInVanessaManaged(scenarioName: string, targetKind: 'feature' | 'json', targetPath: string,
+        artifact: ScenarioBuildArtifact): Promise<VanessaManagedRunResult> {
+        if (!this._vanessaManagedRunner) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
+        return this._vanessaManagedRunner({ ...await this.readBuiltVanessaSettings(scenarioName, artifact),
             launch: async port => await this.runScenarioInVanessaBuiltIn(scenarioName, targetKind, targetPath, artifact, { mcpPort: port }) === 'started' });
     }
 
@@ -13543,7 +13751,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const commandTemplate = (config.get<string>('runVanessa.commandTemplate') || '').trim();
         const workspaceRootPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
         const featurePath = artifact.featurePath || '';

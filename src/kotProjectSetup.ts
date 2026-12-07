@@ -23,7 +23,7 @@ export function suggestSetupRoots(inspection: SetupInspection, mode: 'vanessa' |
 export function validateSetupSourceRoot(inspection: SetupInspection, mode: 'vanessa' | 'sppr', sources: string): void {
     const selected = path.resolve(inspection.root, sources);
     const files = mode === 'sppr' ? [...inspection.sppr, ...inspection.processes] : inspection.features;
-    if (!files.some(file => { const relative = path.relative(selected, path.resolve(inspection.root, file)); return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`); })) {
+    if (files.length && !files.some(file => { const relative = path.relative(selected, path.resolve(inspection.root, file)); return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`); })) {
         throw new Error('The selected folder does not contain the detected test sources. Choose their actual folder.');
     }
 }
@@ -36,6 +36,7 @@ export async function inspectSetupProject(root: string, options: { cancelled?: (
     const result: SetupInspection = { root, sppr: [], processes: [], features: [], libraries: [], launchJson: [], metadata: [], examples: [], token: '', truncated: false, warnings: [] };
     const projectRoot = path.resolve(root);
     const queue = [projectRoot]; const texts = new Map<string, string>(); const fingerprint: string[] = [];
+    const vanessaRoots: string[] = [];
     const check = () => { if (options.cancelled?.()) { throw new Error('Project inspection cancelled'); } };
     let count = 0;
     scan: for (let index = 0; index < queue.length; index++) {
@@ -43,6 +44,10 @@ export async function inspectSetupProject(root: string, options: { cancelled?: (
         if (index >= 100000) { result.truncated = true; break; }
         const directory = queue[index];
         const entries = await fs.readdir(directory, { withFileTypes: true });
+        if (directory !== projectRoot && entries.some(entry => entry.isFile() && entry.name.toLowerCase() === 'vanessa-automation.epf')
+            && ['docs', 'locales'].every(name => entries.some(entry => entry.isDirectory() && entry.name.toLowerCase() === name))) {
+            vanessaRoots.push(path.relative(root, directory).split(path.sep).join('/') + '/');
+        }
         // Configuration dumps can contain thousands of unrelated metadata folders.
         // Keep the workspace root itself: tests may live beside Configuration.xml.
         if (directory !== projectRoot && entries.some(entry => entry.isFile() && entry.name === 'Configuration.xml')) {
@@ -71,6 +76,7 @@ export async function inspectSetupProject(root: string, options: { cancelled?: (
         }
     }
     for (const [relative, source] of texts) {
+        if (vanessaRoots.some(directory => relative.startsWith(directory)) && (!/\.feature$/iu.test(relative) || !/@ExportScenarios\b/iu.test(source))) { continue; }
         if (relative.startsWith('.kot/') || relative.endsWith('.kot.yml') || /^KOTМетаданные\s*:/mu.test(source)) { result.metadata.push(relative); }
         if (/\.feature$/iu.test(relative)) {
             const paired = /(?:^|\/)scen\.feature$/iu.test(relative) && texts.has(relative.replace(/scen\.feature$/iu, 'meta.yaml'));

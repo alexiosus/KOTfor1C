@@ -78,6 +78,37 @@ for (const client of ['codex', 'claude'] as const) {
         assert.match(await fs.readFile(updated.configPath, 'utf8'), /node-new/u);
         assert.ok((await fs.readdir(path.join(h.directory, 'setup-backups'))).length > 0);
     });
+
+    test(`${client} reconnect restores deleted integration files`, async t => {
+        const h = await fixture(t);
+        const first = await configureAgentClient(h.root, h.directory, client, server, h.skill);
+        await fs.unlink(first.configPath); await fs.unlink(first.skillPath);
+        const restored = await configureAgentClient(h.root, h.directory, client, server, h.skill);
+        assert.deepEqual(restored.changed, first.changed);
+        assert.equal(await fs.readFile(restored.skillPath, 'utf8'), h.skill);
+        assert.equal(await fs.readFile(restored.configPath, 'utf8'), client === 'codex'
+            ? configureCodexServer('', server).text : configureClaudeServer(undefined, server).text);
+    });
+
+    test(`${client} reconnect upgrades an old skill restored from Git and preserves actual edits`, async t => {
+        const h = await fixture(t);
+        const first = await configureAgentClient(h.root, h.directory, client, server, h.skill);
+        const updatedSkill = h.skill + 'Updated.\n';
+        await configureAgentClient(h.root, h.directory, client, server, updatedSkill);
+        await fs.unlink(first.configPath);
+        await fs.writeFile(first.skillPath, h.skill);
+        const restored = await configureAgentClient(h.root, h.directory, client, server, updatedSkill);
+        assert.deepEqual(restored.changed, first.changed);
+        assert.equal(await fs.readFile(restored.skillPath, 'utf8'), updatedSkill);
+        assert.deepEqual((await configureAgentClient(h.root, h.directory, client, server, updatedSkill)).changed, []);
+
+        const edited = h.skill + 'My custom instructions.\n';
+        await fs.writeFile(first.skillPath, edited);
+        const configBefore = await fs.readFile(first.configPath, 'utf8');
+        await assert.rejects(configureAgentClient(h.root, h.directory, client, { ...server, command: 'node-new' }, updatedSkill), /skill was edited/u);
+        assert.equal(await fs.readFile(first.skillPath, 'utf8'), edited);
+        assert.equal(await fs.readFile(first.configPath, 'utf8'), configBefore);
+    });
 }
 
 test('Codex project setup upgrades a legacy connection after tool approvals were added', async t => {

@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import path from 'node:path';
 import { findLocalStepCategoryEpfs, generateLocalStepCatalog, localStepCatalogNeedsUpgrade, type LocalStepCatalogProgress } from './localStepCatalog';
@@ -7,13 +7,15 @@ import { buildDirectSpawnCommand, runDirectProcess } from './directProcessLaunch
 import { extractVanessaVersionFromChangelog, normalizeVanessaVersion } from './vanessaVersion';
 import type { StepCatalogService } from './stepCatalogService';
 
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
+
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 /** No pickers: offline mode uses the configured distribution and the default installed platform. */
 export async function generateConfiguredLocalStepCatalog(resource: vscode.Uri, onProgress?: (value: LocalStepCatalogProgress) => void): Promise<string> {
     const folder = vscode.workspace.getWorkspaceFolder(resource);
     if (!folder || !vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust the workspace before applying project changes.')); }
-    const config = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
+    const config = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
     const epf = config.get<string>('runVanessa.vanessaEpfPath', 'tools/vanessa/vanessa-automation.epf');
     const root = path.dirname(path.resolve(folder.uri.fsPath, epf));
     const requestedVersion = config.get<string>('steps.vanessaVersion', '');
@@ -46,7 +48,7 @@ export async function generateConfiguredLocalStepCatalog(resource: vscode.Uri, o
             });
     });
     if (!catalog) { throw new Error(vscode.l10n.t('Local step catalog generation was cancelled.')); }
-    const latest = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
+    const latest = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
     if (latest.get<string>('steps.catalogMode', 'online') !== 'offline' || latest.get('runVanessa.vanessaEpfPath', 'tools/vanessa/vanessa-automation.epf') !== epf || latest.get('steps.localCatalogPath', '').trim() !== configured || latest.get('steps.vanessaVersion', '') !== requestedVersion) {
         throw new Error(vscode.l10n.t('Catalog settings changed during generation.'));
     }
@@ -63,7 +65,7 @@ export function registerLocalStepCatalogCommands(context: vscode.ExtensionContex
             const resource = requestedResource instanceof vscode.Uri ? requestedResource : vscode.window.activeTextEditor?.document.uri;
             const workspace = resource ? vscode.workspace.getWorkspaceFolder(resource) : vscode.workspace.workspaceFolders?.[0];
             if (!workspace) { throw new Error(vscode.l10n.t('Open a workspace folder first.')); }
-            const config = vscode.workspace.getConfiguration('kotTestToolkit', workspace.uri);
+            const config = workspaceSettings.getConfiguration('kotTestToolkit', workspace.uri);
             const epf = config.get<string>('runVanessa.vanessaEpfPath', 'tools/vanessa/vanessa-automation.epf');
             const folders = await kotUi.showOpenDialog({ title: vscode.l10n.t('Select the local Vanessa distribution folder'),
                 canSelectFiles: false, canSelectFolders: true, canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(path.resolve(workspace.uri.fsPath, epf))) });

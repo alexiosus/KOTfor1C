@@ -80,6 +80,15 @@ test('form-generated steps appear in the bottom output without modifying the sce
     await h.run('insertHere'); assert.equal(h.edits.length, 1);
 });
 
+test('form tool details reach the authoring notification', async () => {
+    const h = harness();
+    h.session.withAuthoringControl = async () => {
+        throw new authoring.VanessaAuthoringError('The Vanessa form response was not confirmed. Refresh the form.', false, undefined, 'Element not found.');
+    };
+    await h.generate();
+    assert.deepEqual(h.errors, ['The Vanessa form response was not confirmed. Refresh the form.\n\nElement not found.']);
+});
+
 test('the API reads the shared generated buffer without consuming it and retains the last inserted result', async () => {
     const h = harness(); await h.generate();
     assert.equal(h.api.read().pending, 'And own form check');

@@ -116,8 +116,13 @@ export function getVanessaFormTools(tools: readonly unknown[]): readonly Vanessa
         const tool = object(value);
         if (!tool || typeof tool.name !== 'string' || !formToolNames.has(tool.name) || names.get(tool.name) !== 1) { continue; }
         try {
-            const inputSchema = readSchema(tool.inputSchema);
+            let inputSchema = readSchema(tool.inputSchema);
             if (inputSchema.type !== 'object' || (tool.description !== undefined && (typeof tool.description !== 'string' || tool.description.length > 20_000))) { continue; }
+            if (tool.name === 'execute_form_actions' && inputSchema.properties?.actions_file) {
+                if (inputSchema.required?.includes('actions_file') || inputSchema.properties.actions_json?.type !== 'string') { continue; }
+                const { actions_file: _serverPath, ...properties } = inputSchema.properties;
+                inputSchema = Object.freeze({ ...inputSchema, properties: Object.freeze(properties) });
+            }
             result.push(Object.freeze({ name: tool.name, description: typeof tool.description === 'string' ? tool.description : '', inputSchema }));
         } catch { /* Unsupported advertised schema remains unavailable. */ }
     }
@@ -149,8 +154,11 @@ function validateValue(schema: VanessaFormToolSchema, value: unknown, depth: num
 
 /** Arguments are validated before dispatch; errors never include field values or returned business data. */
 export function validateVanessaFormToolArguments(tool: VanessaFormToolDescriptor, args: unknown): Record<string, unknown> {
-    if (!formToolNames.has(tool.name)) { throw invalid(); }
+    if (!formToolNames.has(tool.name) || (tool.name === 'execute_form_actions' && Object.hasOwn(object(args) ?? {}, 'actions_file'))) { throw invalid(); }
     const schema = readSchema(tool.inputSchema);
     if (schema.type !== 'object') { throw invalid(); }
-    return validateValue(schema, args, 0, { nodes: 0, textLength: 0 }) as Record<string, unknown>;
+    const validated = validateValue(schema, args, 0, { nodes: 0, textLength: 0 }) as Record<string, unknown>;
+    if (tool.name === 'execute_form_actions' && schema.properties?.actions_json
+        && (typeof validated.actions_json !== 'string' || !validated.actions_json.trim())) { throw invalid(); }
+    return validated;
 }

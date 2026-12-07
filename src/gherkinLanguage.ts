@@ -1,5 +1,8 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
 import { type ScenarioLanguage } from './gherkinDefinitionKeywords';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 export {
     getGherkinDefinitionKeywords,
@@ -51,7 +54,7 @@ function toCanonicalStepKeyword(rawKeyword: string): CanonicalStepKeyword | null
 }
 
 export function getConfiguredScenarioLanguage(config?: vscode.WorkspaceConfiguration): ScenarioLanguage {
-    const configuration = config ?? vscode.workspace.getConfiguration('kotTestToolkit');
+    const configuration = config ?? workspaceSettings.getConfiguration('kotTestToolkit');
     const configured = configuration.get<string>('editor.newScenarioLanguage', 'en');
     return toConfiguredLanguage(configured);
 }

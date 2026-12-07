@@ -1,6 +1,7 @@
 import { kotWindow, assertKotPath } from './kotInteraction';
 import * as vscode from 'vscode';
 import path from 'node:path';
+import { collectTreeWithConcurrencyLimit, yieldBackgroundWork } from './boundedConcurrency';
 import type { StepLibrarySnapshotService } from './stepLibrarySnapshotService';
 import type { StepLibraryItem } from './stepLibraryModel';
 import type { ScenarioFilesService } from './scenarioFilesService';
@@ -17,27 +18,63 @@ const exclude = '**/{.git,.svn,node_modules}/**';
 /** Share the Library's attachment inventory and external opener; search globally only on explicit requests. */
 export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vscode.Disposable {
     private workspaceFiles?: Promise<readonly Candidate[]>;
+    private readonly localFiles = new Map<string, Promise<readonly Candidate[]>>();
     private disposed = false;
     private readonly subscriptions: vscode.Disposable[] = [];
-    constructor(private readonly snapshots: Pick<StepLibrarySnapshotService, 'ensureReady'>,
+    constructor(private readonly snapshots: Pick<StepLibrarySnapshotService, 'ensureReady' | 'getCurrent' | 'onDidInvalidate'>,
         private readonly files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/{files,Файлы}/**/*', false, true, false);
-        const invalidate = () => { this.workspaceFiles = undefined; };
-        this.subscriptions.push(watcher, watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate), vscode.workspace.onDidChangeWorkspaceFolders(invalidate));
+        const invalidate = () => { this.workspaceFiles = undefined; this.localFiles.clear(); };
+        this.subscriptions.push(watcher, watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate),
+            vscode.workspace.onDidChangeWorkspaceFolders(invalidate), snapshots.onDidInvalidate(invalidate));
     }
-    dispose(): void { this.disposed = true; this.workspaceFiles = undefined; this.subscriptions.forEach(item => item.dispose()); }
-    private async inventory(resource: vscode.Uri): Promise<readonly Candidate[]> {
+    dispose(): void { this.disposed = true; this.workspaceFiles = undefined; this.localFiles.clear(); this.subscriptions.forEach(item => item.dispose()); }
+    private localInventory(resource: vscode.Uri): Promise<readonly Candidate[]> {
+        const directory = path.dirname(resource.fsPath);
+        const root = vscode.Uri.file(path.join(directory, 'files'));
+        const key = root.toString();
+        let current = this.localFiles.get(key);
+        if (!current) {
+            current = collectTreeWithConcurrencyLimit<vscode.Uri, Candidate>(root, 2, async uri => {
+                const entries = await vscode.workspace.fs.readDirectory(uri).then(value => value, () => []);
+                const children: vscode.Uri[] = [];
+                const values: Candidate[] = [];
+                for (const [name, type] of entries) {
+                    if (type & vscode.FileType.SymbolicLink) { continue; }
+                    const target = vscode.Uri.file(path.join(uri.fsPath, name));
+                    if (type & vscode.FileType.Directory) { children.push(target); }
+                    else if (type & vscode.FileType.File) {
+                        values.push({ uri: target, relativePath: path.relative(root.fsPath, target.fsPath).split(path.sep).join('/'),
+                            label: target.fsPath, owner: directory });
+                    }
+                }
+                return { children, values };
+            }, () => this.disposed, { yieldEvery: 1, yieldControl: yieldBackgroundWork });
+            this.localFiles.set(key, current);
+        }
+        return current;
+    }
+    private async inventory(resource: vscode.Uri, searchWorkspace = true): Promise<readonly Candidate[]> {
         const folder = vscode.workspace.getWorkspaceFolder(resource);
-        this.workspaceFiles ??= Promise.resolve(vscode.workspace.findFiles('**/{files,Файлы}/**/*', exclude)).then(uris => uris.map(uri => {
-            const normalized = uri.fsPath.replace(/\\/gu, '/'); const marker = /\/(?:files|Файлы)\//iu.exec(normalized)!;
-            return { uri, relativePath: normalized.slice(marker.index + marker[0].length), label: uri.fsPath, owner: normalized.slice(0, marker.index) };
-        })).catch(() => { this.workspaceFiles = undefined; return []; });
-        const [snapshot, workspaceFiles] = await Promise.all([this.snapshots.ensureReady(folder?.uri ?? resource).catch(() => undefined), this.workspaceFiles]);
+        if (searchWorkspace && !this.workspaceFiles) {
+            const load = Promise.resolve(vscode.workspace.findFiles('**/{files,Файлы}/**/*', exclude)).then(uris => uris.map(uri => {
+                const normalized = uri.fsPath.replace(/\\/gu, '/'); const marker = /\/(?:files|Файлы)\//iu.exec(normalized)!;
+                return { uri, relativePath: normalized.slice(marker.index + marker[0].length), label: uri.fsPath, owner: normalized.slice(0, marker.index) };
+            })).catch(() => { if (this.workspaceFiles === load) { this.workspaceFiles = undefined; } return []; });
+            this.workspaceFiles = load;
+        }
+        const scope = folder?.uri ?? resource;
+        const [snapshot, workspaceFiles, localFiles] = await Promise.all([
+            searchWorkspace ? this.snapshots.ensureReady(scope).catch(() => undefined)
+                : Promise.resolve(this.snapshots.getCurrent(resource) ?? this.snapshots.getCurrent(scope)),
+            this.workspaceFiles ?? [],
+            searchWorkspace ? [] : this.localInventory(resource)
+        ]);
         const attachments = (snapshot?.items ?? []).flatMap(item => (item.attachmentPaths ?? []).map(relativePath => ({
             item, relativePath, label: `${item.displayText} — ${relativePath}`,
             owner: item.capturedLocation?.uri ? path.dirname(vscode.Uri.parse(item.capturedLocation.uri).fsPath) : ''
         })));
-        return [...attachments, ...workspaceFiles];
+        return [...attachments, ...workspaceFiles, ...localFiles];
     }
     private rank(candidate: Candidate, document: vscode.TextDocument): number {
         if (candidate.item?.compiledFeatureUri === document.uri.toString() || samePath(candidate.owner.replace(/\\/gu, '/'), path.dirname(document.uri.fsPath).replace(/\\/gu, '/'))) { return 0; }
@@ -66,7 +103,7 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
         const version = document.version;
         const references = collectScenarioFileReferences(document.getText(), /\.ya?ml$/iu.test(document.uri.path));
         if (!references.length || token.isCancellationRequested) { return []; }
-        const inventory = await this.inventory(document.uri);
+        const inventory = await this.inventory(document.uri, false);
         const knownNames = new Set(inventory.flatMap(candidate => fileReferenceAliases(candidate.relativePath)));
         const links: vscode.DocumentLink[] = [];
         const matches = new Map<string, boolean>();
@@ -143,7 +180,7 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
     }
 }
 
-export function registerScenarioFileNavigation(context: vscode.ExtensionContext, snapshots: Pick<StepLibrarySnapshotService, 'ensureReady'>, files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>,
+export function registerScenarioFileNavigation(context: vscode.ExtensionContext, snapshots: Pick<StepLibrarySnapshotService, 'ensureReady' | 'getCurrent' | 'onDidInvalidate'>, files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>,
     openExternal: (uri: vscode.Uri) => PromiseLike<boolean> = uri => vscode.env.openExternal(uri)): void {
     const navigation = new ScenarioFileNavigation(snapshots, files);
     const run = (action: 'open' | 'reveal' | 'os', argument?: unknown) => Promise.resolve().then(async () => {

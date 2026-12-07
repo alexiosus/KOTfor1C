@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import { isProjectSetupPending, onProjectSetupCompleted } from './projectSetupGate';
 import path from 'node:path';
 import * as vscode from 'vscode';
@@ -9,6 +9,8 @@ import { ProjectPropertyCatalogStore, validatePropertyCatalogName, type ProjectP
 import { TestNumberingStore, type TestNumberingDefinition } from './testNumberingStore';
 import type { ScenarioCatalogProvider } from './scenarioCatalog';
 import { discoverProjectCatalogs } from './projectCatalogDiscovery';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -90,7 +92,7 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
     const t = await getTranslator(context.extensionUri);
     const entries = new Map<string, FolderSettings>();
     const keys = Object.values(PROJECT_CATALOG_SETTINGS);
-    const readGlobal = (key: string) => vscode.workspace.getConfiguration('kotTestToolkit').inspect(key)?.globalValue;
+    const readGlobal = (key: string) => workspaceSettings.getConfiguration('kotTestToolkit').inspect(key)?.globalValue;
     const lastGlobal = new Map<string, unknown>(keys.map(key => [key, readGlobal(key)]));
     let settingsQueue: Promise<unknown> = Promise.resolve();
     const enqueue = (operation: () => Promise<void>) => {
@@ -140,7 +142,7 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
                 const before = await entry.sync.synchronize('project');
                 if (before.length) { report(entry, before); continue; }
                 const merged = await mergeUserCatalog(entry.folder.uri.fsPath, key, value);
-                const config = vscode.workspace.getConfiguration('kotTestToolkit', entry.folder.uri);
+                const config = workspaceSettings.getConfiguration('kotTestToolkit', entry.folder.uri);
                 const target = !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1
                     ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.WorkspaceFolder;
                 const scopeValue = () => target === vscode.ConfigurationTarget.Workspace ? config.inspect(key)?.workspaceValue : config.inspect(key)?.workspaceFolderValue;
@@ -196,14 +198,14 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
             entry.sync = new ProjectCatalogSettings(folder.uri.fsPath, {
                 translate: t,
                 readLegacySystemFunctions: () => {
-                    const config = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
+                    const config = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
                     const current = config.inspect('catalogs.systemFunctions');
                     if (current?.workspaceFolderValue !== undefined || current?.workspaceValue !== undefined) { return undefined; }
                     const legacy = config.inspect<readonly ProjectSystemFunction[]>('newScenarioDefaults.systemFunctions');
                     return legacy?.workspaceFolderValue ?? legacy?.workspaceValue ?? legacy?.globalValue;
                 },
                 readSetting: settingKey => {
-                    const config = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
+                    const config = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
                     const inspect = config.inspect<unknown>(settingKey);
                     const reflected = projection[settingKey];
                     // A generated Folder projection must not mask a later edit in the Workspace tab.
@@ -219,7 +221,7 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
                 },
                 writeSetting: async (settingKey, value) => {
                     assertActive();
-                    const config = vscode.workspace.getConfiguration('kotTestToolkit', folder.uri);
+                    const config = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri);
                     const inspect = config.inspect<unknown>(settingKey);
                     const native = toNative(settingKey, value);
                     const generated = inspect?.workspaceFolderValue === undefined
@@ -253,7 +255,7 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
             await report(entry, await entry.sync.synchronize('project'));
         }
     };
-    const configuration = vscode.workspace.onDidChangeConfiguration(event => {
+    const configuration = workspaceSettings.onDidChangeConfiguration(event => {
         const changed = keys.filter(key => event.affectsConfiguration(`kotTestToolkit.${key}`));
         if (!changed.length) { return; }
         const userEdits = new Map<string, unknown>();
@@ -267,7 +269,7 @@ export async function registerNativeProjectCatalogSettings(context: vscode.Exten
             for (const entry of entries.values()) {
                 // Untransferred User edits stay pending instead of generating a misleading save error.
                 const projectKeys = changed.filter(key => {
-                    const inspect = vscode.workspace.getConfiguration('kotTestToolkit', entry.folder.uri).inspect(key);
+                    const inspect = workspaceSettings.getConfiguration('kotTestToolkit', entry.folder.uri).inspect(key);
                     return inspect?.workspaceFolderValue !== undefined || inspect?.workspaceValue !== undefined || inspect?.globalValue === undefined;
                 });
                 if (projectKeys.length) { report(entry, await entry.sync.synchronize('settings', projectKeys)); }

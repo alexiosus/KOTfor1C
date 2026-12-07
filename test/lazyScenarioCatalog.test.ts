@@ -75,3 +75,53 @@ test('update does not publish incremental changes over a dirty catalog', async (
     assert.equal(state.update(catalog => catalog), false);
     assert.equal(state.isDirty, true);
 });
+
+test('a checkout during scanning discards the old branch result and loads the current branch', async () => {
+    const oldCatalog = buildScenarioCatalog([]);
+    const newCatalog = buildScenarioCatalog([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let loads = 0;
+    const state = new LazyScenarioCatalog(async () => {
+        if (++loads === 1) { await gate; return oldCatalog; }
+        return newCatalog;
+    });
+    const first = state.ensureLoaded();
+    state.invalidate();
+    const second = state.ensureLoaded();
+    release();
+    assert.equal(await first, newCatalog);
+    assert.equal(await second, newCatalog);
+    assert.equal(state.current, newCatalog);
+    assert.equal(loads, 2);
+});
+
+test('a superseded scan failure is retried instead of failing the new branch load', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let loads = 0;
+    const state = new LazyScenarioCatalog(async () => {
+        if (++loads === 1) { await gate; throw new Error('old branch files disappeared'); }
+        return emptyCatalog;
+    });
+    const ready = state.ensureLoaded();
+    state.invalidate();
+    release();
+    assert.equal(await ready, emptyCatalog);
+    assert.equal(loads, 2);
+});
+
+test('a newer published catalog is not overwritten by an older scan', async () => {
+    const oldCatalog = buildScenarioCatalog([]);
+    const currentCatalog = buildScenarioCatalog([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let loads = 0;
+    const state = new LazyScenarioCatalog(async () => { loads++; await gate; return oldCatalog; });
+    const ready = state.ensureLoaded();
+    state.replace(currentCatalog);
+    release();
+    assert.equal(await ready, currentCatalog);
+    assert.equal(state.current, currentCatalog);
+    assert.equal(loads, 1);
+});

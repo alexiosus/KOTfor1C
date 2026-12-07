@@ -65,6 +65,34 @@ test('inspection skips nested 1C configuration exports but keeps tests beside a 
     assert.deepEqual(result.features, ['tests/smoke.feature']);
 });
 
+for (const distribution of ['tools/vanessa', 'tools/vanessa/1.2.043.52', 'tools/testing-engine']) {
+    test(`inspection keeps exported Vanessa libraries and excludes distribution tests: ${distribution}`, async t => {
+        const f = await fixture(t);
+        await f.put(`${distribution}/vanessa-automation.epf`, 'EPF');
+        await f.put(`${distribution}/docs/Changelog.md`, '## 1.2.043.52');
+        await f.put(`${distribution}/locales/Steps.epf`, 'Steps');
+        await f.put(`${distribution}/features/SikuliXServer/SikuliXServer.feature`, 'Feature: Vanessa self-test\n');
+        await f.put(`${distribution}/features/SikuliXServer/SikuliXServerExport.feature`, '@ExportScenarios\nFeature: Exported steps\n');
+        await f.put(`${distribution}/features/example.json`, '{"FeaturesToRun":[]}');
+        await f.put(`${distribution}/features/example.yaml`, 'ТипФайла: Сценарий\nДанныеСценария:\n    UID: example\n');
+        await f.put('scenarios/smoke.feature', 'Feature: Project smoke test\n');
+        await f.put('libraries/shared.feature', '@ExportScenarios\nFeature: Project library\n');
+        const inspection = await inspectSetupProject(f.root);
+        assert.deepEqual(inspection.features, ['scenarios/smoke.feature']);
+        assert.deepEqual(inspection.libraries.sort(), [`${distribution}/features/SikuliXServer/SikuliXServerExport.feature`, 'libraries/shared.feature'].sort());
+        assert.deepEqual(inspection.sppr, []); assert.deepEqual(inspection.launchJson, []);
+        assert.equal(suggestSetupRoots(inspection, 'vanessa').sources, 'scenarios');
+        assert.equal(selectSetupExample(inspection, 'vanessa'), 'scenarios/smoke.feature');
+    });
+}
+
+test('a project folder named Vanessa remains searchable without distribution markers', async t => {
+    const f = await fixture(t);
+    await f.put('tools/vanessa/scenarios/smoke.feature', 'Feature: Own test\n');
+    const inspection = await inspectSetupProject(f.root);
+    assert.deepEqual(inspection.features, ['tools/vanessa/scenarios/smoke.feature']);
+});
+
 test('inspection still reports an incomplete scan when actual candidate files exceed its budget', async t => {
     const f = await fixture(t);
     await f.put('tests/one.feature', 'Feature: One\n');
@@ -126,6 +154,18 @@ test('existing Vanessa sources suggest their actual folder and reject an unrelat
     assert.equal(suggestSetupRoots(inspection, 'vanessa').sources, 'features');
     assert.throws(() => validateSetupSourceRoot(inspection, 'vanessa', 'tests'), /does not contain/i);
     assert.doesNotThrow(() => validateSetupSourceRoot(inspection, 'vanessa', 'features'));
+});
+
+test('setup accepts an empty future scenario folder when no test sources have been detected', async t => {
+    const f = await fixture(t);
+    await fs.mkdir(path.join(f.root, 'future-tests'));
+    await f.put('libraries/shared.feature', '@ExportScenarios\nFeature: Shared library\nScenario: Shared\n    And Delay 1\n');
+    const inspection = await inspectSetupProject(f.root);
+    assert.equal(inspection.libraries.length, 1);
+    for (const mode of ['vanessa', 'sppr'] as const) {
+        assert.doesNotThrow(() => validateSetupSourceRoot(inspection, mode, 'future-tests'));
+    }
+    assert.deepEqual(await fs.readdir(path.join(f.root, 'future-tests')), []);
 });
 
 test('wizard cannot activate a global build profile from a secondary workspace folder', () => {

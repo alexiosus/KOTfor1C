@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import { projectFormat } from './projectFormat';
 import { readLegacyMetadata } from './projectLegacyMetadata';
 import { stringify } from 'yaml';
@@ -23,6 +23,8 @@ import { isCompilerYamlFile } from './yamlValidator';
 import { ScenarioPropertiesAttachments } from './scenarioPropertiesAttachments';
 import type { ScenarioFilesService } from './scenarioFilesService';
 import { onDidConvertScenarioFormat } from './spprScenarioFiles.js';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -213,7 +215,7 @@ export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOpt
             return loadScenarioPropertiesCatalogs(options.context!, source, candidates, settings, parseCandidate);
         } } : {}),
         presentation: source => {
-            const config = vscode.workspace.getConfiguration('kotTestToolkit', vscode.Uri.parse(source.uri, true));
+            const config = workspaceSettings.getConfiguration('kotTestToolkit', vscode.Uri.parse(source.uri, true));
             return {
                 autoFill: { parameters: config.get<boolean>('editor.autoFillScenarioParametersOnSave', true) !== false, nested: config.get<boolean>('editor.autoFillNestedScenariosOnSave', true) !== false },
                 systemFunctions: [], // The shared catalog is loaded by loadCatalogs; settings only seed migration.
@@ -330,9 +332,13 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     private pendingMessages = 0;
     private unavailable?: string;
     private disposed = false;
+    private closedByUser = false;
+    private viewHidden = false;
     private followedEditorUri?: string;
     private library?: PropertiesLibrarySupport;
     private feature?: FeaturePropertiesController;
+    private linkedSource?: vscode.Uri;
+    private activeFeatureIsExport = false;
     private get currentSourceUri(): string | undefined { return this.feature?.currentSourceUri ?? this.session.currentSourceUri; }
     private get pinned(): boolean { return this.feature?.currentSourceUri ? this.feature.pinned : this.session.pinned; }
 
@@ -360,6 +366,11 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
                 });
             }),
             vscode.window.onDidChangeActiveTextEditor(editor => this.handleActiveEditor(editor)),
+            ...(vscode.window.onDidChangeTextEditorSelection ? [vscode.window.onDidChangeTextEditorSelection(event => {
+                if (!this.panel?.visible || event.textEditor.document.uri.toString() !== this.feature?.currentSourceUri
+                    || this.isExportedFeatureScenario() === this.activeFeatureIsExport) { return; }
+                void this.queue(() => this.post());
+            })] : []),
             vscode.window.onDidChangeVisibleTextEditors(() => this.handleActiveEditor(vscode.window.activeTextEditor)),
             vscode.workspace.onDidChangeTextDocument(event => {
                 if (event.document.uri.scheme === 'file' && (/\.(?:ya?ml|feature)$/iu.test(event.document.uri.fsPath) || event.document.uri.toString() === this.feature?.currentSourceUri)) { this.scheduleRefresh(); }
@@ -401,7 +412,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
             }),
             onDidChangeScenarioScanRoot(() => this.rootsChanged()),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.rootsChanged()),
-            vscode.workspace.onDidChangeConfiguration(event => {
+            workspaceSettings.onDidChangeConfiguration(event => {
                 if (event.affectsConfiguration('kotTestToolkit')) { this.rootsChanged(); }
                 if (event.affectsConfiguration('kotTestToolkit.editor.autoOpenTestProperties')) {
                     void this.handleActiveEditor(vscode.window.activeTextEditor);
@@ -411,12 +422,21 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         if (vscode.window.tabGroups?.onDidChangeTabs) {
             this.disposables.push(vscode.window.tabGroups.onDidChangeTabs(() => this.handleActiveEditor(vscode.window.activeTextEditor)));
         }
+        if (vscode.workspace.onDidCloseTextDocument) {
+            this.disposables.push(vscode.workspace.onDidCloseTextDocument(document => {
+                if (document.uri.toString() === (this.followedEditorUri ?? this.currentSourceUri)) {
+                    void this.handleActiveEditor(vscode.window.activeTextEditor);
+                }
+            }));
+        }
         context.subscriptions.push(this);
         void this.handleActiveEditor(vscode.window.activeTextEditor);
     }
 
     open(source?: vscode.Uri): Promise<void> {
         return this.queue(async () => {
+            this.closedByUser = false;
+            await this.setViewHidden(false);
             try {
                 const active = vscode.window.activeTextEditor?.document.uri;
                 const target = source ?? active ?? (this.currentSourceUri ? vscode.Uri.parse(this.currentSourceUri, true) : undefined);
@@ -435,6 +455,13 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
                 await this.post(errorText(reason));
                 void kotUi.showErrorMessage(this.t(errorText(reason)));
             }
+        });
+    }
+
+    close(): Promise<void> {
+        return this.queue(async () => {
+            this.closedByUser = true;
+            await this.hideUnbound();
         });
     }
 
@@ -505,40 +532,65 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
 
     private handleActiveEditor(editor: vscode.TextEditor | undefined): Promise<void> {
         return this.queue(async () => {
+            if (this.closedByUser || this.pinned || editor !== vscode.window.activeTextEditor) { return; }
             const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input;
-            if (this.panel && !this.pinned && typeof vscode.TabInputWebview === 'function' && input instanceof vscode.TabInputWebview) {
-                if (this.currentSourceUri || this.unavailable) {
-                    this.unavailable = undefined; this.followedEditorUri = undefined; this.clearWatchers(); this.feature?.clear(); await this.session.clear(); await this.post();
+            const webviewTab = typeof vscode.TabInputWebview === 'function' && input instanceof vscode.TabInputWebview;
+            if (!editor || !this.isActiveVisibleEditor(editor) || webviewTab) {
+                if (editor?.document.isClosed || webviewTab ||
+                    !vscode.window.visibleTextEditors.some(visible => !visible.document.isClosed && visible.document.uri.toString() === (this.followedEditorUri ?? this.currentSourceUri))) {
+                    await this.hideUnbound();
                 }
                 return;
             }
-            if (!editor || !this.isActiveVisibleEditor(editor)) { return; }
-            await this.follow(editor);
-            if (!this.isActiveVisibleEditor(editor) || this.panel?.visible) { return; }
             const document = editor.document;
-            if (document.uri.scheme !== 'file' || document.isUntitled
-                || !/\.(?:ya?ml|feature)$/iu.test(document.uri.fsPath)
-                || (!/\.feature$/iu.test(document.uri.fsPath) && !isCompilerYamlFile(document) && !/\.ya?ml\.kot\.yml$/iu.test(document.uri.fsPath))
-                || vscode.workspace.getConfiguration('kotTestToolkit', document.uri).get<boolean>('editor.autoOpenTestProperties', true) === false) { return; }
+            const eligible = document.uri.scheme === 'file' && !document.isUntitled
+                && /\.(?:ya?ml|feature)$/iu.test(document.uri.fsPath)
+                && (/\.feature$/iu.test(document.uri.fsPath) || isCompilerYamlFile(document) || /\.ya?ml\.kot\.yml$/iu.test(document.uri.fsPath));
+            if (!eligible && !this.panel) { return; }
+            const autoOpen = workspaceSettings.getConfiguration('kotTestToolkit', document.uri).get<boolean>('editor.autoOpenTestProperties', true) !== false;
+            if (!this.panel && !autoOpen) { return; }
             try {
-                await this.ensurePanel();
-                if (!this.isActiveVisibleEditor(editor)) { await this.follow(vscode.window.activeTextEditor); return; }
                 await this.follow(editor);
+                if (!this.isActiveVisibleEditor(editor)) { return; }
+                if (!this.currentSourceUri) { await this.hideUnbound(); return; }
+                if (this.panel?.visible && !this.viewHidden || !autoOpen) { return; }
+                await this.setViewHidden(false);
+                await this.ensurePanel();
+                if (!this.isActiveVisibleEditor(editor)) { return; }
                 this.panel?.show(true);
                 if (this.pendingMessages === 0) { await this.post(); }
             } catch (reason) { console.error('[ScenarioProperties] Could not open the default properties view:', reason); }
         });
     }
 
+    private async setViewHidden(hidden: boolean): Promise<void> {
+        if (this.viewHidden === hidden) { return; }
+        if (hidden) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', false); }
+        await vscode.commands.executeCommand('setContext', 'kotTestToolkit.testPropertiesHidden', hidden);
+        if (!hidden) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', false); }
+        this.viewHidden = hidden;
+    }
+
+    private async hideUnbound(): Promise<void> {
+        this.unavailable = undefined;
+        this.followedEditorUri = undefined;
+        this.clearWatchers();
+        this.feature?.clear();
+        await this.session.clear();
+        await this.post();
+        await this.setViewHidden(true);
+    }
+
     private async bind(source: vscode.Uri, openText: boolean, complete = false): Promise<void> {
         this.followedEditorUri = undefined;
+        this.linkedSource = undefined;
         const paired = /(?:^|[\\/])(?:meta\.yaml|scen\.feature)$/u.test(source.fsPath) ? await (await import('./spprScenarioFiles.js')).resolveScenarioSourceUris(source) : undefined;
         if (paired?.format === 'native') { source = paired.metadataUri; }
         if (/\.feature$/iu.test(source.fsPath)) {
             if (!this.library || !this.feature) { throw new Error('Feature properties are still initializing. Retry shortly.'); }
-            const original = await this.library.sourceForGenerated(source);
-            if (original) { await this.bind(original, false, complete); return; }
-            if (/(?:^|[\\/])kot-runtime[\\/]tests[\\/]/iu.test(source.fsPath)) { throw new Error('The generated feature source is unavailable. Open its YAML source.'); }
+            if (/(?:^|[\\/])kot-runtime[\\/]tests[\\/]/iu.test(source.fsPath) && !await this.library.isCompiledFeature(source)) {
+                throw new Error('The generated feature source is unavailable. Open its YAML source.');
+            }
             await this.session.clear(); this.clearWatchers(); this.unavailable = undefined;
             await this.feature.open(source.toString());
             this.configureFeatureWatcher(source);
@@ -559,7 +611,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     }
 
     private async follow(editor: vscode.TextEditor | undefined): Promise<void> {
-        if (!this.panel || this.pinned || !editor) { return; }
+        if (this.closedByUser || this.pinned || !editor) { return; }
         let source = editor.document.uri;
         if (source.toString() === this.currentSourceUri || source.toString() === this.followedEditorUri) { return; }
         this.followedEditorUri = undefined;
@@ -663,6 +715,23 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
 
     private async receive(value: unknown): Promise<void> {
         let error: string | undefined;
+        if (value && typeof value === 'object' && 'command' in value && value.command === 'switchTestPropertiesTab') {
+            try {
+                if ('sourceUri' in value && value.sourceUri === this.currentSourceUri && 'tab' in value) {
+                    const fromCompiled = value.tab === 'source' && this.feature?.state?.compiled;
+                    await this.switchPropertiesTab(value.tab);
+                    if (fromCompiled && !this.feature?.currentSourceUri && 'sourceAction' in value
+                        && typeof value.sourceAction === 'string' && ['save', 'run', 'favorite', 'openText'].includes(value.sourceAction)) {
+                        const source = this.session.getState().source;
+                        if (source) {
+                            await this.receive({ command: 'action', action: value.sourceAction, documentUri: source.uri, documentVersion: source.version });
+                            return;
+                        }
+                    }
+                }
+            } catch (reason) { error = errorText(reason); }
+            await this.post(error, true); return;
+        }
         if (value && typeof value === 'object' && 'command' in value && value.command === 'featureAction') {
             try {
                 if (!this.feature?.currentSourceUri || this.unavailable && !('action' in value && value.action === 'pin')) { throw new Error(this.unavailable ?? 'The feature changed. Refresh the form and retry.'); }
@@ -713,12 +782,32 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         if (!panel || this.disposed || !acknowledgement && this.pendingMessages > 0) { return; }
         if (this.feature?.state) {
             const state = this.feature.state;
+            this.activeFeatureIsExport = this.isExportedFeatureScenario();
             const actions = (values: typeof state.model.actions) => values.map(action => ({ ...action, title: this.t(action.title) }));
             const message = error ?? state.error;
-            await panel.webview.postMessage({ command: 'featureState', acknowledgement, state: { ...state,
+            let linkedSourceTitle: string | undefined;
+            let linkedSourceKind: string | undefined;
+            let linkedSourceUri: string | undefined;
+            let linkedSourceState: { dirty: boolean; favorite?: boolean; canFavorite?: boolean } | undefined;
+            const linkedTab = state.compiled && this.library?.compiledFeatureSources ? 'feature' : undefined;
+            if (linkedTab) {
+                try {
+                    const sources = this.linkedSource ? [this.linkedSource] : await this.library?.compiledFeatureSources?.(vscode.Uri.parse(state.uri, true)) ?? [];
+                    if (sources.length === 1) {
+                        const document = await this.host.readDocument(sources[0].toString());
+                        const source = readScenarioProperties(document.text);
+                        linkedSourceTitle = source.title;
+                        linkedSourceKind = source.kind;
+                        linkedSourceUri = sources[0].toString();
+                        linkedSourceState = { dirty: document.dirty, ...this.library?.favorite(linkedSourceUri) };
+                    }
+                } catch { /* The generated feature remains inspectable if its source is unavailable. */ }
+            }
+            if (this.panel !== panel || this.disposed) { return; }
+            await panel.webview.postMessage({ command: 'featureState', acknowledgement, linkedTab, linkedSourceTitle, linkedSourceKind, linkedSourceUri, linkedSourceState, state: { ...state,
                 model: { ...state.model, actions: actions(state.model.actions),
                     scenarios: state.model.scenarios.map(scenario => ({ ...scenario, actions: actions(scenario.actions) })) },
-                ...(message ? { error: this.t(message) } : {}), labels: this.labels } });
+                activeScenarioIsExport: this.activeFeatureIsExport, ...(message ? { error: this.t(message) } : {}), labels: this.labels } });
             this.attachments?.bindSource(undefined); return;
         }
         let state = this.session.getState();
@@ -733,8 +822,44 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         const message = error ?? state.error;
         const outgoing: ScenarioPropertiesState = { ...state, ...(message ? { error: this.t(message), ...(error && acknowledgement ? { mutationError: true } : {}) } : {}) };
         if (this.panel === panel && !this.disposed) {
-            await panel.webview.postMessage({ command: 'state', acknowledgement, state: { ...outgoing, ...(state.source && this.library ? this.library.favorite(state.source.uri) : {}), labels: this.labels } });
+            const linkedTab = uri && this.library?.compiledFeatureForSource?.(vscode.Uri.parse(uri, true)) ? 'source' : undefined;
+            await panel.webview.postMessage({ command: 'state', acknowledgement, linkedTab, state: { ...outgoing, ...(state.source && this.library ? this.library.favorite(state.source.uri) : {}), labels: this.labels } });
             this.attachments?.bindSource(state.source && !this.unavailable ? state.source.uri : undefined);
+        }
+    }
+
+    private isExportedFeatureScenario(): boolean {
+        const state = this.feature?.state;
+        if (!state || state.compiled || !state.model.scenarios.length) { return false; }
+        const editor = vscode.window.activeTextEditor;
+        const activeLine = editor?.document.uri.toString() === state.uri ? editor.selection?.active?.line : undefined;
+        const active = activeLine === undefined ? undefined : state.model.scenarios.filter(scenario => scenario.line <= activeLine).at(-1);
+        return !!(active?.exported || state.model.scenarios.every(scenario => scenario.exported));
+    }
+
+    private async switchPropertiesTab(tab: unknown): Promise<void> {
+        const before = this.currentSourceUri;
+        if (!before || !this.library) { return; }
+        const current = vscode.Uri.parse(before, true);
+        let target: vscode.Uri | undefined;
+        if (tab === 'source' && this.feature?.state?.compiled) {
+            const sources = await this.library.compiledFeatureSources?.(current) ?? [];
+            target = sources.find(source => source.toString() === this.linkedSource?.toString()) ?? (sources.length === 1 ? sources[0] : undefined);
+            if (!target && sources.length > 1) {
+                target = (await kotUi.showQuickPick(sources.map(source => ({ label: vscode.workspace.asRelativePath(source, true), source })),
+                    { title: this.t('SPPR source') }))?.source;
+            }
+        } else if (tab === 'feature' && !this.feature?.currentSourceUri) { target = this.library.compiledFeatureForSource?.(current); }
+        if (!target) { return; }
+        const pinned = this.pinned;
+        const previousEditor = this.followedEditorUri ?? vscode.window.activeTextEditor?.document.uri.toString() ?? before;
+        await this.bind(target, false);
+        this.followedEditorUri = previousEditor;
+        this.linkedSource = tab === 'feature' ? current : target;
+        if (pinned) {
+            const feature = this.feature?.state;
+            if (feature) { await this.feature?.handle({ command: 'featureAction', action: 'pin', uri: feature.uri, version: feature.version }); }
+            else { await this.session.handle({ command: 'action', action: 'pin' }); }
         }
     }
 

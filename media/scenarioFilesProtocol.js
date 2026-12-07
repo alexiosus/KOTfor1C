@@ -130,7 +130,7 @@
         if (kind === 'attachments' || kind === 'directory') {
             return 'toggle';
         }
-        if (kind === 'feature' || kind === 'file') {
+        if (kind === 'feature' || kind === 'file' || kind === 'featureScenario') {
             return 'open';
         }
         return 'none';

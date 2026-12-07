@@ -268,6 +268,10 @@ test('excludes tab-backed main scenarios from callable project definitions and i
         ['Callable helper']
     );
     assert.equal(withMain.identity, withoutMain.identity);
+    assert.equal((await first.resolver.resolve(uri('file:///workspace-a/test.feature'), 'And Main test', withMain)).kind, 'missing');
+    const compiler = await first.resolver.resolve(uri('file:///workspace-a/scen.yaml'), 'And Main test', withMain, { compilerScenario: true });
+    assert.equal(compiler.kind, 'unique');
+    if (compiler.kind === 'unique') { assert.equal(compiler.match.definition.id, 'mainScenario:file:///workspace-a/main/scen.yaml'); }
 });
 
 test('pairs localized built-in variants into a family and selects their category path', async () => {

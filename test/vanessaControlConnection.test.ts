@@ -114,6 +114,10 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
         clearTimeout: (timer?: { active: boolean }) => { if (timer) { timer.active = false; } },
         setInterval: () => ({ unref() {} }), clearInterval() {},
         require: (name: string) => {
+            if (name === 'node:fs/promises' && legacy) { return { ...fs.promises, readFile: async (file: string) => {
+                assert.equal(file, legacy.file);
+                return legacy.text;
+            } }; }
             if (name === './kotInteraction') { return nativeInteraction; }
             if (name === 'vscode') { return { l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/gu, (_token, index) => String(args[Number(index)])) }, StatusBarAlignment: { Left: 1 }, ProgressLocation: { Notification: 1 }, TabInputText: TextTabInput,
                 workspace: { get isTrusted() { return trusted; }, getConfiguration: () => ({ get: (key: string, fallback: unknown) => key === 'autoAttach' ? autoAttach : key === 'autoStart' ? startupOptions.autoStart ?? false : fallback }) },
@@ -164,7 +168,8 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
         } });
     const register = module.exports.registerVanessaControl as (...args: unknown[]) => { ensureConnected(): Promise<boolean>; ensureAgentConnected(): Promise<boolean>;
         manager(action: 'list' | 'connect' | 'start', endpoint?: string): Promise<unknown>;
-        runLogPath(): string | undefined; session: Session; runFeature(request: Parameters<VanessaManagedRun['run']>[0]): ReturnType<VanessaManagedRun['run']> };
+        runLogPath(): string | undefined; session: Session; runFeature(request: Parameters<VanessaManagedRun['run']>[0]): ReturnType<VanessaManagedRun['run']>;
+        applyCompiledSettings(source: { parameters: string; basePath: string }, isCurrent: () => boolean, filePath: string): Promise<void> };
     const control = register({ subscriptions, workspaceState: { get: (key: string, fallback: unknown) => state.get(key) ?? fallback,
         update: async (key: string, value: unknown) => { state.set(key, value); } }, secrets: { get: async () => undefined } },
     { managedRunLog: (port: number) => port === 8888 ? '/own/manager.log' : undefined,
@@ -242,6 +247,22 @@ test('a compiled test applies its JSON in .47 and can restore confirmed values a
             assert.equal(h.settingsCalls.some(call => call.action === 'set'), !editAfterRun);
         } finally { h.dispose(); }
     }
+});
+
+test('compiled settings can be applied to the existing session without running a feature', async () => {
+    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true });
+    try {
+        const source = { parameters: '{"stoponerror":true,"ExecuteScenarios":true}', basePath: 'C:/Own' };
+        await h.applyCompiledSettings(source, () => true, 'own.feature');
+        assert.equal(h.settingsCalls.length, 0);
+        assert.equal(await h.ensureConnected(), true);
+        await h.applyCompiledSettings(source, () => true, 'own.feature');
+        assert.deepEqual(h.runEvents, ['confirm preview']);
+        const applies = h.settingsCalls.filter(call => call.action === 'apply');
+        assert.deepEqual(applies.map(call => [call.dry_run, call.preserve_ci_flags, call.parameters_json]),
+            [[true, true, '{"stoponerror":true}'], [false, true, '{"stoponerror":true}']]);
+        assert.equal(h.setting(), 'true');
+    } finally { h.dispose(); }
 });
 
 test('closing the last tab for the compiled feature reoffers restoration and the Vanessa menu can restore it', async () => {

@@ -140,7 +140,7 @@ export class AgentInfobases {
                 const inherited = checkpoint?.result as { sha256?: string; configurationDeployment?: AgentConfigurationDeployment } | undefined;
                 if (inherited?.sha256 && inherited.sha256 !== sourceSha256) { throw new Error('The owned checkpoint checksum changed.'); }
                 infobase = path.join(directory, 'infobase'); await fs.mkdir(infobase);
-                await this.ports.execute(['CREATEINFOBASE', buildFileInfobaseConnectionArgument(infobase, { trailingSemicolon: true }), '/DisableStartupDialogs', '/DisableStartupMessages'], log, false);
+                await this.ports.execute(['CREATEINFOBASE', buildFileInfobaseConnectionArgument(infobase, { trailingSemicolon: true, commandLine: true }), '/DisableStartupDialogs', '/DisableStartupMessages'], log, false);
                 if (kind !== 'empty') {
                     const operation = kind === 'dt' ? ['/RestoreIB', source!] : kind === 'cf' ? ['/LoadCfg', source!, '/UpdateDBCfg'] : ['/LoadConfigFromFiles', source!, '/UpdateDBCfg'];
                     await this.ports.execute(['DESIGNER', '/F', infobase, '/DisableStartupDialogs', '/DisableStartupMessages', ...operation], log, false);

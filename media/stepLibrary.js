@@ -422,8 +422,8 @@
         shell.classList.remove('categories-open');
     }
 
-    function treeNodeIconName(node, level) {
-        if (level > 1) { return 'folder'; }
+    function treeNodeIconName(node, level, expanded) {
+        if (level > 1) { return expanded ? 'folder-opened-compact' : 'folder-compact'; }
         if (node.id === 'favorites') { return 'star-full'; }
         return {
             builtIn: 'extensions',
@@ -439,6 +439,7 @@
     function createTreeNode(node, level) {
         const container = document.createElement('div');
         container.className = 'tree-node';
+        container.style.setProperty('--category-depth', String(level - 1));
         const standaloneNode = node.sourceGroup === 'standalone';
         const renameableGroup = featureActions.canRenameGroup(node);
         const button = document.createElement(standaloneNode || renameableGroup ? 'div' : 'button');
@@ -459,7 +460,7 @@
 
         const chevron = document.createElement('span');
         chevron.className = expandable
-            ? `tree-chevron codicon ${expanded ? 'codicon-chevron-down' : 'codicon-chevron-right'}`
+            ? `tree-chevron kot-tree-disclosure codicon ${expanded ? 'codicon-chevron-down' : 'codicon-chevron-right'}`
             : 'tree-chevron';
         chevron.setAttribute('aria-hidden', 'true');
         const label = document.createElement('span');
@@ -469,7 +470,8 @@
         count.className = 'tree-count';
         count.textContent = String(node.count);
         const icon = document.createElement('span');
-        icon.className = `tree-node-icon codicon codicon-${treeNodeIconName(node, level)}`;
+        icon.className = `tree-node-icon codicon codicon-${treeNodeIconName(node, level, expanded)}`;
+        if (level > 1 || node.sourceGroup === 'standalone') { icon.classList.add('kot-tree-type-icon'); }
         icon.setAttribute('aria-hidden', 'true');
         button.append(chevron, icon, label);
         if (standaloneNode || renameableGroup) {
@@ -646,11 +648,11 @@
         });
     }
 
-    function resourceIconClass(node) {
-        if (node.kind === 'file' || node.kind === 'feature') {
-            return 'codicon-file';
-        }
-        return 'codicon-folder';
+    function resourceIconClass(node, expanded) {
+        return {
+            file: 'codicon-file', feature: 'codicon-file-code', attachments: 'codicon-attach',
+            featureScenario: 'codicon-symbol-method'
+        }[node.kind] || (expanded ? 'codicon-folder-opened-compact' : 'codicon-folder-compact');
     }
 
     function requestScenarioFileChildren(node) {
@@ -963,6 +965,7 @@
         resourceNodesById.set(node.id, node);
         const branch = document.createElement('div');
         branch.className = 'scenario-resource-branch';
+        branch.style.setProperty('--resource-depth', String(depth));
         const row = document.createElement('div');
         row.className = `scenario-resource-row kot-tree-row scenario-resource-${node.kind}`;
         row.dataset.nodeId = node.id;
@@ -978,7 +981,7 @@
         if (node.expandable) {
             disclosure = document.createElement('button');
             disclosure.type = 'button';
-            disclosure.className = 'scenario-resource-disclosure codicon';
+            disclosure.className = 'scenario-resource-disclosure kot-tree-disclosure codicon';
             disclosure.tabIndex = -1;
             disclosure.classList.add(expanded ? 'codicon-chevron-down' : 'codicon-chevron-right');
             disclosure.setAttribute('aria-label', node.name);
@@ -993,7 +996,7 @@
         }
 
         const icon = document.createElement('span');
-        icon.className = `scenario-resource-icon codicon ${resourceIconClass(node)}`;
+        icon.className = `scenario-resource-icon kot-tree-type-icon codicon ${resourceIconClass(node, expanded)}`;
         const name = document.createElement('span');
         name.className = 'scenario-resource-name kot-tree-label';
         const nameContent = document.createElement('span');
@@ -1040,7 +1043,7 @@
         } else if (node.kind === 'file') {
             const open = document.createElement('button');
             open.type = 'button';
-            open.className = 'scenario-resource-action icon-button codicon codicon-link-external';
+            open.className = 'scenario-resource-action icon-button codicon codicon-go-to-file';
             open.title = labels.openExternally;
             open.setAttribute('aria-label', labels.openExternally);
             open.addEventListener('click', event => {
@@ -1173,7 +1176,7 @@
         if (item.hasScenarioFiles === true) {
             const disclosure = document.createElement('button');
             disclosure.type = 'button';
-            disclosure.className = 'definition-resource-disclosure codicon';
+            disclosure.className = 'definition-resource-disclosure kot-tree-disclosure codicon';
             disclosure.classList.add(resourcesExpanded
                 ? 'codicon-chevron-down'
                 : 'codicon-chevron-right');
@@ -1202,7 +1205,7 @@
         const presentation = protocol.definitionPresentation(item, labels);
         source.className = 'definition-type';
         const icon = document.createElement('span');
-        icon.className = `codicon codicon-${presentation.icon}`;
+        icon.className = `codicon codicon-${presentation.icon}${item.sourceGroup === 'user' ? '' : ' kot-tree-type-icon'}`;
         icon.setAttribute('aria-hidden', 'true');
         const label = document.createElement('span');
         label.textContent = presentation.label;
@@ -1243,7 +1246,7 @@
         )); }
         if (item.navigable === true) {
             actionButtons.set('openDefinition', createDefinitionActionButton('openDefinition',
-                'go-to-file',
+                ['main', 'nested'].includes(item.sourceGroup) ? 'edit-code' : item.sourceGroup === 'export' ? 'symbol-method-arrow' : 'go-to-file',
                 labels.openDefinition,
                 item,
                 state.pendingActions.has(`openDefinition\0${item.id}`)
@@ -1471,6 +1474,7 @@
         resourceNodesById.set(node.id, node);
         const branch = document.createElement('div');
         branch.className = 'details-resource-branch';
+        branch.style.setProperty('--resource-depth', String(depth));
         const row = document.createElement('div');
         row.className = `scenario-resource-row kot-tree-row details-resource-row scenario-resource-${node.kind}`;
         row.style.setProperty('--resource-depth', String(depth));
@@ -1484,7 +1488,7 @@
         if (isContainer) {
             const disclosure = document.createElement('button');
             disclosure.type = 'button';
-            disclosure.className = 'scenario-resource-disclosure codicon';
+            disclosure.className = 'scenario-resource-disclosure kot-tree-disclosure codicon';
             disclosure.classList.add(expanded ? 'codicon-chevron-down' : 'codicon-chevron-right');
             disclosure.setAttribute('aria-expanded', String(expanded));
             disclosure.setAttribute('aria-label', node.name);
@@ -1509,7 +1513,7 @@
         }
 
         const icon = document.createElement('span');
-        icon.className = `scenario-resource-icon codicon ${resourceIconClass(node)}`;
+        icon.className = `scenario-resource-icon kot-tree-type-icon codicon ${resourceIconClass(node, expanded)}`;
         const name = document.createElement('span');
         name.className = 'scenario-resource-name kot-tree-label';
         const nameContent = document.createElement('span');
@@ -1523,7 +1527,7 @@
         if (node.kind === 'feature' || node.kind === 'file') {
             const open = document.createElement('button');
             open.type = 'button';
-            open.className = `scenario-resource-action icon-button codicon ${node.kind === 'feature' ? 'codicon-go-to-file' : 'codicon-link-external'}`;
+            open.className = `scenario-resource-action icon-button codicon codicon-go-to-file`;
             open.title = node.kind === 'feature' ? labels.openDefinition : labels.openExternally;
             open.setAttribute('aria-label', open.title);
             open.addEventListener('click', event => {
@@ -1811,10 +1815,11 @@
         const title = document.createElement('h3');
         title.append(createDetailsScrollLabel(item.displayText, true));
         detailsContent.append(title);
-        addDetailsField(labels.definitionType || 'Type', protocol.definitionPresentation(item, labels).label, false);
+        const definitionLabel = protocol.definitionPresentation(item, labels).label;
+        addDetailsField(labels.definitionType || 'Type', definitionLabel, false);
         addDetailsField(
             labels.sourceLabel,
-            item.sourceLabel || sourceLabel(item.sourceGroup),
+            item.sourceLabel?.replace(/^(?:Main scenario|Nested scenario|Process)(?= \()/u, () => definitionLabel) || sourceLabel(item.sourceGroup),
             false,
             true
         );
@@ -2182,6 +2187,18 @@
             state.favoriteItemIds = new Set(Array.isArray(message.favoriteItemIds)
                 ? message.favoriteItemIds
                 : []);
+            const reveal = snapshotItemsById.get(message.revealItemId);
+            if (reveal) {
+                shell.classList.remove('categories-open');
+                state.query = searchInput.value = '';
+                state.sourceGroup = ['main', 'nested', 'export'].includes(reveal.sourceGroup) ? reveal.sourceGroup : null;
+                state.categoryPath = [];
+                state.groupId = undefined;
+                state.uncategorized = state.favoritesOnly = false;
+                state.language = languageFilter.value = reveal.language || 'both';
+                state.selectedItemId = reveal.id;
+                updateSearchClearButton();
+            }
             reconcileFiltersAndSelection();
             const sameFilter = previousFilter === JSON.stringify([state.query, state.favoritesOnly, state.sourceGroup,
                 state.sourceGroup === 'standalone' ? state.groupId : state.categoryPath,
@@ -2189,7 +2206,7 @@
             refreshButton.disabled = false;
             renderTree();
             renderResults(sameFilter);
-            if (focusedFeature && sameFilter) {
+            if (!reveal && focusedFeature && sameFilter) {
                 const rows = [...definitionListContent.querySelectorAll('[role="option"]')];
                 const target = rows.find(row => row.dataset.itemId === focusedItemId)
                     || rows[Math.min(focusedIndex, rows.length - 1)];
@@ -2200,7 +2217,11 @@
                     definitionList.focus({ preventScroll: true });
                 }
             }
-            if (sameFilter) {
+            if (reveal) {
+                selectItem(reveal.id, false, true);
+                detailsContent.scrollTop = 0;
+                selectedDefinitionRow?.scrollIntoView?.({ block: 'nearest' });
+            } else if (sameFilter) {
                 definitionList.scrollTop = listScroll.top;
                 definitionList.scrollLeft = listScroll.left;
             }

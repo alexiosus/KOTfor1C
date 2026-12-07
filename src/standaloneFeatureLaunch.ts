@@ -95,6 +95,12 @@ const PATH_FIELDS: ReadonlyArray<readonly [readonly string[], string]> = [
     [['ScenarioLogFile'], 'textlogname'], [['ScenarioOutFile'], 'logpath']
 ];
 
+export const standaloneLaunchParameterKeys = [
+    'VanessaFolder', 'VanessaLibraries', 'Libraries', 'LaunchDBFolder', 'TestClientDBPath', 'InfobasePath', 'TestClientDB',
+    'TestClientType', 'TestClientPort', 'ExtraParams',
+    ...BOOLEAN_FIELDS.map(([key]) => key), ...NUMBER_FIELDS.map(([key]) => key), ...PATH_FIELDS.flatMap(([keys]) => keys)
+];
+
 function parseBoolean(value: string, key: string): boolean {
     if (/^(?:true|1|yes|да|истина)$/iu.test(value)) { return true; }
     if (/^(?:false|0|no|нет|ложь)$/iu.test(value)) { return false; }
@@ -117,6 +123,22 @@ function launchSettingContainers(root: Record<string, JsonValue>): Record<string
     return [root, ...Object.entries(root)
         .filter(([key, value]) => sectionAliases.has(key.toLowerCase()) && value && typeof value === 'object' && !Array.isArray(value))
         .map(([, value]) => value as Record<string, JsonValue>)];
+}
+
+export function launchLibraryCatalogs(json: JsonValue): { owner: Record<string, JsonValue>; key: string } | undefined {
+    if (!json || typeof json !== 'object' || Array.isArray(json)) { return undefined; }
+    const owner = launchSettingContainers(json).find(section => findObjectKeyByAlias(section, 'librarycatalogs')) ?? json;
+    return { owner, key: findObjectKeyByAlias(owner, 'librarycatalogs') ?? 'КаталогиБиблиотек' };
+}
+
+export function launchVanessaFolder(json: JsonValue): string | undefined {
+    if (!json || typeof json !== 'object' || Array.isArray(json)) { return undefined; }
+    for (const section of launchSettingContainers(json)) {
+        const key = findObjectKeyByAlias(section, 'instrpath');
+        const value = key && section[key];
+        if (typeof value === 'string' && value.trim()) { return value; }
+    }
+    return undefined;
 }
 
 function selectedClient(root: Record<string, JsonValue>): Record<string, JsonValue> {

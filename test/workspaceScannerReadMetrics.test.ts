@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit } from '../src/boundedConcurrency';
+import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit, yieldBackgroundWork } from '../src/boundedConcurrency';
 import { buildScenarioCatalog } from '../src/scenarioCatalog';
 
-test('scanner overlaps 32 descriptor reads and reports read diagnostics', async () => {
+test('scanner limits descriptor and directory reads and reports read diagnostics', async () => {
     const ts = require(path.join(process.cwd(), 'node_modules', 'typescript')) as typeof import('typescript');
     const source = fs.readFileSync(path.join(process.cwd(), 'src', 'workspaceScanner.ts'), 'utf8');
     const compiled = ts.transpileModule(source, {
@@ -103,7 +103,7 @@ test('scanner overlaps 32 descriptor reads and reports read diagnostics', async 
                 case 'vscode': return vscode;
                 case 'fs': return fakeFs;
                 case 'path': return path;
-                case './boundedConcurrency': return { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit };
+                case './boundedConcurrency': return { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit, yieldBackgroundWork };
                 case './scenarioCatalog': return { buildScenarioCatalog };
                 case './scenarioScanRoot': return {
                     resolveScenarioScanRootFsPath: () => root,
@@ -132,8 +132,8 @@ test('scanner overlaps 32 descriptor reads and reports read diagnostics', async 
     assert.equal(catalog.all.length, 40);
     assert.equal(catalog.byName.size, 40);
     assert.equal(catalog.byName.get('scenario-7')?.[0].relativePath, 'scenario-7');
-    assert.equal(maxActiveReads, 32);
-    assert.equal(maxActiveDirectoryReads, 16);
+    assert.equal(maxActiveReads, 8);
+    assert.equal(maxActiveDirectoryReads, 4);
     assert.equal(totalDirectoryReads, 41);
     assert.equal(fallbackReads, 1);
     assert.equal(canonicalPathCalls, 0);
@@ -142,11 +142,11 @@ test('scanner overlaps 32 descriptor reads and reports read diagnostics', async 
     assert.equal(Number(directoryMetrics[1]), 41);
     assert.ok(Number(directoryMetrics[2]) > 0);
     assert.ok(Number(directoryMetrics[3]) >= Number(directoryMetrics[2]));
-    assert.equal(Number(directoryMetrics[4]), 16);
+    assert.equal(Number(directoryMetrics[4]), 4);
     const metrics = logs[0].match(/read p50 (\d+) ms, p95 (\d+) ms, path (\d+) ms, parse (\d+) ms, fallback attempts (\d+)/);
     assert.ok(metrics);
     assert.ok(Number(metrics[1]) > 0);
-    assert.ok(Number(metrics[2]) > Number(metrics[1]));
+    assert.ok(Number(metrics[2]) >= Number(metrics[1]));
     assert.equal(Number(metrics[3]), 0);
     assert.equal(Number(metrics[4]), 80);
     assert.equal(Number(metrics[5]), 1);

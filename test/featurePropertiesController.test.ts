@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FeaturePropertiesController } from '../src/featurePropertiesController';
-function harness() {
+function harness(compiled = false) {
     let document = { uri: 'file:///test.feature', text: 'Feature: Test\nScenario: One\n', version: 1, dirty: false };
     let favorite = false; const actions: string[] = [];
     const controller = new FeaturePropertiesController({
         readDocument: async uri => { assert.equal(uri, document.uri); return { ...document }; },
         replaceDocument: async (before, text) => { if (before.version !== document.version) { return false; } document = { ...document, text, version: document.version + 1, dirty: true }; return true; },
         saveDocument: async () => { document.dirty = false; return true; },
-        decorate: async () => ({ favorite, canFavorite: true }),
+        decorate: async () => ({ favorite, canFavorite: true, compiled }),
         action: async action => { actions.push(action); if (action === 'favorite') { favorite = !favorite; } }
     });
     const request = (extra: any) => controller.handle({ command: 'featureAction', uri: document.uri, version: document.version, ...(extra.action === 'edit' ? { baseValue: extra.field === 'tags' ? controller.state?.model.tags.join(' ') : controller.state?.model[extra.field as 'title' | 'description'] } : {}), ...extra });
@@ -48,6 +48,16 @@ test('structural and scenario actions must match the current parsed feature', as
     await assert.rejects(h.request({ action: 'openScenario', line: 99 }), /available/iu);
     await h.request({ action: 'openScenario', line: 1 });
     assert.equal(h.actions.at(-1), 'openScenario');
+});
+
+test('compiled feature properties allow a current scenario run and reject edits or stale lines', async () => {
+    const h = harness(true); await h.controller.open(h.document().uri);
+    await assert.rejects(h.request({ action: 'edit', field: 'title', value: 'Changed' }), /read-only/iu);
+    await assert.rejects(h.request({ action: 'runScenario', line: 0 }), /available/iu);
+    await assert.rejects(h.request({ action: 'runScenario', line: 1, version: 0 }), /changed/iu);
+    await h.request({ action: 'runScenario', line: 1 });
+    assert.deepEqual(h.actions, ['runScenario']);
+    assert.match(h.document().text, /Feature: Test/u);
 });
 
 test('external field edits are never overwritten by an older draft carrying a newer document version', async () => {

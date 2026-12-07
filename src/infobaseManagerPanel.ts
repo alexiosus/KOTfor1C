@@ -1,20 +1,19 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
 import {
     addInfobaseToLauncherInteractive,
     configureInfobaseStartupParametersInteractive,
     copyInfobaseInteractive,
-    createInfobaseInteractive,
+    createOrAddInfobaseInteractive,
     exportInfobaseConfigurationToCfInteractive,
     editInfobaseInteractive,
     exportInfobaseToDtInteractive,
-    forgetManagedInfobase,
     ManagedInfobaseRecord,
     openInfobaseInDesigner,
     openInfobaseInEnterprise,
     recreateInfobaseInteractive,
-    rememberManualInfobase,
+    removeInfobaseFromKot,
     removeInfobaseFromLauncherInteractive,
     restoreInfobaseFromDtInteractive,
     revealInfobaseInOs,
@@ -31,6 +30,8 @@ import { getTranslator } from './localization';
 import { normalizeInfobaseConnectionIdentity } from './oneCInfobaseConnection';
 import { type ConfiguredOneCPlatform, ensureOneCPlatformsCatalogInitialized } from './oneCPlatform';
 
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
+
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 type InfobaseManagerSortMode = 'alphabetical' | 'lastOpened' | 'manual';
@@ -38,11 +39,14 @@ type InfobaseManagerSortMode = 'alphabetical' | 'lastOpened' | 'manual';
 const INFOBASE_MANAGER_SORT_MODE_KEY = 'infobaseManager.sortMode';
 const INFOBASE_MANAGER_MANUAL_ORDER_KEY = 'infobaseManager.manualOrder';
 const INFOBASE_MANAGER_SHOW_HIDDEN_KEY = 'infobaseManager.showHidden';
+const TEST_CLIENT_ORDER_KEY = 'infobaseManager.testClientOrder';
 
 interface InfobaseManagerWebviewState {
     vanessaClients: VanessaInfobaseClientsView | null;
     clientFocusRequest: number;
-    infobases: Array<ManagedInfobaseRecord & { running: boolean; operation: string | null; runtimeModes: string[]; runtimeClients: string[] }>;
+    testClientOrder: readonly string[];
+    infobases: Array<ManagedInfobaseRecord & { running: boolean; operation: string | null; runtimeModes: string[]; runtimeClients: string[];
+        clientView?: VanessaInfobaseClientsView }>;
     platforms: ConfiguredOneCPlatform[];
     selectedInfobasePath: string | null;
     pendingAction: string | null;
@@ -65,6 +69,7 @@ interface InfobaseManagerWebviewMessage {
     movedInfobasePath?: string;
     targetInfobasePath?: string;
     dropPlacement?: string;
+    testClientOrder?: unknown;
 }
 
 function getNonce(): string {
@@ -125,7 +130,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
     ) {
         this.disposables.push(
             managedInfobaseRuntimeTracker.onDidChange(() => { void this.postState(); }),
-            vscode.workspace.onDidChangeConfiguration(event => {
+            workspaceSettings.onDidChangeConfiguration(event => {
                 if (event.affectsConfiguration('kotTestToolkit.platforms.catalog')) {
                     void this.refreshState();
                 }
@@ -244,12 +249,17 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         const clients = this.selectedInfobasePath && this.clients ? this.clients.service.stateFor(this.selectedInfobasePath) : null;
         return {
             vanessaClients: clients ? { ...clients, error: clients.error ? formatVanessaClientError({ message: clients.error, details: clients.errorDetails }, this.clientTranslate) : null } : null,
+            testClientOrder: this.context.workspaceState.get<string[]>(TEST_CLIENT_ORDER_KEY, []),
             clientFocusRequest: this.clientFocusRequest,
-            infobases: this.infobases.map(infobase => ({ ...infobase,
-                runtimeModes: [...(managedInfobaseRuntimeTracker.runningModes?.(infobase.infobasePath) ?? []), ...(this.clients?.service.stateFor(infobase.infobasePath).runtimeClients?.length ? ['vanessa'] : [])],
-                runtimeClients: this.clients?.service.stateFor(infobase.infobasePath).runtimeClients?.map(row => row.name) ?? [],
-                running: running.has(this.normalizePathForCompare(infobase.infobasePath)),
-                operation: this.pendingInfobasePath && this.normalizePathForCompare(this.pendingInfobasePath) === this.normalizePathForCompare(infobase.infobasePath) ? this.pendingAction : null })),
+            infobases: this.infobases.map(infobase => {
+                const view = this.clients?.service.stateFor(infobase.infobasePath);
+                return { ...infobase,
+                    runtimeModes: [...(managedInfobaseRuntimeTracker.runningModes?.(infobase.infobasePath) ?? []), ...(view?.runtimeClients?.length ? ['vanessa'] : [])],
+                    runtimeClients: view?.runtimeClients?.map(row => row.name) ?? [],
+                    clientView: view ? { ...view, error: view.error ? formatVanessaClientError({ message: view.error, details: view.errorDetails }, this.clientTranslate) : null } : undefined,
+                    running: running.has(this.normalizePathForCompare(infobase.infobasePath)),
+                    operation: this.pendingInfobasePath && this.normalizePathForCompare(this.pendingInfobasePath) === this.normalizePathForCompare(infobase.infobasePath) ? this.pendingAction : null };
+            }),
             platforms: this.platforms,
             selectedInfobasePath: this.selectedInfobasePath,
             pendingAction: this.pendingAction,
@@ -427,7 +437,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         try {
             await action();
         } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = (await getTranslator(this.context.extensionUri))(error instanceof Error ? error.message : String(error));
             this.lastError = message;
             kotUi.showErrorMessage(message);
         } finally {
@@ -484,7 +494,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                 return;
             case 'create':
                 await this.executePanelAction(t('Creating infobase...'), async () => {
-                    const createdInfobasePath = await createInfobaseInteractive(this.context);
+                    const createdInfobasePath = await createOrAddInfobaseInteractive(this.context);
                     if (createdInfobasePath?.trim()) {
                         this.selectedInfobasePath = createdInfobasePath.trim();
                     }
@@ -506,27 +516,17 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                 await this.setShowHidden(Boolean(message.showHidden));
                 await this.refreshState();
                 return;
+            case 'setTestClientOrder': {
+                const order = message.testClientOrder;
+                if (originatingPanel !== this.panel || !Array.isArray(order) || order.length > 10000 || !this.clients) { return; }
+                const known = new Set(this.infobases.flatMap(base => this.clients!.service.stateFor(base.infobasePath).rows
+                    .map(row => JSON.stringify([base.infobasePath, row.id]))));
+                await this.context.workspaceState.update(TEST_CLIENT_ORDER_KEY, [...new Set(order.filter(id => known.has(id)))]);
+                return;
+            }
             case 'reorderManual':
                 await this.executePanelAction(t('Updating infobase order...'), async () => {
                     await this.reorderManualInfobases(message.movedInfobasePath, message.targetInfobasePath, message.dropPlacement);
-                });
-                return;
-            case 'addManual':
-                await this.executePanelAction(t('Adding infobase path...'), async () => {
-                    const selection = await kotUi.showOpenDialog({
-                        canSelectFiles: false,
-                        canSelectFolders: true,
-                        canSelectMany: false,
-                        title: t('Choose infobase folder'),
-                        openLabel: t('Use this folder')
-                    });
-                    if (!selection || selection.length === 0) {
-                        return;
-                    }
-
-                    const selectedPath = selection[0].fsPath;
-                    await rememberManualInfobase(this.context, selectedPath, null);
-                    this.selectedInfobasePath = selectedPath;
                 });
                 return;
             case 'setPreferredPlatform':
@@ -660,8 +660,10 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                 });
                 return;
             case 'forgetManual':
-                await this.executePanelAction(t('Forgetting infobase path from manager...'), async () => {
-                    await forgetManagedInfobase(this.context, selectedInfobase.infobasePath);
+                await this.executePanelAction(t('Removing infobase from KOT list…'), async () => {
+                    await removeInfobaseFromKot(this.context, selectedInfobase.infobasePath);
+                    if (this.selectedInfobasePath === selectedInfobase.infobasePath) { this.selectedInfobasePath = null; }
+                    void kotUi.showInformationMessage(t('Infobase removed from the KOT list.'));
                 });
                 return;
             case 'toggleHidden':
@@ -691,17 +693,29 @@ export class InfobaseManagerPanel implements vscode.Disposable {
 
         const loc = {
             hidden: t('Hidden'),
+            allTestClients: t('Test clients by infobase'),
+            noTestClients: t('No test clients found for the listed infobases.'),
+            searchTestClients: t('Search test clients'),
+            noClientMatches: t('No matching test clients'),
+            infobaseDetails: t('Infobase details'),
+            clientColumn: t('Test client'),
+            groupedClients: t('Group by infobase'), flatClients: t('Single table'), clientViewMode: t('Test client view'),
+            manualClientOrder: t('Manual order'),
+            baseColumn: t('Infobase'),
+            clientConnected: t('Connected'),
             vanessaClients: {
                 title: t('Vanessa test clients'), connectManager: t('Connect Vanessa'), settings: t('Connection settings'), refresh: t('Refresh'),
                 hint: t('Select saved users to add or connect them in the current Vanessa session.'), all: t('All users'), new: t('Add user'),
-                liveOnly: t('Vanessa only'), saveToKot: t('Save to KOT'), outdated: t('Settings differ from saved'), updateConnect: t('Apply and connect'), passwordLabel: t('Password'), keysLabel: t('Launch keys'), emptyShort: t('Add a test client to open this infobase in Vanessa.'),
+                liveOnly: t('Vanessa only'), saveToKot: t('Save to KOT'), deleteProfile: t('Delete from Vanessa'), outdated: t('Settings differ from saved'), updateConnect: t('Apply and connect'), passwordLabel: t('Password'), keysLabel: t('Launch keys'), emptyShort: t('Add a test client to open this infobase in Vanessa.'),
                 currentPort: t('Port in Vanessa: {0}'),
+                maskedPasswordNote: t('Vanessa hides this password from KOT. To clear it, edit the client profile in Vanessa.'),
                 working: t('Updating clients…'), loading: t('Reading clients…'), ready: t('Vanessa connected'), detached: t('Vanessa not connected'),
                 add: t('Add to Vanessa'), connect: t('Connect'), disconnect: t('Disconnect'), select: t('Select client'),
                 empty: t('No saved users for this infobase. Add a user or leave its name empty for the default user.'),
                 defaultUser: t('Default user'), local: t('Saved locally'), added: t('Added to Vanessa'), connected: t('Connected'),
                 conflict: t('Profile conflict'), unsupported: t('Unsupported profile'), unknown: t('Not checked'), active: t('Active'),
-                edit: t('Edit client'), password: t('Set password'), keys: t('Edit launch keys'), replace: t('Replace Vanessa profile'), remove: t('Remove saved client'),
+                baseColumn: t('Infobase'), dragToReorder: t('Drag to reorder'),
+                edit: t('Edit client'), password: t('Set password'), keys: t('Edit launch keys'), replace: t('Replace Vanessa profile'), remove: t('Delete from KOT'),
                 username: t('Infobase user (optional)'), name: t('Client name'), type: t('Client type'), thin: t('Thin'), thick: t('Thick'),
                 details: t('Connection details'), synonym: t('Synonym'), computer: t('Computer'), port: t('Saved port'), save: t('Save'), cancel: t('Cancel'),
                 portNote: t('MCP cannot apply or verify saved client ports. The displayed ports are local settings; managed launches can apply the complete set.')
@@ -712,8 +726,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             resizePanels: t('Resize panels'),
             status: t('Status'),
             refresh: t('Refresh'),
-            createInfobase: t('Create infobase'),
-            addInfobasePath: t('Add path'),
+            createInfobase: t('Add infobase'),
             manageEtalonBases: t('Reference infobases'),
             searchPlaceholder: t('Search bases'),
             sortLabel: t('Sort'),
@@ -766,7 +779,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             showLogs: t('Show logs'),
             addToLauncher: t('Add to launcher'),
             removeFromLauncher: t('Remove from launcher'),
-            forgetManual: t('Forget manual path'),
+            forgetManual: t('Remove from KOT list'),
             hideInfobase: t('Hide infobase'),
             unhideInfobase: t('Unhide infobase'),
             lastError: t('Last error'),
@@ -838,9 +851,6 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                     <button id="createBtn" class="toolbar-btn icon-only" type="button" title="${escapeHtml(loc.createInfobase)}" aria-label="${escapeHtml(loc.createInfobase)}">
                         <span class="codicon codicon-add" aria-hidden="true"></span>
                     </button>
-                    <button id="addManualBtn" class="toolbar-btn icon-only" type="button" title="${escapeHtml(loc.addInfobasePath)}" aria-label="${escapeHtml(loc.addInfobasePath)}">
-                        <span class="codicon codicon-folder-opened" aria-hidden="true"></span>
-                    </button>
                     </div>
                 </div>
                 <div class="sidebar-controls">
@@ -881,7 +891,30 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             </aside>
 
             <div class="kot-pane-resizer" role="separator" aria-orientation="vertical" aria-label="${escapeHtml(loc.resizePanels)}" tabindex="0"></div>
-            <section class="panel content-panel">
+            <section id="infobaseContent" class="panel content-panel">
+                <nav class="infobase-content-tabs" aria-label="${escapeHtml(loc.title)}">
+                    <button id="showDetailsBtn" type="button" class="toolbar-btn" aria-pressed="true">${escapeHtml(loc.infobaseDetails)}</button>
+                    <button id="showClientsBtn" type="button" class="toolbar-btn" aria-pressed="false" aria-controls="clientOverview">${escapeHtml(loc.allTestClients)}</button>
+                </nav>
+                <section id="clientOverview" class="section-card hidden">
+                    <div class="client-overview-tools">
+                        <select id="clientOverviewMode" aria-label="${escapeHtml(loc.clientViewMode)}">
+                            <option value="grouped">${escapeHtml(loc.groupedClients)}</option>
+                            <option value="flat">${escapeHtml(loc.flatClients)}</option>
+                        </select>
+                        <button class="toolbar-btn" id="clientOrderMode" type="button" aria-pressed="false" hidden>${escapeHtml(loc.manualClientOrder)}</button>
+                        <label class="search-frame client-search">
+                            <span class="codicon codicon-search" aria-hidden="true"></span>
+                            <input id="clientOverviewSearch" type="search" class="search-input" placeholder="${escapeHtml(loc.searchTestClients)}" aria-label="${escapeHtml(loc.searchTestClients)}">
+                        </label>
+                    </div>
+                    <p id="clientOverviewNoMatches" role="status" hidden>${escapeHtml(loc.noClientMatches)}</p>
+                    <div id="clientOverviewColumns" class="v-client-flat-columns" role="row" hidden>
+                        ${[['baseName', loc.baseColumn], ['name', loc.clientColumn], ['state', loc.status]].map(([key, title]) => `<span role="columnheader" aria-sort="none"><button type="button" class="toolbar-btn" data-client-sort="${key}">${escapeHtml(title)} <span class="codicon codicon-arrow-swap" aria-hidden="true"></span></button></span>`).join('')}
+                    </div>
+                    <div id="clientOverviewGroups"><p id="clientOverviewEmpty">${escapeHtml(loc.noTestClients)}</p></div>
+                    <div id="clientOverviewFlat" hidden></div>
+                </section>
                 <div id="emptyState" class="empty-state hidden">
                     <strong>${escapeHtml(loc.noSelection)}</strong>
                     <p>${escapeHtml(loc.noSelectionHint)}</p>
@@ -956,7 +989,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                                             <span class="codicon codicon-close" aria-hidden="true"></span>
                                             <span>${escapeHtml(loc.forgetManual)}</span>
                                         </button>
-                                        <button id="toggleHiddenAction" class="menu-item" type="button" data-command="toggleHidden" data-requires-selection="true">
+                                        <button id="toggleHiddenAction" class="menu-item hidden" type="button" data-command="toggleHidden" data-requires-selection="true">
                                             <span class="codicon codicon-eye-closed" aria-hidden="true"></span>
                                             <span id="toggleHiddenActionLabel">${escapeHtml(loc.hideInfobase)}</span>
                                         </button>

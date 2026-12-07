@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { localFileUri, virtualFilePath } from './helpers/filePaths';
 import type { ProjectDefinitionFileRecord } from '../src/projectDefinition';
+import type { UserStepLibraryInspectionCache } from '../src/userStepLibraryState';
 import {
     parseProjectDefinitionCache,
     ProjectDefinitionCache
@@ -41,6 +42,9 @@ class MemoryFileSystem implements ProjectDefinitionFileSystem {
     maxDirectoryReads = 0;
     activeFileReads = 0;
     maxFileReads = 0;
+    activeRealpaths = 0;
+    maxRealpaths = 0;
+    readonly realpaths: string[] = [];
     delay = false;
     blockedDirectory?: { path: string; gate: ReturnType<typeof deferred<void>> };
     blockedRealpath?: { path: string; gate: ReturnType<typeof deferred<void>> };
@@ -111,10 +115,19 @@ class MemoryFileSystem implements ProjectDefinitionFileSystem {
     }
 
     async realpath(value: string): Promise<string> {
-        if (this.blockedRealpath?.path === virtualFilePath(value)) {
-            await this.blockedRealpath.gate.promise;
+        this.realpaths.push(virtualFilePath(value));
+        this.activeRealpaths += 1;
+        this.maxRealpaths = Math.max(this.maxRealpaths, this.activeRealpaths);
+        try {
+            if (this.blockedRealpath?.path === virtualFilePath(value)) {
+                await this.blockedRealpath.gate.promise;
+            } else if (this.delay) {
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            return this.physicalPath(value);
+        } finally {
+            this.activeRealpaths -= 1;
         }
-        return this.physicalPath(value);
     }
 }
 
@@ -245,6 +258,169 @@ function createService(
         yieldEvery: 2
     });
 }
+
+test('overlapping roots reuse directory reads and resolve only their roots', async t => {
+    const fileSystem = new MemoryFileSystem();
+    fileSystem.delay = true;
+    for (let index = 0; index < 12; index++) {
+        fileSystem.setFile(`/workspace/active/nested/${index}.feature`, exportFeature(`Export ${index}`));
+    }
+    const service = createService(fileSystem, { concurrency: 3 });
+    t.after(() => service.dispose());
+    service.startProfile({ ...configuration('active'), libraryRootPaths: ['/workspace/active', '/workspace/active/nested'] });
+    await service.waitForIdle();
+    assert.equal(service.getSnapshot()!.definitions.length, 12);
+    assert.equal(fileSystem.directoryReads.filter(directory => directory === '/workspace/active/nested').length, 1);
+    assert.deepEqual(fileSystem.realpaths, ['/workspace/active', '/workspace/active/nested']);
+    assert.equal(fileSystem.fileReads.length, 12);
+});
+
+test('canonical root traversal keeps navigable aliases and skips nested junctions', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-index-paths-'));
+    t.after(async () => {
+        assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const physical = path.join(root, 'physical');
+    const alias = path.join(root, 'alias');
+    const other = path.join(root, 'other');
+    await fs.mkdir(physical);
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(physical, 'Export.feature'), exportFeature('Visible export'));
+    await fs.writeFile(path.join(other, 'Hidden.feature'), exportFeature('Unconfigured export'));
+    await fs.symlink(physical, alias, 'junction');
+    await fs.symlink(other, path.join(physical, 'linked'), 'junction');
+    const realpaths: string[] = [];
+    const service = new ProjectDefinitionIndexService({
+        parserVersion: 'test',
+        fileSystem: {
+            readDirectory: async directory => (await fs.readdir(directory, { withFileTypes: true }))
+                .filter(entry => entry.isDirectory() || entry.isFile())
+                .map(entry => ({ name: entry.name, type: entry.isDirectory() ? 'directory' as const : 'file' as const })),
+            stat: file => fs.stat(file),
+            readFile: file => fs.readFile(file, 'utf8'),
+            realpath: file => { realpaths.push(file); return fs.realpath(file); }
+        }
+    });
+    t.after(() => service.dispose());
+    service.startProfile(configuration('active', alias));
+    await service.waitForIdle();
+    assert.deepEqual(realpaths, [alias]);
+    assert.deepEqual(service.getSnapshot()!.definitions.map(item => item.template), ['Visible export']);
+    assert.equal(service.getSnapshot()!.definitions[0].definitionLocation!.uri, localFileUri(path.join(alias, 'Export.feature')));
+});
+
+test('only registered BSL modules inspect libraries and share a cache limited to one scan', async t => {
+    const fileSystem = new MemoryFileSystem();
+    fileSystem.setFile('/workspace/active/First.bsl', userStep('First step'));
+    fileSystem.setFile('/workspace/active/Second.bsl', userStep('Second step'));
+    fileSystem.setFile('/workspace/active/Utilities.bsl', 'Процедура Helper()\nКонецПроцедуры');
+    const inspections: Array<{ source: string; cache: UserStepLibraryInspectionCache | undefined }> = [];
+    const service = new ProjectDefinitionIndexService({
+        parserVersion: 'test', fileSystem,
+        resolveUserStepLibrary: async (source, _root, cache) => {
+            inspections.push({ source, cache });
+            return { status: 'ready', sourceDirectory: '/workspace/active' };
+        }
+    });
+    t.after(() => service.dispose());
+    service.startProfile(configuration('active'));
+    await service.waitForIdle();
+    assert.equal(inspections.length, 2);
+    assert.ok(inspections[0].cache);
+    assert.equal(inspections[0].cache, inspections[1].cache);
+    await service.refreshLibraries();
+    assert.equal(inspections.length, 4);
+    assert.notEqual(inspections[0].cache, inspections[2].cache);
+    assert.equal(inspections[2].cache, inspections[3].cache);
+});
+
+test('scan logs report phases, process load and reuse of parsed feature records', async t => {
+    const fileSystem = new MemoryFileSystem();
+    fileSystem.setFile('/workspace/active/export.feature', exportFeature('Export'), 1);
+    const messages: string[] = [];
+    const service = new ProjectDefinitionIndexService({
+        parserVersion: 'test', fileSystem, cache: new MemoryCache(), log: message => messages.push(message)
+    });
+    t.after(() => service.dispose());
+    service.startProfile(configuration('active'));
+    await service.waitForIdle();
+    assert.ok(messages.some(message => /status=phase-completed phase=enumerate/u.test(message)));
+    assert.ok(messages.some(message => /status=root-completed configured_root=.*physical_root=.*directories=1 candidates=1/u.test(message)));
+    assert.match(messages.at(-1)!, /status=completed phase=save-cache.*cpu_ms=\d+.*rss_mb=\d+.*directories=\d+ sources=1 reads=1 parsed=1 cache_hits=0/u);
+    await service.refreshLibraries();
+    assert.match(messages.at(-1)!, /status=completed.*sources=1 reads=0 parsed=0 cache_hits=1/u);
+});
+
+test('startup exposes cached exports while awaiting fresh verification of user-step libraries', async t => {
+    const fileSystem = new MemoryFileSystem();
+    fileSystem.setFile('/workspace/active/export.feature', exportFeature('Cached export'), 1);
+    fileSystem.setFile('/workspace/active/Steps.bsl', userStep('Compiled step'), 1);
+    const cache = new MemoryCache();
+    const first = new ProjectDefinitionIndexService({
+        parserVersion: 'test', fileSystem, cache,
+        resolveUserStepLibrary: async () => ({ status: 'ready', sourceDirectory: '/workspace/active' })
+    });
+    first.startProfile(configuration('active'));
+    await first.waitForIdle();
+    first.dispose();
+    const enumeration = deferred<void>();
+    const cached = deferred<void>();
+    fileSystem.blockedDirectory = { path: '/workspace/active', gate: enumeration };
+    const second = new ProjectDefinitionIndexService({
+        parserVersion: 'test', fileSystem, cache,
+        resolveUserStepLibrary: async () => ({ status: 'stale', sourceDirectory: '/workspace/active' })
+    });
+    t.after(() => { enumeration.resolve(); second.dispose(); });
+    second.onDidChangeSnapshot(event => { if (event.reason === 'cache') { cached.resolve(); } });
+    second.startProfile(configuration('active'));
+    const ready = second.ensureReady();
+    await cached.promise;
+    assert.deepEqual(second.getSnapshot()!.definitions.map(item => item.template), ['Cached export']);
+    enumeration.resolve();
+    const complete = await ready;
+    assert.equal(complete.definitions.find(item => item.kind === 'userStep')!.userStepLibrary?.status, 'stale');
+});
+
+test('discovery adds authored definitions without requiring runtime library roots', async () => {
+    const fileSystem = new MemoryFileSystem();
+    const watchers = new WatchHarness();
+    fileSystem.setFile('/workspace/tests/notes.feature', exportFeature('Authored export'));
+    fileSystem.setFile('/workspace/tests/Steps.bsl', userStep('Custom test step'));
+    fileSystem.setFile('/workspace/tests/generated/copy.feature', exportFeature('Generated export'));
+    const service = createService(fileSystem, { watches: watchers });
+    service.startProfile({ ...configuration('active'), libraryRootPaths: [], discoveryRootPaths: ['/workspace/tests'],
+        discoveryExcludedPaths: ['/workspace/tests/generated'] });
+    await service.waitForIdle();
+    assert.deepEqual(service.getSnapshot()!.definitions.map(item => item.template).sort(), ['Authored export', 'Custom test step']);
+    watchers.callbacks.get('/workspace/tests')!.create('/workspace/tests/generated/copy.feature');
+    await service.waitForIdle();
+    assert.equal(service.getSnapshot()!.definitions.length, 2);
+    service.dispose();
+});
+
+test('empty runtime libraries still index local Vanessa libraries and ignore the rest of the distribution', async () => {
+    const fileSystem = new MemoryFileSystem();
+    const watchers = new WatchHarness();
+    const installation = '/workspace/tools/vanessa';
+    const library = `${installation}/features/Libraries`;
+    const source = `${library}/Drive/TechnicalSteps.feature`;
+    fileSystem.setFile(source, exportFeature('Drive export'));
+    fileSystem.setFile(`${library}/Drive/CustomSteps.bsl`, userStep('Drive step'));
+    fileSystem.setFile(`${installation}/training/Export.feature`, exportFeature('Training export'));
+    fileSystem.setFile(`${library}/generated/Export.feature`, exportFeature('Build export'));
+    fileSystem.setFile(`${installation}/copy/features/Libraries/Second.feature`, exportFeature('Secondary export'));
+    const service = createService(fileSystem, { watches: watchers });
+    service.startProfile({ ...configuration('active'), libraryRootPaths: [], discoveryRootPaths: ['/workspace'],
+        projectVanessaRoots: [installation, `${installation}/copy`], discoveryExcludedPaths: [`${library}/generated`] });
+    await service.waitForIdle();
+    assert.deepEqual(service.getSnapshot()!.definitions.map(item => item.template).sort(), ['Drive export', 'Drive step', 'Secondary export']);
+    fileSystem.setFile(source, exportFeature('Updated Drive export'), 2);
+    watchers.callbacks.get(path.join(installation, 'features', 'Libraries'))!.change(source);
+    await service.waitForIdle();
+    assert.ok(service.getSnapshot()!.definitions.some(item => item.template === 'Updated Drive export'));
+    service.dispose();
+});
 
 test('reuses exact cached records and reads only changed files', async () => {
     const fileSystem = new MemoryFileSystem();
@@ -756,4 +932,81 @@ test('a full library refresh replaces files removed and added by a branch change
     files.deleteFile('/workspace/active/old.feature');files.setFile('/workspace/active/new.feature',exportFeature('New branch'),2);
     await service.refreshLibraries();
     assert.deepEqual([...service.getSnapshot()!.files.keys()],[localFileUri("/workspace/active/new.feature")]);service.dispose();
+});
+
+test('reloading an unchanged profile replaces the cached branch inventory and updates retained sources', async t => {
+    const files = new MemoryFileSystem();
+    const config = configuration('active');
+    files.setFile('/workspace/active/removed.feature', exportFeature('Removed export'), 1);
+    files.setFile('/workspace/active/retained.feature', exportFeature('Before checkout'), 1);
+    const service = new ProjectDefinitionIndexService({
+        parserVersion: 'branch-test', fileSystem: files, cache: new MemoryCache(),
+        loadConfigurations: async () => [config]
+    });
+    t.after(() => service.dispose());
+    service.start();
+    await service.waitForIdle();
+    assert.equal(service.getSnapshot()!.definitions.length, 2);
+    files.deleteFile('/workspace/active/removed.feature');
+    files.setFile('/workspace/active/retained.feature', exportFeature('After checkout'), 2);
+    files.setFile('/workspace/active/added.feature', exportFeature('Added export'), 2);
+    files.setFile('/workspace/active/AddedSteps.bsl', userStep('Added user step'), 2);
+    await service.reloadConfigurations();
+    await service.waitForIdle();
+    const snapshot = await service.ensureReady();
+    assert.deepEqual(snapshot.definitions.map(item => item.template).sort(),
+        ['Added export', 'Added user step', 'After checkout']);
+    assert.equal(snapshot.files.has(localFileUri('/workspace/active/removed.feature')), false);
+    assert.equal(snapshot.profileId, 'active');
+});
+
+test('a caller waiting for definitions follows a checkout to the new scan', async t => {
+    const files = new MemoryFileSystem();
+    const firstGate = deferred<void>();
+    const nextGate = deferred<void>();
+    files.blockedDirectory = { path: '/workspace/active', gate: firstGate };
+    files.setFile('/workspace/active/export.feature', exportFeature('Old branch'), 1);
+    const service = createService(files);
+    t.after(() => { firstGate.resolve(); nextGate.resolve(); service.dispose(); });
+    service.startProfile(configuration('active'));
+    let settled = false;
+    const ready = service.ensureReady().then(snapshot => ({ snapshot }), error => ({ error }))
+        .finally(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    files.blockedDirectory = { path: '/workspace/active', gate: nextGate };
+    files.setFile('/workspace/active/export.feature', exportFeature('Current branch'), 2);
+    service.startProfile(configuration('active'));
+    firstGate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    nextGate.resolve();
+    const result = await ready;
+    if ('error' in result) { throw result.error; }
+    assert.deepEqual(result.snapshot.definitions.map(item => item.template), ['Current branch']);
+});
+
+test('a branch reload does not republish old exports from the startup cache', async t => {
+    const files = new MemoryFileSystem();
+    const config = configuration('active');
+    files.setFile('/workspace/active/old.feature', exportFeature('Old branch'), 1);
+    const service = new ProjectDefinitionIndexService({
+        parserVersion: 'branch-test', fileSystem: files, cache: new MemoryCache(),
+        loadConfigurations: async () => [config]
+    });
+    const gate = deferred<void>();
+    t.after(() => { gate.resolve(); service.dispose(); });
+    service.start();
+    await service.waitForIdle();
+    let cachePublished = false;
+    service.onDidChangeSnapshot(event => { if (event.reason === 'cache') { cachePublished = true; } });
+    files.deleteFile('/workspace/active/old.feature');
+    files.setFile('/workspace/active/new.feature', exportFeature('New branch'), 2);
+    files.blockedDirectory = { path: '/workspace/active', gate };
+    await service.reloadConfigurations();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cachePublished, false);
+    assert.equal(service.getSnapshot(), null);
+    gate.resolve();
+    const snapshot = await service.ensureReady();
+    assert.deepEqual(snapshot.definitions.map(item => item.template), ['New branch']);
 });

@@ -4,11 +4,11 @@ export interface AgentUiCommand { command: string; editor?: boolean; mutates?: b
 export const agentUiCommands: readonly AgentUiCommand[] = [
     ...['openSubscenario', 'openNestedScenarioFromFeature', 'openProjectDefinition', 'findCurrentFileReferences',
         'openCurrentScenarioFilesFolder', 'openProcessTestSettingsFromEditor', 'openProjectMetadata', 'openScenarioEditor',
-        'showFavoriteScenarios', 'revealFileInExplorer', 'revealFileInOS'].map(command => ({ command, editor: true })),
+        'showFavoriteScenarios', 'revealFileInExplorer', 'revealFileInOS', 'openEditorStepInLibrary'].map(command => ({ command, editor: true })),
     ...['setScenarioCategory', 'insertNestedScenarioRef', 'insertScenarioParam', 'insertUid', 'replaceTabsWithSpacesYaml',
         'addCompilerYamlBlock', 'changeNestedScenarioName', 'addActiveScenarioToFavorites', 'removeActiveScenarioFromFavorites',
         'toggleActiveScenarioFavorite', 'changeScenarioSystemFunctionFromEditor', 'changeTestSettingsEtalonBaseFromEditor',
-        'changeTestSettingsScenarioFromEditor', 'changeTestSettingsUserProfileFromEditor', 'syncTestSettingsFromScenario'].map(command => ({ command, editor: true, mutates: true })),
+        'changeTestSettingsScenarioFromEditor', 'changeTestSettingsUserProfileFromEditor', 'syncTestSettingsFromScenario', 'translateScenarioSteps'].map(command => ({ command, editor: true, mutates: true })),
     { command: 'openMainScenarioTestSettingsFromEditor', editor: true },
     ...['phaseSwitcherView', 'infobaseSidebarView', 'stepLibrarySidebarView', 'scenarioProperties', 'vanessaVariables'].flatMap(view =>
         ['open', 'focus', 'resetViewLocation', 'toggleVisibility', 'removeView'].map(operation => ({ command: view + '.' + operation }))),
@@ -23,7 +23,7 @@ export const agentUiCommands: readonly AgentUiCommand[] = [
         'vanessaControl.attach', 'vanessaControl.connect', 'vanessaControl.clients', 'vanessaControl.legacyClients', 'vanessaControl.settings', 'vanessaControl.formTools',
         'generateFormExplorerExtension', 'buildFormExplorerExtensionCfe', 'installFormExplorerExtension', 'startFormExplorerInfobase'].map(command => ({ command, mutates: true, execution: true })),
     { command: 'refreshCombinedRunJsonArtifacts', mutates: true },
-    ...['openScenarioInVanessaManual', 'vanessaControl.oneStep', 'vanessaControl.runFromLine', 'vanessaControl.runScenario'].map(command => ({ command, editor: true, mutates: true, execution: true })),
+    ...['openScenarioInVanessaManual', 'vanessaControl.oneStep', 'vanessaControl.runFromLine', 'vanessaControl.runScenario', 'vanessaControl.loadFeature'].map(command => ({ command, editor: true, mutates: true, execution: true })),
     { command: 'vanessaControl.variables.set', mutates: true, execution: true },
     { command: 'vanessaControl.recording.copy' },
     { command: 'openFile', editor: true, execution: true },
@@ -40,7 +40,10 @@ export const agentUserCommands: Readonly<Record<string, string>> = {
     'agent.setup': 'Client connection and agent permissions require native user decisions.',
     'agent.start': 'Starting the MCP server bootstraps access; run this from the native UI.',
     'agent.stop': 'Stopping this MCP server must not await its own active action.',
-    'agent.approveRepair': 'Only the user can approve a repair; the agent cannot approve its own changes.'
+    returnToRunningStep: 'Controls scrolling and auto-follow in the user’s active editor.',
+    closeScenarioProperties: 'Dismisses automatic properties for the remainder of the user’s editing session until manually reopened.',
+    newTemporaryScenario: 'Opens a user draft outside the project in the operating system temporary directory.',
+    refreshSpprParameterCatalog: 'Runs local 1C Designer to read the selected compiler EPF from the native KOT settings.'
 };
 
 export const agentInternalCommands: Readonly<Record<string, string>> = {

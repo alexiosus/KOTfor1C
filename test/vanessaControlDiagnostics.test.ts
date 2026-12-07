@@ -35,6 +35,38 @@ function setup() {
         request: async (tool, args) => { calls.push([tool, args]); return reply('Own response\nPwd=private'); } };
     return { ports, runtime: new VanessaRuntimeDiagnostics(ports), calls, change: () => { current = false; } };
 }
+test('MCP registration events are opt-in, bounded and redacted', async () => {
+    const own = setup();
+    const runtime = new VanessaRuntimeDiagnostics({ ...own.ports, supportsMcpTrace: true });
+    assert.equal((await own.runtime.mcpTrace()).status, 'unavailable');
+    const report = await runtime.collect({ mcpTrace: true });
+    const section = report.sections.at(-1)!;
+    assert.deepEqual(section, { tool: 'mcp_trace', status: 'available', text: 'Own response\n[redacted]' });
+    const [tool, args] = own.calls.at(-1)!;
+    assert.equal(tool, 'get_event_log_manager');
+    assert.equal(args.event_match_type, 'exact');
+    assert.equal(args.limit, 50);
+    assert.equal(args.scan_limit, 1000);
+    assert.deepEqual((args.event as string).split('|').map(event => event.split('.').at(-1)),
+        ['Параметры', 'Оптимизация', 'КешFeatureReader', 'Оповещение', 'Запуск', 'ОтказPreflight']);
+    own.change(); await assert.rejects(runtime.mcpTrace());
+});
+
+test('desktop screenshots use the owned PNG path and need no test client', async () => {
+    const target = 'C:\\scratch\\desktop.png';
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    const calls: unknown[] = [];
+    let saved = target;
+    const ports: VanessaDiagnosticPorts = { isCurrent: () => true, supported: () => false, supportsDesktop: true,
+        screenshotFile: async capture => await capture(target) ?? png,
+        request: async (tool, args) => { calls.push([tool, args]); return reply(`A screenshot of the desktop is recorded in the file: ${saved}`); } };
+    const runtime = new VanessaRuntimeDiagnostics(ports);
+    assert.deepEqual(await runtime.desktopScreenshot(), png);
+    assert.deepEqual(calls, [['get_window_screenshot_os', { mode: 'desktop', file_name: target, color_mode: 'color' }]]);
+    saved = 'C:\\scratch\\other.png';
+    await assert.rejects(runtime.desktopScreenshot());
+    await assert.rejects(new VanessaRuntimeDiagnostics({ ...ports, screenshotFile: undefined }).desktopScreenshot(), /compatible local/u);
+});
 test('basic diagnostics are explicit, scrubbed, partial and never read logs or screenshots implicitly', async () => {
     const own = setup(); own.ports.supported = tool => tool !== 'get_environment_data';
     const report = await own.runtime.collect();
@@ -112,4 +144,23 @@ test('a .45 file-only screenshot can read only the exact owned path supplied in 
             : (assert.equal(args.file_name, target), reply('# Скриншот клиента тестирования\nСкриншот окна записан в файл: ' + (other ? 'C:\\unrelated.png' : target)));
     const windows = await own.runtime.windows(); assert.deepEqual(await own.runtime.screenshot(windows, 'Own'), png);
     other = true; await assert.rejects(own.runtime.screenshot(windows, 'Own'));
+});
+
+test('English .47 screenshot responses select an OS window and verify the owned file path', async () => {
+    const own = setup();
+    const clients = fs.readFileSync('test/fixtures/vanessa-control/1.2.043.45/clients-connected.live.ru.md', 'utf8');
+    const png = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+    const target = 'C:\\own-temp\\capture.png';
+    let savedPath = target;
+    own.ports.screenshotFile = async capture => await capture(target) ?? png;
+    own.ports.request = async (tool, args) => {
+        if (tool === 'manage_test_client_profiles') { return reply(clients); }
+        if (tool === 'get_window_list_os') { return reply('1 windows found for taking screenshots:\n  -Own'); }
+        assert.equal(args.file_name, target);
+        return reply('# Screenshot\nA screenshot of the window is recorded in the file: ' + savedPath);
+    };
+    const windows = await own.runtime.windows();
+    assert.deepEqual(await own.runtime.screenshot(windows, 'Own'), png);
+    savedPath = 'C:\\unrelated.png';
+    await assert.rejects(own.runtime.screenshot(windows, 'Own'));
 });

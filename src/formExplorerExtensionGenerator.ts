@@ -1,4 +1,4 @@
-import { kotWindow, hasKotInteraction, assertKotPath } from './kotInteraction';
+import { kotWorkspace, kotWindow, hasKotInteraction, assertKotPath } from './kotInteraction';
 import * as cp from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -37,6 +37,8 @@ import {
     resolveOneCPlatformForLaunch
 } from './oneCPlatform';
 import { formatProcessCommandForDisplay } from './processCommandDisplay';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -5880,7 +5882,7 @@ async function runBuiltInWindowsExtensionExport(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildFileInfobaseConnectionArgument(project.builderInfobaseDirectory),
+            buildFileInfobaseConnectionArgument(project.builderInfobaseDirectory, { commandLine: true }),
             '/LoadConfigFromFiles',
             project.extensionSourceDirectory,
             '-Extension',
@@ -5901,7 +5903,7 @@ async function runBuiltInWindowsExtensionExport(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildFileInfobaseConnectionArgument(project.builderInfobaseDirectory),
+            buildFileInfobaseConnectionArgument(project.builderInfobaseDirectory, { commandLine: true }),
             '/DumpCfg',
             project.cfeOutputPath,
             '-Extension',
@@ -5931,7 +5933,7 @@ async function runBuiltInWindowsInstallToInfobase(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(targetInfobasePath),
+            buildInfobaseConnectionArgument(targetInfobasePath, { commandLine: true }),
             '/LoadCfg',
             project.cfeOutputPath,
             '-Extension',
@@ -5968,7 +5970,7 @@ async function runBuiltInWindowsDirectInstallToInfobase(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(targetInfobasePath),
+            buildInfobaseConnectionArgument(targetInfobasePath, { commandLine: true }),
             '/LoadConfigFromFiles',
             project.extensionSourceDirectory,
             '-Extension',
@@ -6006,7 +6008,7 @@ async function runBuiltInWindowsDumpConfigurationFromInfobase(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(targetInfobasePath),
+            buildInfobaseConnectionArgument(targetInfobasePath, { commandLine: true }),
             '/DumpConfigToFiles',
             exportDirectory,
             '-Format',
@@ -6082,7 +6084,7 @@ async function runBuiltInWindowsProbeExtensionInInfobase(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(targetInfobasePath),
+            buildInfobaseConnectionArgument(targetInfobasePath, { commandLine: true }),
             '/DumpCfg',
             probeOutputPath,
             '-Extension',
@@ -6499,7 +6501,7 @@ async function launchInfobaseClientDetached(
         [
             'ENTERPRISE',
             '/IBConnectionString',
-            buildInfobaseConnectionArgument(targetInfobasePath, { trailingSemicolon: true }),
+            buildInfobaseConnectionArgument(targetInfobasePath, { trailingSemicolon: true, commandLine: true }),
             ...(authentication
                 ? ['/DisableStartupDialogs', '/DisableStartupMessages', ...startupArgs]
                 : startupArgs)
@@ -6632,10 +6634,10 @@ async function handleGenerateFormExplorerExtensionCore(
     const generatedArtifactsDirectory = getFormExplorerGeneratedArtifactsDirectory();
     const snapshotPath = getFormExplorerSnapshotPath();
     const buildCommandTemplate = (
-        vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>('extensionBuildCommandTemplate')
+        workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>('extensionBuildCommandTemplate')
         || ''
     ).trim();
-    const showOutputPanel = vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false);
+    const showOutputPanel = workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false);
     const preferredOneCClientExePath = normalizeOneCClientExePath(options?.oneCClientExePath || '');
 
     if (generatedArtifactsDirectory) { await assertKotPath(generatedArtifactsDirectory, true); }
@@ -7141,7 +7143,7 @@ export async function handleStartFormExplorerInfobase(
     const snapshotPath = getFormExplorerSnapshotPath();
     if (snapshotPath) { await assertKotPath(snapshotPath, true); }
     const outputChannel = getFormExplorerBuilderOutputChannel();
-    if (vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false)) {
+    if (workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false)) {
         outputChannel.show(true);
     }
 

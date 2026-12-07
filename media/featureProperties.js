@@ -2,7 +2,7 @@
 (function (root) {
     'use strict';
     root.FeaturePropertiesView = { create({ root: container, vscode, scrollText, measureTitles, overflowControl, installDisclosure, conversionMenu, resetLayout, defaults }) {
-        let state; let statusElement; let labels = defaults; let busy = false; let current;
+        let state; let linked; let statusElement; let labels = defaults; let busy = false; let current;
         let scenariosExpanded = true; let jsonExpanded = true; let blocksExpanded = true;
         const queue = []; const drafts = new Map(); const controls = new Map();
         const label = key => labels[key] || key;
@@ -41,6 +41,7 @@
             const draft = drafts.get(key);
             if (draft?.value === value) { drafts.delete(key); }
             input.value = drafts.get(key)?.value ?? value;
+            input.readOnly = !!state.compiled;
             controls.set(key, input);
             input.addEventListener('input', () => { const old = drafts.get(key); drafts.set(key, { base: value, ...old, value: input.value }); updatePending(); });
             input.addEventListener('change', commit);
@@ -50,7 +51,7 @@
         function updatePending() {
             const status = statusElement;
             const dirty = state?.dirty || [...drafts.values()].some(draft => draft.value !== draft.base);
-            const mutation = busy && !['pin', 'openSource', 'openScenario', 'copyPath', 'openJson', 'dismissError'].includes(current?.action);
+            const mutation = busy && !['pin', 'openSource', 'openScenario', 'copyPath', 'openJson', 'dismissError', 'runScenario'].includes(current?.action);
             if (status) { status.textContent = label(mutation ? 'applying' : dirty ? 'unsaved' : 'saved'); status.classList.toggle('is-dirty', !!dirty); }
             container.setAttribute('aria-busy', String(!!mutation));
         }
@@ -60,20 +61,24 @@
             const focus = container.contains(active) && active?.dataset.field ? { field: active.dataset.field, start: active.selectionStart, end: active.selectionEnd } : null;
             resetLayout?.(); controls.clear();
             const toolbar = node('header', 'properties-toolbar'); const heading = node('div', 'properties-heading');
-            heading.append(node('h1', '', state.model.title));
+            heading.append(node('h1', '', linked?.title || state.model.title));
             const meta = node('div', 'properties-meta-row'); const status = node('span', 'properties-status'); statusElement = status; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
             const separator = node('span', 'properties-meta-separator'); separator.setAttribute('aria-hidden', 'true');
-            meta.append(node('span', 'properties-kind', label('feature')), separator, status); heading.append(meta);
+            const kind = linked ? linked.kind : state.compiled ? 'compiledFeature'
+                : state.activeScenarioIsExport ? 'exportScenario' : 'standaloneFeature';
+            meta.append(node('span', 'properties-kind', label(kind)), separator, status); heading.append(meta);
             const actions = node('div', 'properties-actions');
             const favorite = button('favorite', { icon: state.favorite ? 'star-full' : 'star-empty', iconOnly: true, title: label(state.favorite ? 'unfavorite' : 'favorite'), disabled: !state.canFavorite });
             favorite.setAttribute('aria-pressed', String(!!state.favorite));
             const pin = button('pin', { icon: state.pinned ? 'pinned' : 'pin', iconOnly: true, title: label(state.pinned ? 'unpin' : 'pin') });
             pin.classList.toggle('is-active', !!state.pinned); pin.setAttribute('aria-pressed', String(!!state.pinned));
-            actions.append(button('save', { primary: true, icon: 'save' }));
+            if (!state.compiled) { actions.append(button('save', { primary: true, icon: 'save' })); }
             if (state.standalone) { actions.append(button('run', { icon: 'play' })); }
-            actions.append(favorite, pin); toolbar.append(heading, actions);
+            if (!state.compiled) { actions.append(favorite); }
+            actions.append(pin); toolbar.append(heading, actions);
             const body = node('div', 'feature-properties-body');
-            const paths = node('div', 'properties-actions'); paths.append(button('openSource', { title: label('openFeature'), icon: 'go-to-file' }), button('copyPath', { icon: 'copy' })); body.append(paths);
+            const paths = node('div', 'properties-actions'); paths.append(button('openSource', { title: label('openFeature'), icon: 'go-to-file' }));
+            paths.append(button('copyPath', { icon: 'copy' })); body.append(paths);
             if (state.error) { const error = node('div', 'properties-error', state.error); error.setAttribute('role', 'alert'); error.append(button('dismissError', { icon: 'close', iconOnly: true })); body.append(error); }
             const fields = node('div', 'properties-fields'); fields.append(field('title', state.model.title), field('description', state.model.description, true), field('tags', state.model.tags.join(' '))); body.append(fields);
             if (state.standalone) {
@@ -91,7 +96,7 @@
                 const json = node('div', 'properties-record'); json.append(scrollText(state.standalone.jsonPath?.split(/[\\/]/u).at(-1) || label('noLaunchJson'), 'properties-record-caption'));
                 const jsonActions = node('div', 'properties-actions'); jsonActions.append(button('chooseJson'), button('generateJson'), button('openJson', { disabled: !state.standalone.jsonPath })); jsonContent.append(json, jsonActions); body.append(jsonSection);
             }
-            const featureActions = state.model.actions.filter(action => !['description', 'tags', 'scenario'].includes(action.kind));
+            const featureActions = state.compiled ? [] : state.model.actions.filter(action => !['description', 'tags', 'scenario'].includes(action.kind));
             if (featureActions.length) {
                 const blocks = node('details', 'properties-section properties-feature-blocks'); blocks.open = blocksExpanded;
                 const summary = node('summary'); const chevron = icon('chevron-right'); chevron.className += ' properties-chevron';
@@ -103,26 +108,35 @@
             }
             const scenarios = node('details', 'properties-section'); scenarios.open = scenariosExpanded;
             const summary = node('summary'); const chevron = icon('chevron-right'); chevron.className += ' properties-chevron'; summary.append(chevron, node('span', '', label('scenarios')), node('span', 'properties-count', String(state.model.scenarios.length))); const addScenario = state.model.actions.find(action => action.kind === 'scenario');
-            if (addScenario) { summary.append(button('structure', { title: label('addScenario'), icon: 'add', iconOnly: true, extra: { value: 'scenario', line: addScenario.line } })); }
+            if (!state.compiled && addScenario) { summary.append(button('structure', { title: label('addScenario'), icon: 'add', iconOnly: true, extra: { value: 'scenario', line: addScenario.line } })); }
             scenarios.append(summary); installDisclosure?.(scenarios, summary, expanded => { scenariosExpanded = expanded; });
             const list = node('div', 'properties-section-content');
             for (const scenario of state.model.scenarios) {
                 const block = node('div', 'properties-record'); block.append(scrollText(scenario.title, 'properties-record-caption', 'properties-record-title'));
+                if (!state.compiled && scenario.exported) { block.append(node('span', 'properties-kind', label('exportScenario'))); }
                 const rowActions = node('div', 'properties-record-actions');
-                for (const [action, glyph] of [['openScenario', 'go-to-file'], ['renameScenario', 'edit']]) {
+                const scenarioActions = [['openScenario', 'go-to-file'], ['runScenario', 'play']];
+                if (!state.compiled) { scenarioActions.push(['renameScenario', 'edit']); }
+                for (const [action, glyph] of scenarioActions) {
                     const control = button(action, { icon: glyph, iconOnly: true, extra: { line: scenario.line } }); control.className += ' hover-action'; rowActions.append(control);
                 }
                 block.append(rowActions); list.append(block);
                 const edits = node('div', 'properties-actions');
-                if (scenario.exported) { edits.append(conversionMenu([button('convertExport', { icon: 'arrow-swap', extra: { line: scenario.line } })], label('conversions'))); }
-                for (const action of scenario.actions) { edits.append(button('structure', { title: action.title, extra: { value: action.kind, line: action.line } })); } list.append(edits);
+                if (!state.compiled) {
+                    if (scenario.exported) { edits.append(conversionMenu([button('convertExport', { icon: 'arrow-swap', extra: { line: scenario.line } })], label('conversions'))); }
+                    for (const action of scenario.actions) { edits.append(button('structure', { title: action.title, extra: { value: action.kind, line: action.line } })); }
+                    if (edits.childElementCount) { list.append(edits); }
+                }
             }
-            scenarios.append(list); body.append(scenarios); container.replaceChildren(toolbar, body);
+            scenarios.append(list); body.append(scenarios);
+            const commonToolbar = linked?.toolbar?.(button);
+            if (commonToolbar) { statusElement = null; }
+            container.replaceChildren(commonToolbar || toolbar, ...(linked ? [linked.navigation(body)] : []), body);
             if (focus && controls.has(focus.field)) { const input = controls.get(focus.field); input.focus({ preventScroll: true }); if (typeof focus.start === 'number') { input.setSelectionRange?.(focus.start, focus.end); } }
             window.requestAnimationFrame?.(measureTitles); updatePending();
         }
         return {
-            accept(next, acknowledgement = false) {
+            accept(next, acknowledgement = false, nextLinked) {
                 if (!next || typeof next.uri !== 'string' || !next.model) { return; }
                 if (state?.uri !== next.uri) { scenariosExpanded = true; jsonExpanded = true; blocksExpanded = true; queue.length = 0; drafts.clear(); busy = false; current = undefined; }
                 if (acknowledgement) {
@@ -143,7 +157,7 @@
                     }
                     current = undefined;
                 }
-                state = next; labels = { ...defaults, ...next.labels }; render(); flush();
+                state = next; linked = nextLinked; labels = { ...defaults, ...next.labels }; render(); flush();
             },
             clear() { state = undefined; queue.length = 0; drafts.clear(); busy = false; current = undefined; }
         };

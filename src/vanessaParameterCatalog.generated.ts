@@ -1,6 +1,7 @@
 // Generated from Pr-Mex/vanessa-automation: СтруктураОбщихНастроек and ИменаКлючейОбщихНастроек.
 // Regenerate with tools/updateVanessaParameterCatalog.cjs; do not edit by hand.
 import type { VanessaParameterDefinition } from './vanessaParameterParser';
+export const VANESSA_PARAMETER_CATALOG_VERSION = "1.2.043.52";
 export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = [
   {
     "key": "Version",
@@ -19,8 +20,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
   {
     "key": "DebugLog",
     "aliases": [],
-    "value": "",
-    "valueKind": "string",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "DebugLog"
   },
   {
@@ -199,9 +200,18 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "vanessaeditortheme"
     ],
-    "value": "vs",
+    "value": "auto",
     "valueKind": "string",
     "description": "Позволяет сменить тему редактора."
+  },
+  {
+    "key": "СимволКомментарияСценария",
+    "aliases": [
+      "scriptcommentmarker"
+    ],
+    "value": "//",
+    "valueKind": "string",
+    "description": "scriptcommentmarker"
   },
   {
     "key": "ИспользоватьДанныеТекущейФормыПриПодбореШагов",
@@ -375,6 +385,15 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "description": "Если опция включена, то при получении таблицы тест будет пытаться найти и нажать на кнопку таблицы \"Обновить\" и нажать её. Попытка обновления будет происходить в том случае, если происходит несколько попыток получения значения таблицы и первая попытка была неуспешной."
   },
   {
+    "key": "ВыполнениеСценариев.СчитатьОбычныйИНеразрывныйПробелыОдинаковыми",
+    "aliases": [
+      "RunningScripts.treatnbspandspaceasequal"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, то при сравнении табличных документов, таблиц форм и значений полей обычный пробел и неразрывный пробел (Символы.НПП) считаются одинаковыми. Отключите флаг, если пробелы должны различаться."
+  },
+  {
     "key": "ВыполнениеСценариев.ПолучатьМакетыСПомощьюРасширенияVAExtension",
     "aliases": [
       "RunningScripts.getlayoutsusingextensionvaextension"
@@ -406,9 +425,9 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "RunningScripts.MaximumExecutionTimeAction"
     ],
-    "value": "0",
+    "value": "600",
     "valueKind": "number",
-    "description": "Устанавливает максимальное время выполнения действий, которые возвращают значение в менеджер тестирования. При превышении заданного времени генерируется исключение \"Превышено максимальное время выполнения действия на стороне клиента тестирования\". При этом выполнение действия будет продолжено. Если параметр равен 0, команды ожидают окончания выполнения без проверки времени прошедшего с начала выполнения."
+    "description": "Устанавливает максимальное время выполнения действий, которые возвращают значение в менеджер тестирования. Значение по умолчанию — 600 секунд. При превышении заданного времени генерируется исключение \"Превышено максимальное время выполнения действия на стороне клиента тестирования\". При этом выполнение действия будет продолжено. Если параметр равен 0, команды ожидают окончания выполнения без проверки времени прошедшего с начала выполнения."
   },
   {
     "key": "ВыполнениеСценариев.КоличествоСекундПоискаОкна",
@@ -463,6 +482,87 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "value": "0",
     "valueKind": "number",
     "description": "RunningScripts.NumberFirstScriptForLaunch"
+  },
+  {
+    "key": "СобиратьДанныеПоПокрытиюКода",
+    "aliases": [
+      "CollectCodeCoverageData"
+    ],
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "CollectCodeCoverageData"
+  },
+  {
+    "key": "РежимЗамераПокрытия",
+    "aliases": [
+      "CodeCoverageMeasurementMode"
+    ],
+    "value": "ЗамерДляКаждогоСценария",
+    "valueKind": "string",
+    "description": "CodeCoverageMeasurementMode"
+  },
+  {
+    "key": "КаталогВыгрузкиЗамеров",
+    "aliases": [
+      "MeasurementsOutputDirectory"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "MeasurementsOutputDirectory"
+  },
+  {
+    "key": "ФорматРезультатаЗамеров",
+    "aliases": [
+      "MeasurementResultFormat"
+    ],
+    "value": "Стандартный",
+    "valueKind": "string",
+    "description": "MeasurementResultFormat"
+  },
+  {
+    "key": "ПутьККонфигуратору",
+    "aliases": [
+      "DesignerPath"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "DesignerPath"
+  },
+  {
+    "key": "СтрокаСоединенияСБазой",
+    "aliases": [
+      "InfobaseConnectionString"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "InfobaseConnectionString"
+  },
+  {
+    "key": "ЛогинАдминистраторСборДанныхПоПокрытию",
+    "aliases": [
+      "CodeCoverageAdminLogin"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "CodeCoverageAdminLogin"
+  },
+  {
+    "key": "ПарольАдминистраторСборДанныхПоПокрытию",
+    "aliases": [
+      "CodeCoverageAdminPassword"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "CodeCoverageAdminPassword"
+  },
+  {
+    "key": "ОстанавливатьПрогонПриОшибкеЗамера",
+    "aliases": [
+      "StopRunOnMeasurementError"
+    ],
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "StopRunOnMeasurementError"
   },
   {
     "key": "КлиентТестирования",
@@ -624,7 +724,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "false",
     "valueKind": "boolean",
-    "description": "TestClient.closetestclient"
+    "description": "Если флаг установлен, то после завершения выполнения всех сценариев Vanessa Automation закроет клиенты тестирования из таблицы клиентов тестирования. Ошибки закрытия не прерывают завершение: клиент мог быть закрыт штатно в самом сценарии. Обычно настройка используется при запуске из командной строки (параметр ЗакрытьTestClientПослеЗапускаСценариев / closetestclient в файле VAParams.json). Флаг действует и при интерактивном запуске; при загрузке настроек из файла в интерактивном режиме он сбрасывается. В веб-клиенте настройка не действует."
   },
   {
     "key": "КлиентТестирования.ДанныеКлиентовТестирования",
@@ -642,7 +742,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "false",
     "valueKind": "boolean",
-    "description": "Формировать отчет в формате Allure по результатам выполнения сценариев."
+    "description": "Формировать отчет в формате Allure по результатам выполнения сценариев. Каталог выгрузки задается в настройках Allure."
   },
   {
     "key": "ОбъединятьПримерыСтруктурыСценарияВAllure",
@@ -651,7 +751,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "false",
     "valueKind": "boolean",
-    "description": "MergeScenarioOutlineExamplesInAllure"
+    "description": "Все примеры одной структуры сценария выгружаются в отчет Allure как один тест-кейс с параметрами. Работает, если заполнен Каталог проекта и feature-файл находится внутри него."
   },
   {
     "key": "ОтчетAllure",
@@ -894,7 +994,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "false",
     "valueKind": "boolean",
-    "description": "JUnitReport.WriteScriptsInjUnitViaTestSuite"
+    "description": "Включите, чтобы в jUnit-отчете каждый сценарий писался в свой testsuite, названный именем сценария. Метаданные прогона добавляются в каждый testsuite."
   },
   {
     "key": "ДелатьОтчетВФорматеCucumberJson",
@@ -1070,8 +1170,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "ИнструкцияHTML.HTMLVoiceoverVoice"
     ],
-    "value": "5",
-    "valueKind": "number",
+    "value": "",
+    "valueKind": "string",
     "description": "ИнструкцияHTML.HTMLVoiceoverVoice"
   },
   {
@@ -1113,8 +1213,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "simplereport"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Включает вывод отчет о запуске сценариев во внутреннем формате."
   },
   {
@@ -1124,7 +1224,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "[]",
     "valueKind": "array",
-    "description": "Список каталогов, в которых находятся epf файлы, содержащие шаги для сценариев и feature файлы, содержащие экспортные сценарии."
+    "description": "Список каталогов, в которых находятся epf-файлы с шагами сценариев и feature-файлы с экспортными сценариями."
   },
   {
     "key": "СписокТеговИсключение",
@@ -1199,6 +1299,15 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "description": "Больше деталей в логе 1. Количество тестов всего 2. Сколько упало/успешно/пропущено 3. Прошло/осталось времени"
   },
   {
+    "key": "ОставлятьТолькоПоследнююИтерациюЦикла",
+    "aliases": [
+      "keeponlylastloopiteration"
+    ],
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, при выполнении цикла в результатах выполнения шагов сохраняется только последняя итерация: отчёты (внутренний формат, Cucumber, Allure, MCP) и автоинструкции формируются по ней. Длительность цикла сохраняется, а в отчёт Allure выводится число свёрнутых итераций. Настройкой можно управлять во время выполнения сценария шагами библиотеки VB. Итерации, упавшие внутри Попытка/Исключение, из отчётов исчезают вместе со своими вложениями."
+  },
+  {
     "key": "ВыводитьЛогВКонсоль",
     "aliases": [
       "outputloginconsole"
@@ -1214,7 +1323,16 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "true",
     "valueKind": "boolean",
-    "description": "Маскируется пароль пользователя в логе /P\"*****\""
+    "description": "Маскируется пароль пользователя в логе /P=\"*****\""
+  },
+  {
+    "key": "МаскируемыеПеременные",
+    "aliases": [
+      "maskedvars"
+    ],
+    "value": "[]",
+    "valueKind": "array",
+    "description": "Список имён переменных или шаблонов с символом * (например, `PWD_*`, `*SECRET*`). Значения подходящих переменных заменяются на `*****` в имени шага, параметрах, ошибках, отчётах Allure, Cucumber, jUnit, текстовом логе, журнале регистрации и MCP. Пустой список отключает маскирование переменных; распознанные пароли в шагах маскируются всегда, пароль в строке соединения — при включённой настройке «Маскировать пароль в логе»; в отчётах jUnit — всегда."
   },
   {
     "key": "РазмерБуфераЛогаВыполненияСценариев",
@@ -1223,7 +1341,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "0",
     "valueKind": "number",
-    "description": "textlogbuffersize"
+    "description": "Сколько записей (шагов) накапливать в буфере перед записью в текстовый файл одним обращением к файлу. 0 или 1 - запись как раньше, построчно. Больше 1 - накопление в буфере и запись порциями."
   },
   {
     "key": "ЗвуковоеОповещениеПриОкончанииВыполненияСценария",
@@ -1286,7 +1404,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "true",
     "valueKind": "boolean",
-    "description": "removespacebeforestarinwindowtitle"
+    "description": "У формы с несохранёнными изменениями в конце заголовка появляется признак изменения: пробел и символ *. Если флаг установлен, то при записи действий пользователя этот пробел убирается: в шаг пишется \"Заголовок (создание)*\". Такая маска подходит и для формы с изменениями, и для формы без них. Если флаг снят, то заголовок записывается так, как его показывает платформа: \"Заголовок (создание) *\". При записи действий по запросу ИИ-агента пробел убирается всегда, независимо от флага, т.к. этого требуют сценарии при работе с ИИ."
   },
   {
     "key": "ОтображатьЗакладкиСверху",
@@ -1385,7 +1503,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "",
     "valueKind": "string",
-    "description": "В данном поле указывается команда запуска браузера. Если поле пустое, тогда для запуска web клиента будет использован браузер по умолчанию. Если в команде запуска браузера содержится строка \"TestClientUrl\", то она будет заменена на строку подключения клиента тестирования. Иначе строка подключения клиента тестирования будет добавлена в конец последним параметром."
+    "description": "В данном поле указывается команда запуска браузера. Если поле пустое, тогда для запуска web клиента будет использован браузер по умолчанию. Если в команде запуска браузера содержится строка \"TestClientUrl\", то она будет заменена на строку подключения клиента тестирования. Иначе строка подключения клиента тестирования будет добавлена в конец последним параметром. Кнопки \"Chrome\" и \"Chrome+debug\" заполняют команду автоматически и добавляют ключи для стабильной работы тестов: --disable-background-timer-throttling, --disable-renderer-backgrounding, --disable-backgrounding-occluded-windows, а в Windows еще и --disable-features=CalculateNativeWinOcclusion. Для режима \"Использовать браузер + web socket\" в команде обязателен ключ --user-data-dir (начиная с Chrome 136 ключ --remote-debugging-port без него не работает)."
   },
   {
     "key": "ИспользоватьБраузерПлюсWebSocket",
@@ -1709,7 +1827,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "",
     "valueKind": "string",
-    "description": "Каталог, где находятся файлы тестируемого проекта, необходимые для выполнения тестов."
+    "description": "Каталог проекта: база для относительных путей и $workspaceRoot, файлов проекта, выгрузки Allure TestOps и MCP-инструментов. Может заполняться автоматически загрузчиком пользовательских настроек."
   },
   {
     "key": "МетаданныеБиблиотек",
@@ -1718,7 +1836,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "",
     "valueKind": "unknown",
-    "description": "В списке указываются пути к формам внутри конфигурации, содержащим описания шагов."
+    "description": "Список полных имён форм конфигурации, из которых загружаются описания шагов."
   },
   {
     "key": "КаталогКешОзвучкиДляИнтерактивнойСправки",
@@ -1811,6 +1929,87 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "description": "LearningMD"
   },
   {
+    "key": "ЗапускатьСерверMCPПриЗапускеVA",
+    "aliases": [
+      "StartMCPServerOnVAStartup"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Определяет, нужно ли при запуске Vanessa Automation автоматически запускать сервер MCP, если он ещё не запущен. Сервер запускается после регистрации инструментов MCP и только если установлено расширение client_mcp. Если внешний плагин установил свой MCP-транспорт, настройка не действует. В режиме самотестирования при открытии формы флаг снимается. Если тест позже выставит флаг сам, Vanessa Automation его не сбрасывает."
+  },
+  {
+    "key": "ПортСервераMCP",
+    "aliases": [
+      "MCPServerPort"
+    ],
+    "value": "9874",
+    "valueKind": "number",
+    "description": "Определяет порт, на котором будет запущен сервер MCP при автозапуске. Если порт не задан или задан неверно, используется порт 9874. Настройка не действует, если внешний плагин установил свой MCP-транспорт."
+  },
+  {
+    "key": "AIЗаписыватьСлужебныеДанныеВЖР",
+    "aliases": [
+      "WriteMCPServiceDataToEventLog"
+    ],
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Включает запись служебных данных MCP в журнал регистрации: вызовы инструментов MCP, запуск сервера и регистрацию инструментов, запуск и завершение прогонов, загрузку фич, проверку синтаксиса, отказы и ошибки. По умолчанию выключено. Предназначено для диагностики работы MCP; полные значения полей формы, вводимый текст и содержимое буфера обмена не записываются в события MCP."
+  },
+  {
+    "key": "НастройкиMCPИнструментов",
+    "aliases": [
+      "MCPTools"
+    ],
+    "value": "[]",
+    "valueKind": "array",
+    "description": "Массив объектов вида {\"Name\": \"<имя инструмента>\", \"Enabled\": true|false}. Задаёт, какие MCP-инструменты регистрировать. Инструмент, отсутствующий в массиве, включается по умолчанию; жёстко отключённые в VA инструменты в дерево не попадают. Пустой массив означает «настройка не задана». Пример: \"MCPTools\": [ {\"Name\": \"check_syntax\", \"Enabled\": true}, {\"Name\": \"manage_uiautomation\", \"Enabled\": false} ] Для русского JSON допускаются ключи \"Имя\"/\"Включен\". Настройка также сохраняется кнопкой «Сохранить настройки» и редактируется на закладке **MCP** в дереве инструментов."
+  },
+  {
+    "key": "MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна",
+    "aliases": [
+      "MCPCheckSpaceBeforeStarInWindowTitle"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, MCP считает ошибкой пробел перед последним символом * в заголовке окна. Неправильно: И я активизирую окно \"Заголовок *\". Правильно: И я активизирую окно \"Заголовок*\". Снимите флаг, если в существующих тестах используется маска вида \"Заголовок *\": тогда check_syntax не покажет это замечание, а run_scenario не заблокирует запуск."
+  },
+  {
+    "key": "MCPПроверятьПустыеГруппыШагов",
+    "aliases": [
+      "MCPCheckEmptyStepGroups"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, группа шагов без исполняемых шагов (например, Если с закомментированным телом) считается ошибкой и блокирует запуск через MCP. Снимите флаг, чтобы разрешить такие группы."
+  },
+  {
+    "key": "MCPПроверятьШагКакГруппуШагов",
+    "aliases": [
+      "MCPCheckStepUsedAsGroup"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, попытка использовать шаг как группу шагов считается ошибкой. Обычно это происходит, когда под шагом случайно поставили таб: следующий шаг оказался вложенным, и предыдущий шаг стал группой. Проверка защищает от такого случайного изменения структуры сценария, поэтому отключать её не рекомендуется."
+  },
+  {
+    "key": "MCPПроверятьИмяГруппыБезЗвездочки",
+    "aliases": [
+      "MCPCheckGroupNameWithoutStar"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, имя группы шагов должно начинаться с символа *. Отключать не рекомендуется: иначе движок может принять группу за обычный шаг."
+  },
+  {
+    "key": "MCPПроверятьПоследовательностьПанелей",
+    "aliases": [
+      "MCPCheckPanelSequence"
+    ],
+    "value": "true",
+    "valueKind": "boolean",
+    "description": "Если флаг установлен, последовательность шагов \"ВПанелиРазделовЯВыбираю\" и сразу за ним \"ВПанелиФункцийЯВыбираю\" считается ошибкой. Неправильно: И В панели разделов я выбираю \"Продажи\", затем И В панели функций я выбираю \"Заказы\". Правильно: И В командном интерфейсе я выбираю \"Продажи\" \"Заказы\". Снимите флаг, если в существующих тестах такая последовательность используется намеренно."
+  },
+  {
     "key": "ИспользоватьШаблонНовойФичи",
     "aliases": [
       "UseTemplateForNewFeature"
@@ -1887,8 +2086,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.screenwidth"
     ],
-    "value": "",
-    "valueKind": "string",
+    "value": "0",
+    "valueKind": "number",
     "description": "Задаёт ширину экрана для записи видео. Значение не может быть больше чем ширина в текущем разрешении экрана. Если указать значение меньше, то в видео будет записываться часть экрана, начиная с верхнего левого угла."
   },
   {
@@ -1896,8 +2095,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.screenheight"
     ],
-    "value": "",
-    "valueKind": "string",
+    "value": "0",
+    "valueKind": "number",
     "description": "Задаёт высоту экрана для записи видео. Значение не может быть больше чем высота в текущем разрешении экрана. Если указать значение меньше, то в видео будет записываться часть экрана, начиная с верхнего левого угла."
   },
   {
@@ -1905,8 +2104,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.screenleft"
     ],
-    "value": "",
-    "valueKind": "string",
+    "value": "0",
+    "valueKind": "number",
     "description": "Задает отступ слева"
   },
   {
@@ -1914,8 +2113,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.screentop"
     ],
-    "value": "",
-    "valueKind": "string",
+    "value": "0",
+    "valueKind": "number",
     "description": "Задает отступ сверху"
   },
   {
@@ -1923,8 +2122,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.fps"
     ],
-    "value": "",
-    "valueKind": "string",
+    "value": "30",
+    "valueKind": "number",
     "description": "Задаёт количество кадров в секунду, снимаемых с экрана во время записи видео."
   },
   {
@@ -1933,7 +2132,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.mousecurfile"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Путь к картинке, которая используется для отрисовки курсора мышки."
   },
   {
@@ -1941,8 +2140,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.showframe"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "VideoRecording.showframe"
   },
   {
@@ -1950,8 +2149,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.movemouse"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "VideoRecording.movemouse"
   },
   {
@@ -1960,8 +2159,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.tempfolderforvideo"
     ],
     "value": "",
-    "valueKind": "unknown",
-    "description": "Рабочий каталог, в котором создаются промежуточные файлы во время записи и сборки видео. Каталог очищается перед каждой сборкой видео!"
+    "valueKind": "string",
+    "description": "Рабочий каталог для промежуточных файлов при записи и сборке видео, а также при генерации озвучки. Каталог очищается перед каждой сборкой видео — не храните в нём нужные файлы."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоФайлВодянойЗнак",
@@ -1969,7 +2168,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.watermarkfile"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Картинка в формате png, которая будет использована для наложения водяного знака. Водяной знак будет расположен в правом нижнем углу видео. Разрешение картинки должно быть меньше, чем разрешение, в котором идёт запись видео."
   },
   {
@@ -1979,7 +2178,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "ffmpeg",
     "valueKind": "string",
-    "description": "Команда для работы и обработки видео. Также допускается указание полного пути к файлу ffmpeg.exe По умолчанию: ffmpeg"
+    "description": "Команда для обработки видео. Также можно указать полный путь к ffmpeg.exe. По умолчанию: ffmpeg"
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоКомандаConvert",
@@ -1988,7 +2187,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "magick convert",
     "valueKind": "string",
-    "description": "В поле описывается как будет вызываться команда Convert. Для версии ImageMagick 7 достаточно указать \"magick convert.\" Для более старых версий нужно указать путь к исполняемому файлу convert.exe в каталоге с программой ImageMagick. Пример: \"C:\\Program Files\\ImageMagick-Х.Х.Х-Q16\\convert.exe\" Скачать: https://imagemagick.org/script/download.php Для версий младше 7 в процессе установки обязательным к установке является пункт: Install legacy utilities (e. g. convert) https://imagemagick.org/script/download.php"
+    "description": "В поле описывается, как будет вызываться команда Convert. Для ImageMagick 7 укажите значение magick convert (без кавычек). Для более старых версий нужно указать путь к исполняемому файлу convert.exe в каталоге с программой ImageMagick. Пример: C:\\Program Files\\ImageMagick-Х.Х.Х-Q16\\convert.exe Скачать: https://imagemagick.org/script/download.php Для версий младше 7 в процессе установки обязательным к установке является пункт: Install legacy utilities (e.g. convert) https://imagemagick.org/script/download.php"
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоКаталогМузыки",
@@ -1996,7 +2195,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.musicpath"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Каталог, в котором находятся файлы в формате mp3. Если поле заполнено, то из каталога будет случайным образом взят mp3 файл, который будет использован для музыкальной подложки. Если длина mp3 файла меньше, чем длина результирующего видео, то аудио трек будет зациклен нужное количество раз, чтобы соответствовать длине видео файла."
   },
   {
@@ -2004,8 +2203,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.musicvolume"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "0",
+    "valueKind": "number",
     "description": "Возможно указывать значение от 0 до 1. Если значение поля 0, тогда громкость музыки изменяться не будет. Если указано значение отличное от нуля (например 0.06), тогда данное значение будет влиять на громкость музыкальной подложки. Чем больше значение - тем громче будет звучать музыкальная подложка. Рекомендуется указывать значение 0.1 или меньше."
   },
   {
@@ -2013,8 +2212,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.dotts"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Включает озвучку видео диктором."
   },
   {
@@ -2032,7 +2231,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.1CttsLogin"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Логин для авторизации в сервисе синтеза речи"
   },
   {
@@ -2041,7 +2240,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.1CttsPassword"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Пароль для авторизации в сервисе синтеза речи. Пароль указывается в текстовом файле."
   },
   {
@@ -2050,7 +2249,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.1CttsVoice"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Голос для генерации речи в сервисе"
   },
   {
@@ -2058,8 +2257,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.1CttsSpeed"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "0",
+    "valueKind": "number",
     "description": "Скорость (темп) синтезированной речи. Скорость речи задается дробным числом в диапазоне от 0.8 до 2."
   },
   {
@@ -2068,7 +2267,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttslanguage"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Задаёт язык, на котором будет говорить диктор. Подробности здесь. Управление ударением и произношением см тут. https://cloud.yandex.ru/docs/speechkit/tts/request https://yandex.ru/dev/dialogs/alice/doc/speech-tuning-docpage/"
   },
   {
@@ -2077,7 +2276,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttsvoice"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Задаёт голос, которым будет говорить диктор. Подробности здесь. Управление ударением и произношением см тут. https://cloud.yandex.ru/docs/speechkit/tts/request https://yandex.ru/dev/dialogs/alice/doc/speech-tuning-docpage/"
   },
   {
@@ -2086,7 +2285,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttsemotion"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Задаёт эмоцию, с которой будет говорить диктор. Подробности здесь. Управление ударением и произношением см тут. https://cloud.yandex.ru/docs/speechkit/tts/request https://yandex.ru/dev/dialogs/alice/doc/speech-tuning-docpage/"
   },
   {
@@ -2094,8 +2293,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.yandexttsspeed"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "0",
+    "valueKind": "number",
     "description": "Скорость (темп) синтезированной речи. Скорость речи задается дробным числом в диапазоне от 0.1 до 3.0."
   },
   {
@@ -2104,7 +2303,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttsfolderId"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Последняя часть пути строки адреса в интернет браузере. https://console.cloud.yandex.ru/folders/ИдентификаторКаталога Требуется: 1. В главном окне Яндекс.Облако нажать на ссылку \"Перейти в текущий каталог\". 2. Скопировать последнюю часть путь из строки адреса Пример: https://console.cloud.yandex.ru/folders/b1gheo81t4a6eaafe5vd (Идентификатор каталога - b1gheo81t4a6eaafe5vd) Получение идентификатора каталога https://cloud.yandex.ru/docs/resource-manager/operations/folder/get-id"
   },
   {
@@ -2113,7 +2312,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttsoauthtoken"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "OAuth-токен используется в процедуре аутентификации в Яндекс.Облаке Для получения OAuth-токена требуется: 1. Перейти по ссылке https://cloud.yandex.ru/docs/iam/concepts/authorization/oauth-token; 2. Сгенерировать токен; 3. Сохранить его в текстовый файл; 4. Указать путь к текстовому файлу с токеном. https://cloud.yandex.ru/docs/iam/concepts/authorization/oauth-token"
   },
   {
@@ -2122,7 +2321,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.yandexttsapikey"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "API ключ используется в процедуре аутентификации в Яндекс.Облаке https://cloud.yandex.ru/docs/iam/operations/api-key/create Если указан, то авторизация будет через него, если нет, то будет через Токен"
   },
   {
@@ -2130,9 +2329,9 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.yandexttsquerytype"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "Определяет как будут получены файлы озвучки: через официальное API или через бесплатный интерфейс. Рекомендуемое значение - через официальное API."
+    "value": "0",
+    "valueKind": "number",
+    "description": "Определяет, как будут получены файлы озвучки: через официальное API или через веб-интерфейс без авторизации. Рекомендуемое значение — через официальное API."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоAmazonГолос",
@@ -2140,7 +2339,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.amazonttsvoice"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Соответствие языка и голоса смотрите здесь. https://docs.aws.amazon.com/en_us/polly/latest/dg/voicelist.html"
   },
   {
@@ -2149,7 +2348,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.amazonttsengine"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Варианты значения для поля \"Движок\" смотрите здесь. https://docs.aws.amazon.com/en_us/polly/latest/dg/voicelist.html"
   },
   {
@@ -2158,7 +2357,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.amazonttslanguage"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Соответствие языка и голоса смотрите здесь. https://docs.aws.amazon.com/en_us/polly/latest/dg/voicelist.html"
   },
   {
@@ -2176,7 +2375,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.amazonttskey"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Ключ доступа к облаку Amazon."
   },
   {
@@ -2185,7 +2384,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.amazonttssecretkey"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Файл, в котором хранится секретный ключ для доступа к облаку Amazon."
   },
   {
@@ -2194,7 +2393,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.sberttsvoice"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Задает голос для генерации. Примеры голосов можно посмотреть здесь https://developer.sberdevices.ru/docs/ru/smartservices/synthesize_smartspeech#%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80%D1%8B-%D0%B3%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%B2-%D0%B4%D0%BB%D1%8F-%D1%81%D0%B8%D0%BD%D1%82%D0%B5%D0%B7%D0%B0"
   },
   {
@@ -2203,7 +2402,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.sberttsclientid"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Идентификатор клиента, полученный в Smartmarket studio"
   },
   {
@@ -2212,7 +2411,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.sberttsclientsecret"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Вторая часть идентификации клиента в Smartmarket studio"
   },
   {
@@ -2221,7 +2420,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.audioenginetts"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Консольная команда, которая будет использована при конвертации текста в речь. Используется программа balabolka_console. https://cross-plus-a.com/bconsole.htm"
   },
   {
@@ -2230,7 +2429,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.ttsvoice"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Указывает какой голос будет использован для озвучки. Допускается указывать не полное название голоса в системе, а только часть, например \"Elena\". Понадобится установить Microsoft Speech Platform х32 и Server Runtime Languages. https://www.microsoft.com/en-us/download/details.aspx?id=27225"
   },
   {
@@ -2256,8 +2455,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.disablescalingofsteps"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Отключает масштабирование видео фрагментов по времени."
   },
   {
@@ -2265,8 +2464,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.highlightmouseclicks"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Включает подсветку кликов мышки. Используется утилита из проекта UIToolsFor1C. Эмуляция кликов мышки осуществляется с помощью SikuliX."
   },
   {
@@ -2274,35 +2473,35 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.turnofffeaturetitleslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "Отключает создание в видео начального слайда, в котором указывается название фича файла."
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Отключает начальный слайд видео с заголовком фичи (текстом из заголовочной части feature-файла). Также отключается маркером #[autodoc.ignore.featureslide]."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоОтключитьСлайдСценария",
     "aliases": [
       "VideoRecording.turnoffscenarioslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "Отключает создание в видео слайда, в котором выводится название сценария."
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Отключает слайд видео с названием сценария. Также отключается маркером #[autodoc.ignore.scenarioslide]."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоОтключитьСлайдФинал",
     "aliases": [
       "VideoRecording.turnofffinalslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "Отключает создание в видео финального слайда, в котором выводится итоговая информация по видео."
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Отключает финальный слайд видео с итоговой информацией (количество сценариев и шагов, версии VA и скрипта сборки, ссылка). Также отключается маркером #[autodoc.ignore.finalslide]."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоЭмулироватьВводСКлавиатуры",
     "aliases": [
       "VideoRecording.emulatekeyboardinput"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Включает ввод эмуляцию ввода текста с клавиатуры с помощью утилиты из проекта UIToolsFor1C. Допускается ввод текста только на русском и английском языках. Переключение раскладки клавиатуры осуществляется с помощью эмуляции нажатия Ctrl+Shift."
   },
   {
@@ -2310,8 +2509,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.hideservicewindows"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Скрывает служебные консольные окна, которые используются для сборки видео. Ускоряет сборку видео. Рекомендуется."
   },
   {
@@ -2319,8 +2518,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.speedofspeech"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "0",
+    "valueKind": "number",
     "description": "Скорость произношения текста диктором. Значения могут быть от -10 до 10."
   },
   {
@@ -2328,18 +2527,18 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.speedofspeechwithouttts"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "VideoRecording.speedofspeechwithouttts"
+    "value": "0",
+    "valueKind": "number",
+    "description": "Скорость произношения текста без озвучки (символов в секунду). Используется для расчета длительности шага видео, если озвучка не делается. Значение по умолчанию - 15."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоКэшироватьФайлыTTS",
     "aliases": [
       "VideoRecording.cachettsfiles"
     ],
-    "value": "",
-    "valueKind": "unknown",
-    "description": "Включает кэширование файлов озвучки. Ускоряет сборку видео. Позволяет сократить обращение к внешним сервисам для генерации речи. Позволяет сократить затраты на генерацию речи при использовании платных тарифов у сервисов генерации речи."
+    "value": "false",
+    "valueKind": "boolean",
+    "description": "Включает кэширование файлов синтезированной речи на локальном диске. Ускоряет сборку видео и снижает число обращений к сервисам синтеза речи. При включённом кэшировании каталог кэша должен быть заполнен и существовать."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоКэшФайловTTS",
@@ -2347,16 +2546,16 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.ttsfilescache"
     ],
     "value": "",
-    "valueKind": "unknown",
-    "description": "Каталог, в котором хранится кэш файлов озвучки."
+    "valueKind": "string",
+    "description": "Каталог для хранения кэша файлов синтезированной речи. Должен существовать; подкаталоги по голосам и параметрам создаются автоматически."
   },
   {
     "key": "ЗаписьВидео.ЗаписьВидеоКэшироватьВидеоВставки",
     "aliases": [
       "VideoRecording.cachevideo"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен то при работе шага И видеовставка \"ТекстВставки\" будет происходить проверка, есть ли в кэш уже такой видеофрагмент. Если в кэш фрагмента нет - он будет туда добавлен. Если фрагмент есть - то он будет взят из кэш. Установка флага ускоряет сборку видео."
   },
   {
@@ -2365,7 +2564,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.videocachepath"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Каталог, в котором хранятся фрагменты видеовставок."
   },
   {
@@ -2373,8 +2572,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.addsubtitles"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Включает добавление субтитров встроенных в видео."
   },
   {
@@ -2382,8 +2581,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.accelerationpercentage"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "0",
+    "valueKind": "number",
     "description": "Максимальный процент ускорения, который возможен для фрагмента видео (одного шага видео). Механизм сборки видео может ускорить фрагмент видео, например, если длительность аудио трека для фрагмента была 5 секунд, а сам видео фрагмент получился 10 секунд. Если указано значение 0 - то ограничения на ускорение нет. Рекомендуется значение - 30%. Тогда в приведенном примере видео ускорится (5 * 1.3) с 5 секунд до 6.5 секунд."
   },
   {
@@ -2391,8 +2590,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.instructiontypevideo"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Создавать видео инструкцию."
   },
   {
@@ -2400,8 +2599,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.instructiontypehtml"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Создавать анимированный скринкаст в формате HTML."
   },
   {
@@ -2409,8 +2608,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.instructiontypemarkdown"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "VideoRecording.instructiontypemarkdown"
   },
   {
@@ -2418,8 +2617,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.emulatemousemovement"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен, то при выполнении шагов будет выполняться попытка найти элемент формы или элемент управления на экране и переместить курсор мышки к нему. Для поиска картинки и передвижения мышки используется SikuliX. Картинка для поиска будет сгенерирована по тексту, полученному из элемента формы. Чтобы отключить движение мышки у конкретного шага надо использовать директиву #[DoNotMoveMouse]."
   },
   {
@@ -2428,7 +2627,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.pathprocessingenginetts"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Позволяет генерировать озвучку шага с помощью внешней обработки. Обработка должна в основной форме содержать экспортный метод: GetMp3File(Vanessa, VideoParams, Text, FileName, VoiceParams) где: Vanessa - Контекст фреймворка Vanessa Automation VideoParams - Структура, содержащая параметры записи видео Text - текст, который требуется озвучить FileName - имя текущего видеофрагмента VoiceParams - дополнительные параметры озвучки, указанные в фича файле с помощью дополнительных директив Метод должен возвращать путь к mp3 файлу."
   },
   {
@@ -2436,8 +2635,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.changefeaturetitleslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен, то стандартный файл с заголовком фичи будет заменен на указанный видео файл. Видео файл должен быть того разрешения, что и записываемое видео. Также у него должна быть аудио дорожка."
   },
   {
@@ -2446,7 +2645,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.featuretitleslidepath"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Путь к видео файлу с заголовком фичи, который будет добавлен вместо стандартного."
   },
   {
@@ -2454,8 +2653,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.addmusictofeaturetitleslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен, то к видео файлу с заголовком фичи будет добавлена музыка."
   },
   {
@@ -2463,8 +2662,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.changefinalslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен, то стандартный финальный файл будет заменен на указанный видео файл. Видео файл должен быть того разрешения, что и записываемое видео. Также у него должна быть аудио дорожка."
   },
   {
@@ -2473,7 +2672,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
       "VideoRecording.finalslidepath"
     ],
     "value": "",
-    "valueKind": "unknown",
+    "valueKind": "string",
     "description": "Путь к финальному видео файлу, который будет добавлен вместо стандартного финального видео файла."
   },
   {
@@ -2481,8 +2680,8 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "aliases": [
       "VideoRecording.addmusictofinalslide"
     ],
-    "value": "",
-    "valueKind": "unknown",
+    "value": "false",
+    "valueKind": "boolean",
     "description": "Если флаг установлен, то к финальному видео файлу будет добавлена музыка."
   },
   {
@@ -2616,7 +2815,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "",
     "valueKind": "string",
-    "description": "Каталог, где находится обработка Vanessa Automation. При работе со стандартной поставкой поле должно быть заполнено. При работе с Vanessa Automation Single допускается оставлять поле пустым."
+    "description": "Каталог инструментов Vanessa Automation. База для путей к дополнительным файлам фреймворка (библиотеки, плагины, vendor). Обычно заполняется автоматически каталогом основной обработки VA; для Vanessa Automation Single может быть пустым."
   },
   {
     "key": "КаталогВременныхФайлов",
@@ -2625,7 +2824,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "",
     "valueKind": "string",
-    "description": "Каталог, в котором будут создаваться временные файлов скриптов. Если указано значение настройки - тогда временные файлы скриптов будут создаваться в нём. Если значение настройки не указано, тогда будет использоваться временный каталог пользователя. Обычно это \"C:\\USERS%username%\\APPDATA\\LOCAL\\TEMP\". Настройка нужна, т.к. Vanessa Automation может создавать bat файлы для запуска системных команд, а в некоторых ОС может быть установлен запрет на запуск таких файлов из временного каталога пользователя."
+    "description": "Каталог, в котором будут создаваться временные файлов скриптов. Если указано значение настройки - тогда временные файлы скриптов будут создаваться в нём. Если значение настройки не указано, тогда будет использоваться временный каталог пользователя. Обычно это \"C:\\USERS%username%\\APPDATA\\LOCAL\\TEMP\". Настройка нужна, т.к. Vanessa Automation может создавать bat файлы для запуска системных команд, а в некоторых ОС может быть установлен запрет на запуск таких файлов из временного каталога пользователя. Каталог должен существовать заранее. В режимах, где запрещены синхронные вызовы и недоступна серверная оптимизация файловых операций, Vanessa Automation не проверяет и не создаёт каталог."
   },
   {
     "key": "ВыполнитьСценарии",
@@ -2749,7 +2948,7 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     ],
     "value": "false",
     "valueKind": "boolean",
-    "description": "ДымовыеТесты.SmokeTestsOnlyChangedRelativeToVendorConfiguration"
+    "description": "При включении данного флага в формировании feature-файлов будут участвовать только объекты измененные относительно конфигурации поставщика. Для построения отчета о сравнении конфигураций будет запущен конфигуратор текущей информационной базы с текущим пользователем и пустым паролем."
   },
   {
     "key": "ДымовыеТесты.ДымовыеТестыИмяКонфигурацииПоставщика",
@@ -2786,6 +2985,15 @@ export const VANESSA_PARAMETER_CATALOG: readonly VanessaParameterDefinition[] = 
     "value": "false",
     "valueKind": "boolean",
     "description": "ДымовыеТесты.SmokeTestsSortDocumentsByDescendingDate"
+  },
+  {
+    "key": "ДымовыеТесты.ДымовыеТестыПользовательИнформационнойБазы",
+    "aliases": [
+      "ДымовыеТесты.SmokeTestsInfobaseUser"
+    ],
+    "value": "",
+    "valueKind": "string",
+    "description": "Имя пользователя информационной базы, по правам которого фильтруются генерируемые действия. Пустое значение — без фильтра. В VAParams для командной строки используется русский ключ."
   },
   {
     "key": "КаталогOutputAllure",

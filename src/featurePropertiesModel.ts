@@ -16,6 +16,15 @@ function structure(document: FeaturePropertiesDocument) {
     return { ...parsed, source, feature, description };
 }
 function sectionTitle(text: string): string { return text.slice(text.indexOf(':') + 1).trim(); }
+export function readFeatureScenarioRows(document: FeaturePropertiesDocument) {
+    return scenarioRows(structure(document));
+}
+
+function scenarioRows(parsed: ReturnType<typeof structure>) {
+    return parsed.sections.filter(section => section.kind === 'scenario' || section.kind === 'outline').map(section => ({
+        title: sectionTitle(section.line.text), line: section.line.number, kind: section.kind
+    }));
+}
 export function readFeatureProperties(document: FeaturePropertiesDocument) {
     const parsed = structure(document);
     const actions = buildFeatureEditorActions(parsed.source);
@@ -30,10 +39,10 @@ export function readFeatureProperties(document: FeaturePropertiesDocument) {
             .filter(line => /^\s*@/u.test(line.replace(/^\uFEFF/u, ''))).flatMap(line => line.match(/@[^\s@]+/gu) ?? []),
         line: parsed.feature.line.number,
         actions: actions.filter(action => !['scenario', 'outline'].includes(parsed.sections.find(section => section.line.number === action.line)?.kind ?? '')),
-        scenarios: parsed.sections.filter(section => ['scenario', 'outline'].includes(section.kind)).map(section => ({
-            title: sectionTitle(section.line.text), line: section.line.number, kind: section.kind,
-            ...(exportsAll || hasExportTag(section) ? { exported: true } : {}),
-            actions: actions.filter(action => action.line === section.line.number)
+        scenarios: scenarioRows(parsed).map(scenario => ({
+            ...scenario,
+            ...(exportsAll || parsed.sections.some(section => section.line.number === scenario.line && hasExportTag(section)) ? { exported: true } : {}),
+            actions: actions.filter(action => action.line === scenario.line)
         }))
     };
 }

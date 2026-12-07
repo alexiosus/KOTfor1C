@@ -10,14 +10,14 @@ import {
     type ProjectDefinitionSnapshot,
     type ProjectDefinitionView
 } from './projectDefinition';
-import { resolveProjectInvocation } from './projectDefinitionMatcher';
+import { compileProjectDefinitionMatcher, projectInvocationBody, resolveProjectInvocation } from './projectDefinitionMatcher';
 import type {
     CancellationTokenLike,
     DisposableLike,
     ProjectDefinitionIndexProvider,
     ProjectDefinitionSnapshotChangeEvent
 } from './projectDefinitionIndexService';
-import type { ScenarioCatalog, ScenarioCatalogProvider } from './scenarioCatalog';
+import { resolveScenarioByName, type ScenarioCatalog, type ScenarioCatalogProvider } from './scenarioCatalog';
 import {
     executableStepDefinitions,
     type BuiltInStepDefinition,
@@ -142,7 +142,7 @@ function scenarioLocation(scenario: TestInfo) {
     });
 }
 
-function nestedDefinition(scenario: TestInfo): ProjectDefinition {
+function nestedDefinition(scenario: TestInfo, callableMain = false): ProjectDefinition {
     const uri = scenario.yamlFileUri.toString();
     const parameters = (scenario.parameters ?? [])
         .map(name => name.trim())
@@ -155,7 +155,7 @@ function nestedDefinition(scenario: TestInfo): ProjectDefinition {
             ...(scenario.parameterTypes?.[name] ? { type: scenario.parameterTypes[name] } : {})
         }));
     return Object.freeze({
-        id: uri,
+        id: callableMain ? `mainScenario:${uri}` : uri,
         kind: 'nestedScenario',
         template: scenario.name,
         normalizedTemplate: normalizeProjectDefinitionTemplate(scenario.name),
@@ -163,7 +163,7 @@ function nestedDefinition(scenario: TestInfo): ProjectDefinition {
         description: scenario.scenarioDescription || undefined,
         category: scenario.scenarioCategory || undefined,
         scenarioCode: scenario.scenarioCode || undefined,
-        sourceLabel: `Nested scenario (${scenario.relativePath || scenario.name})`,
+        sourceLabel: `${callableMain ? 'Main scenario' : 'Nested scenario'} (${scenario.relativePath || scenario.name})`,
         definitionLocation: scenarioLocation(scenario)
     });
 }
@@ -266,7 +266,7 @@ export class ProjectDefinitionResolver implements DisposableLike {
         const view = createProjectDefinitionView(identity, [
             ...builtInDefinitions(steps),
             ...(local?.definitions ?? []),
-            ...nestedScenarios.map(nestedDefinition)
+            ...nestedScenarios.map(scenario => nestedDefinition(scenario))
         ]);
         this.#views.set(identity, view);
         return view;
@@ -283,9 +283,20 @@ export class ProjectDefinitionResolver implements DisposableLike {
     async resolve(
         resource: vscode.Uri | undefined,
         invocation: string,
-        view?: ProjectDefinitionView
+        view?: ProjectDefinitionView,
+        options?: { hasDocString?: boolean; compilerScenario?: boolean }
     ): Promise<ProjectDefinitionResolution> {
-        return resolveProjectInvocation(view ?? await this.getView(resource), invocation);
+        const resolved = resolveProjectInvocation(view ?? await this.getView(resource), invocation, options?.hasDocString);
+        if (resolved.kind !== 'missing' || !options?.compilerScenario) { return resolved; }
+        const catalog = this.#dependencies.scenarios.getScenarioCatalog();
+        if (!catalog) { return resolved; }
+        const scenario = resolveScenarioByName(catalog, projectInvocationBody(invocation));
+        if (scenario.kind === 'missing') { return resolved; }
+        const candidates = scenario.kind === 'unique' ? [scenario.scenario] : scenario.scenarios;
+        const matches = candidates.filter(item => item.kind !== 'process' && !isCallableNestedScenario(item))
+            .flatMap(item => compileProjectDefinitionMatcher(nestedDefinition(item, true)).match(invocation) ?? []);
+        if (matches.length === 1) { return { kind: 'unique', match: matches[0] }; }
+        return matches.length ? { kind: 'ambiguous', matches } : resolved;
     }
 
     dispose(): void {

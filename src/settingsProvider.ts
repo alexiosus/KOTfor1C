@@ -26,9 +26,7 @@ export class SettingsProvider {
         this._context.subscriptions.push(
             vscode.commands.registerCommand('kotTestToolkit.openYamlParametersFromSettings', async () => {
                 try {
-                    const { YamlParametersManager } = await import('./yamlParametersManager.js');
-                    const manager = YamlParametersManager.getInstance(this._context);
-                    await manager.openYamlParametersPanel();
+                    await vscode.commands.executeCommand('kotTestToolkit.openYamlParametersManager');
                 } catch (error) {
                     console.error('[SettingsProvider] Error opening Compilation and run parameters:', error);
                     kotUi.showErrorMessage(

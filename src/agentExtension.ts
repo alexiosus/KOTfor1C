@@ -1,3 +1,4 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { AgentService } from './agentService';
 import { acquireVanessaControl } from './vanessaControlLease';
 import { agentClientTemplate, agentLaunchLocale, agentProjectDirectory, prepareAgentProjectDirectory, type AgentClientTemplate } from './agentClient';
 import { YamlParametersManager } from './yamlParametersManager';
-import { AgentStore } from './agentStore';
+import { AgentStore, type AgentRecord } from './agentStore';
 import { AgentWorkspace, agentHash, agentContains } from './agentWorkspace';
 import { AgentMcpServer } from './agentMcpServer';
 import type { AgentTest } from './agentExecution';
@@ -21,8 +22,8 @@ import { resolveVanessaStepLine } from './vanessaControlFeature';
 import { getFormExplorerConfigurationSourceDirectory } from './formExplorerPaths';
 import { registerInfobaseInLauncher } from './infobasePicker';
 import { getScenarioRuntimeKey } from './scenarioRuntimeIdentity';
-import { VanessaDebugClientStore, type VanessaDebugClient } from './vanessaDebugClients';
-import { normalizeInfobaseConnectionIdentity } from './oneCInfobaseConnection';
+import { getVanessaDebugClientAuthentication, VanessaDebugClientStore, type VanessaDebugClient } from './vanessaDebugClients';
+import { normalizeInfobaseConnectionIdentity, normalizeInfobaseReference } from './oneCInfobaseConnection';
 import { matchesVanessaClientSettings } from './vanessaControlClients';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 import { collectGherkinSyntaxErrors } from './gherkinSyntaxValidator';
@@ -33,6 +34,8 @@ import { configureAgentClient, checkAgentSetup } from './agentSetup';
 import { agentScenarioDescription } from './agentScenarioDescription';
 import { projectLibraryEnvironment, assertProjectMetadataSaved } from './projectLibraryIntegration';
 import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnapshot';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 export interface AgentExtensionDependencies {
     readonly actions?: (workspace: AgentWorkspace) => import('./agentActions').AgentActionPorts;
@@ -74,12 +77,16 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
     showStatus('stopped');
     let nativeGuard: { sources: AgentNativeSource[]; manifestHash: string } | undefined;
     const selectedArchives = new Set<string>();
-    const config = () => vscode.workspace.getConfiguration('kotTestToolkit.agent');
+    const config = () => workspaceSettings.getConfiguration('kotTestToolkit.agent');
     const trusted = () => vscode.workspace.isTrusted !== false;
     const control = <T>(acquire: (entered: () => void) => Promise<T>) => acquireVanessaControl(acquire,
         () => !!session.snapshot.runActive || ['running', 'stopping'].includes(session.snapshot.status));
     const editable = (files: readonly string[]) => {
         if (vscode.workspace.textDocuments.some(document => document.isDirty && files.some(file => document.uri.fsPath === file))) { throw new Error('Save affected sources before an agent operation.'); }
+    };
+    const reviewRepair = async (record: AgentRecord, active: AgentService) => {
+        const { showAgentRepairReview } = await import('./agentRepairReview.js');
+        context.subscriptions.push(showAgentRepairReview(record, decision => active.repairs.approve(record.id, decision)));
     };
     const savedClient = async (): Promise<VanessaDebugClient | undefined> => {
         const clients = await new VanessaDebugClientStore(context.workspaceState, context.secrets).loadCatalog();
@@ -113,7 +120,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
             if (!trusted()) { throw new Error('Trust this workspace before starting the agent server.'); }
             const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
             if (!root) { throw new Error('Open a project folder before starting the agent server.'); }
-            const runtime = path.resolve(root, vscode.workspace.getConfiguration('kotTestToolkit').get<string>('runtime.directory', '.vscode/kot-runtime'));
+            const runtime = path.resolve(root, workspaceSettings.getConfiguration('kotTestToolkit').get<string>('runtime.directory', '.vscode/kot-runtime'));
             const directory = path.join(runtime, 'agent'); await fs.mkdir(directory, { recursive: true });
             const workspace: AgentWorkspace = new AgentWorkspace(root, () => [...config().get<string[]>('allowedRoots', []), ...selectedArchives, runtime,
                 path.resolve(root, getScenarioScanRootPath()), ...(getFormExplorerConfigurationSourceDirectory() ? [getFormExplorerConfigurationSourceDirectory()!] : [])], async file => {
@@ -148,6 +155,8 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
             const build = async (selected: readonly AgentTest[]) => {
                 if (session.busy) { throw new Error('Wait for the active Vanessa operation before building.'); }
                 const sources = selected.filter(test => !/\.feature$/iu.test(test.source)).map(test => vscode.Uri.file(test.source));
+                const standaloneFeatures = selected.filter(test => /\.feature$/iu.test(test.source));
+                const featurePaths = standaloneFeatures.map(test => test.source);
                 editable(selected.map(test => test.source));
                 if (sources.length) {
                     const beforeNative = await captureNative();
@@ -159,14 +168,15 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                         const compiled = await provider.loadVanessaYamlControlBuild(selection);
                         if (!compiled) { throw new Error('Compilation did not publish an exact source manifest.'); }
                         nativeGuard = { sources: afterNative, manifestHash: agentHash(JSON.stringify(compiled.manifest)) };
+                        for (const artifact of compiled.artifacts) { featurePaths.push(path.join(compiled.outputRoot, ...artifact.feature.split('/'))); }
                     }
                     finally { agentBuilding = false; }
                 }
-                for (const test of selected.filter(test => /\.feature$/iu.test(test.source))) {
+                for (const test of standaloneFeatures) {
                     const issues = collectGherkinSyntaxErrors(await fs.readFile(test.source, 'utf8'));
                     if (issues.length) { throw new Error('Fix feature syntax before running.'); }
                 }
-                return { compiled: sources.map(source => source.fsPath), checked: selected.map(test => test.source), report: 'compiler-build-report.md' };
+                return { compiled: sources.map(source => source.fsPath), checked: selected.map(test => test.source), featurePaths, report: 'compiler-build-report.md' };
             };
             const attachEnvironment = async (infobase: string, fallback: AgentClientTemplate | undefined, connect: boolean) => {
                 const template = await savedClient() ?? fallback;
@@ -192,7 +202,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                     environmentClients.set(environmentKey(infobase), client);
                 }));
             };
-            const created = new AgentService(workspace, store, {
+            const created: AgentService = new AgentService(workspace, store, {
                 actions: dependencies.actions?.(workspace),
                 trusted, canExecute: () => config().get<boolean>('allowExecution', true), tests, manager: dependencies.manager,
                 scenarioDescription: (action, source, update) => agentScenarioDescription(workspace, {
@@ -241,11 +251,23 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                     return control(entered => session.withDiagnosticControl(diagnostics => { entered(); return diagnostics.completedRun(filePath, runId); }));
                 },
                 client: async (action, profileId, name) => {
-                    await ensure(); const saved = await new VanessaDebugClientStore(context.workspaceState, context.secrets).loadCatalog();
+                    const saved = await new VanessaDebugClientStore(context.workspaceState, context.secrets).loadCatalog();
+                    if (action === 'list') {
+                        const profiles = saved.map(client => ({ id: client.id, name: client.name, clientType: client.clientType,
+                            username: getVanessaDebugClientAuthentication(client).username,
+                            infobase: redactVanessaDiagnosticText(normalizeInfobaseReference(client.infobase)) }));
+                        if (session.snapshot.status !== 'ready' || session.busy || !session.snapshot.capabilities?.clientProfilesRead.supported) {
+                            return { saved: profiles, live: null };
+                        }
+                        const live = await control(entered => session.withTestClientControl(async clients => {
+                            entered();
+                            return (await clients.list()).map(client => ({ name: client.name, connected: client.connected, clientType: client.clientType,
+                                connection: redactVanessaDiagnosticText(client.connection), port: client.port }));
+                        }));
+                        return { saved: profiles, live };
+                    }
+                    await ensure();
                     return control(entered => session.withTestClientControl(async clients => { entered();
-                        if (action === 'list') { return { saved: saved.map(client => ({ id: client.id, name: client.name, clientType: client.clientType })),
-                            live: (await clients.list()).map(client => ({ name: client.name, connected: client.connected, clientType: client.clientType,
-                                connection: redactVanessaDiagnosticText(client.connection), port: client.port })) }; }
                         if (action === 'connect') {
                             if (profileId) {
                                 const profile = saved.find(client => client.id === profileId); if (!profile) { throw new Error('Select a saved client profile ID.'); }
@@ -260,6 +282,10 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                     }));
                 },
                 form: async (name, args) => { await ensure(); return session.runFormTool(name, args); },
+                mcpTrace: async () => {
+                    if (!session.snapshot.capabilities || !session.snapshot.endpoint) { throw new Error('Connect to the Vanessa session that produced the failure.'); }
+                    return control(entered => session.withDiagnosticControl(diagnostics => { entered(); return diagnostics.mcpTrace(); }));
+                },
                 screenshot: async title => {
                     await ensure(); return control(entered => session.withDiagnosticControl(async diagnostics => { entered();
                         const windows = await diagnostics.windows();
@@ -386,6 +412,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                     return result;
                 },
                 revision: async () => ({ ...await workspace.revision(), sources: await Promise.all((await tests()).map(async test => ({ source: test.source, sha256: agentHash(await fs.readFile(test.source)) }))) }),
+                reviewRepair: record => reviewRepair(record, created),
                 repair: {
                     maxAttempts: () => config().get<number>('maxRepairAttempts', 3),
                     policy: () => config().get<'read-only' | 'tests' | 'all'>('repairPolicy', 'tests'),
@@ -484,7 +511,14 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Connecting AI to KOT…') }, async progress => {
             await start();
             const directory = path.dirname(connectionFile!);
-            const launch = { command: 'node', args: [path.join(directory, 'agent-mcp.cjs'), '--connection', connectionFile!] };
+            const projectPath = (file: string) => {
+                const relative = path.relative(root, file);
+                return path.isAbsolute(relative) ? file : './' + relative.split(path.sep).join('/');
+            };
+            const bridge = path.join(directory, 'agent-mcp.cjs');
+            const launch = { command: 'node', args: client.id === 'codex'
+                ? [projectPath(bridge), '--connection', projectPath(connectionFile!)]
+                : [bridge, '--connection', connectionFile!] };
             progress.report({ message: vscode.l10n.t('Checking Node.js and the actual MCP connection…') });
             await checkAgentSetup(launch, root);
             if (!trusted()) { throw new Error(vscode.l10n.t('Open and trust a project folder before connecting AI.')); }
@@ -532,14 +566,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
         const active = await start(); const repairs = (await active.store.list(1000)).filter(record => record.kind === 'repair' && record.status === 'awaiting_approval');
         const selected = await vscode.window.showQuickPick(repairs.map(record => ({ label: String(record.request.reason), description: record.id, id: record.id })), { title: vscode.l10n.t('Review agent repair') });
         if (!selected) { return; }
-        const record = await active.store.get(selected.id);
-        for (const before of record.artifacts.filter(artifact => artifact.name.startsWith('before-'))) {
-            const after = record.artifacts.find(artifact => artifact.name === before.name.replace(/^before-/u, 'after-'));
-            if (after) { await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(before.file), vscode.Uri.file(after.file), before.name); }
-        }
-        const approve = vscode.l10n.t('Approve repair'); const reject = vscode.l10n.t('Reject repair');
-        const decision = await vscode.window.showWarningMessage(vscode.l10n.t('Apply this agent repair? Review its source changes and evidence.'), { modal: true }, approve, reject);
-        if (decision) { await active.repairs.approve(selected.id, decision === approve); }
+        await reviewRepair(await active.store.get(selected.id), active);
     });
     command('kotTestToolkit.agent.run', async () => {
         const active = await start(); const available = await tests();
@@ -563,7 +590,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
         const reply = await active.call('kot_task_create', { kind: 'story', title: vscode.l10n.t('Story testing'), story, requestKey: 'ui-' + Date.now() });
         void vscode.window.showInformationMessage(vscode.l10n.t('KOT agent operation: {0}', String(reply.structuredContent?.id)));
     });
-    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+    context.subscriptions.push(workspaceSettings.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration('kotTestToolkit.agent.enabled')) {
             if (config().get<boolean>('enabled', false) && trusted()) { void start().catch(error => console.error('[KOT agent]', error)); }
             else { void (async () => { await starting?.catch(() => undefined); await stop(); })(); }

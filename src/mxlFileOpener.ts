@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -9,6 +9,8 @@ import { resolveSharedStartupPlatform } from './sharedStartupPlatform';
 import { ensureSharedStartupInfobaseReady, getSharedStartupInfobasePaths } from './startupInfobase';
 import { buildFileInfobaseConnectionArgument } from './oneCInfobaseConnection';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -35,7 +37,7 @@ export function createScenarioFileOpener(context: vscode.ExtensionContext, sessi
         if (uri.scheme !== 'file' || path.extname(uri.fsPath).toLowerCase() !== '.mxl') { return vscode.env.openExternal(uri); }
         if (!vscode.workspace.isTrusted) { throw new Error(vscode.l10n.t('Trust the workspace before opening MXL files with 1C.')); }
         const resource = vscode.workspace.getWorkspaceFolder(uri) ? uri : vscode.window.activeTextEditor?.document.uri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
-        const config = vscode.workspace.getConfiguration('kotTestToolkit', resource);
+        const config = workspaceSettings.getConfiguration('kotTestToolkit', resource);
         if (config.get('files.mxlOpeningMode', 'fileWorkshop') === 'fileWorkshop') {
             const executable = config.get<string>('paths.fileWorkshopExe', '').trim();
             if (!executable || !await fs.stat(executable).then(stat => stat.isFile(), () => false)) {
@@ -65,7 +67,7 @@ export function createScenarioFileOpener(context: vscode.ExtensionContext, sessi
             const viewer = vscode.Uri.joinPath(context.extensionUri, 'res', 'mxl', 'KOTMxlViewer.epf').fsPath;
             const logPath = path.join(requestDirectory, 'launch.log');
             progress.report({ message: vscode.l10n.t('Opening MXL in the KOT service infobase…') });
-            const application = await launch(clientExePath, ['ENTERPRISE', '/IBConnectionString', buildFileInfobaseConnectionArgument(base.infobaseDirectory, { trailingSemicolon: true }),
+            const application = await launch(clientExePath, ['ENTERPRISE', '/IBConnectionString', buildFileInfobaseConnectionArgument(base.infobaseDirectory, { trailingSemicolon: true, commandLine: true }),
                 ...(base.authentication ? ['/N', base.authentication.username, '/P', base.authentication.password] : []),
                 '/Execute', viewer, '/C', `KOTMxlViewer=${requestPath}`, '/DisableStartupMessages', '/Out', logPath]);
             const deadline = Date.now() + 60_000;

@@ -3,37 +3,70 @@
 
 (function() {
     const vscode = acquireVsCodeApi();
+    document.querySelectorAll('[data-settings-link], #openKotSettings').forEach(button => button.addEventListener('click', () => {
+        if (pendingProfileRequest) { return; }
+        const draft = getCurrentState();
+        if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
+        vscode.postMessage({ command: 'navigateKotSettings', action: button.dataset.settingsLink,
+            ...(JSON.stringify(draft) === lastAutoSavedStateSignature ? {} : draft) });
+    }));
+    const sectionNavigation = document.getElementById('section-navigation');
+    const parameterTabs = document.querySelector('.parameters-main-panel > .tabs');
+    if (sectionNavigation && parameterTabs) {
+        for (const button of parameterTabs.querySelectorAll('button')) {
+            button.className = 'section-button';
+            sectionNavigation.append(button);
+        }
+        parameterTabs.hidden = true;
+    }
     const persistedState = vscode.getState() || {};
     let paneSizes = persistedState.paneSizes;
     const paneSplitter = window.KotWebviewSplit?.attach(document.querySelector('.parameters-workspace'), paneSizes, sizes => {
         paneSizes = sizes; persistPanelState();
     });
     let buildParameters = window.__buildParameters || [];
+    let overrideVanessaFolder = false;
     let additionalVanessaParameters = window.__additionalParameters || [];
     let globalVanessaVariables = window.__globalVanessaVariables || [];
     let profiles = Array.isArray(window.__profiles) ? window.__profiles : [];
     let activeProfileId = String(window.__activeProfileId || '');
     const defaultBuildParameters = window.__defaultBuildParameters || [];
-    const buildParameterDefinitions = Array.isArray(window.__buildParameterDefinitions) ? window.__buildParameterDefinitions : [];
+    let buildParameterDefinitions = Array.isArray(window.__buildParameterDefinitions) ? window.__buildParameterDefinitions : [];
+    const launchKeys = new Set((window.__launchParameterKeys || []).map(normalizeBuildKey));
+    const spprEnabled = document.body.dataset.spprEnabled !== 'false';
+    const canonicalSettings = document.body.dataset.canonicalProfileSettings === 'true';
+    const canonicalBuildKeys = new Set(['vanessafolder', 'vanessadir', 'vanessapath', 'libraries', 'vanessalibraries']);
+    const isCanonicalLibraryKey = key => ['librarycatalogs', 'каталогибиблиотек'].includes(String(key ?? '').split(/[./]/u).at(-1).trim().toLocaleLowerCase());
     let additionalParameterDefinitions = Array.isArray(window.__vanessaParameterDefinitions) ? window.__vanessaParameterDefinitions : [];
     let additionalCatalogStatus = window.__vanessaCatalogStatus || '';
     let expectedCatalogRevision = 0;
     const fixedBuildParameterKeys = new Set((window.__fixedBuildParameterKeys || []).map(key => normalizeBuildKey(key)));
     function inspectParameter(event) {
-        const row = event.target instanceof HTMLElement ? event.target.closest('tr[data-index]') : null;
-        const additional = row?.closest('#additionalParametersTable');
-        if (!row || (!row.closest('#buildParametersTable') && !additional)) { return; }
+        const row = event.target instanceof HTMLElement ? event.target.closest('tr[data-index], tr[data-runtime-row]') : null;
+        const live = row?.dataset.runtimeRow && runtimeSettings?.rows.find(item => runtimeRowId(item) === row.dataset.runtimeRow);
+        const additional = row?.closest('#additionalParametersTableBody');
+        if (!row || (!row.closest('#buildParametersTable') && !additional && !live)) { return; }
         const key = row.querySelector('.param-key')?.value || '';
         const title = document.getElementById('parameterInspectorTitle');
         const description = document.getElementById('parameterInspectorDescription');
         if (!title || !description) { return; }
-        const definition = additional ? getAdditionalParameterDefinition(key) : getBuildParameterDefinition(key);
-        title.textContent = key || uiLoc.paramNamePlaceholder;
-        description.textContent = definition?.description || (additional ? uiLoc.customVanessaParameterDescription : uiLoc.customBuildParameterDescription);
+        const definition = live ? getAdditionalParameterDefinition(live.key) || getAdditionalParameterDefinition(live.jsonKey)
+            : additional ? getAdditionalParameterDefinition(key) : getBuildParameterDefinition(key);
+        title.textContent = live ? runtimeParameterName(live) : additional ? readableVanessaName(key) : definition?.displayName || key || uiLoc.paramNamePlaceholder;
+        description.textContent = live ? runtimeParameterHelp(live, definition)
+            : definition?.description || (additional ? uiLoc.customVanessaParameterDescription : uiLoc.customBuildParameterDescription);
         const meta = document.getElementById('parameterInspectorMeta');
-        if (meta) { meta.textContent = additional ? [definition?.valueKind !== 'unknown' ? definition?.valueKind || row.dataset.valueKind : row.dataset.valueKind, ...(definition?.aliases || [])].filter(Boolean).join(' · ') : ''; }
+        if (meta) { meta.textContent = live ? [...new Set([live.key, live.jsonKey, live.valueKind].filter(Boolean))].join(' · ')
+            : additional ? [definition?.valueKind !== 'unknown' ? definition?.valueKind || row.dataset.valueKind : row.dataset.valueKind, ...(definition?.aliases || [])].filter(Boolean).join(' · ')
+                : definition?.displayName && definition.displayName !== key ? key : ''; }
         document.querySelectorAll('tr.is-inspected').forEach(candidate => candidate.classList.remove('is-inspected'));
         row.classList.add('is-inspected');
+        const dbStatus = document.getElementById('modelDbSettingsStatus');
+        if (dbStatus) {
+            inspectedBuildKey = additional || live ? '' : key.toLowerCase();
+            dbStatus.hidden = inspectedBuildKey !== 'modeldbsettings' || !dbStatus.textContent;
+        }
+
     }
     document.addEventListener('focusin', inspectParameter, true);
     document.addEventListener('click', inspectParameter, true);
@@ -82,6 +115,7 @@
         autosaveError: document.body.dataset.autosaveError || 'Auto-save error'
     };
     const priorityTooltip = document.getElementById('priorityTooltip');
+    const priorityDescription = priorityTooltip?.textContent;
     let priorityHover = null;
     let priorityFocus = null;
     let priorityDismissed = false;
@@ -90,6 +124,7 @@
         const trigger = priorityHover || priorityFocus;
         priorityTooltip.hidden = !trigger || priorityDismissed;
         if (priorityTooltip.hidden) { return; }
+        priorityTooltip.textContent = trigger.hasAttribute('data-transfer-hint') ? document.body.dataset.runtimeTransferDescription : priorityDescription;
         const anchor = trigger.getBoundingClientRect();
         const rect = priorityTooltip.getBoundingClientRect();
         const left = Math.max(12, Math.min(anchor.right - rect.width, window.innerWidth - rect.width - 12));
@@ -129,12 +164,16 @@
     document.addEventListener('click', event => { if (!priorityTrigger(event.target)) { hidePriorityTooltip(); } });
     window.addEventListener('resize', hidePriorityTooltip);
     window.addEventListener('scroll', hidePriorityTooltip, true);
-    let activeTab = window.__initialTab === 'additional' ? 'additional' : 'build';
+    let activeTab = window.__initialTab === 'additional' ? 'additional'
+        : window.__initialTab === 'launch' || !spprEnabled ? 'launch' : 'build';
+    let technicalVanessaNames = persistedState.technicalVanessaNames === true;
+    let technicalBuildNames = persistedState.technicalBuildNames === true;
+    let inspectedBuildKey = '';
     let modelDbRequestId = 0;
     let modelDbStatusTimer;
     function requestModelDbStatus() {
         const status = document.getElementById('modelDbSettingsStatus');
-        if (status) { status.hidden = true; }
+        if (status) { status.hidden = true; status.textContent = ''; }
         const requestId = ++modelDbRequestId;
         clearTimeout(modelDbStatusTimer);
         modelDbStatusTimer = setTimeout(() => vscode.postMessage({ command: 'inspectModelDbSettings',
@@ -182,6 +221,7 @@
         return {
             id: String(safeProfile.id || '').trim() || (index === 0 ? 'default' : makeProfileId()),
             name: String(safeProfile.name || '').trim() || (index === 0 ? 'Default' : `Profile ${index + 1}`),
+            overrideVanessaFolder: safeProfile.overrideVanessaFolder === true,
             buildParameters: createBuildParameterState(Array.isArray(safeProfile.buildParameters) ? safeProfile.buildParameters : []),
             additionalVanessaParameters: Array.isArray(safeProfile.additionalVanessaParameters) ? safeProfile.additionalVanessaParameters : [],
             globalVanessaVariables: Array.isArray(safeProfile.globalVanessaVariables) ? safeProfile.globalVanessaVariables : []
@@ -231,9 +271,12 @@
         profiles = profiles.map(profile => profile.id === activeProfile.id
             ? {
                 ...profile,
+                overrideVanessaFolder,
                 buildParameters: nextBuildParameters,
                 additionalVanessaParameters: nextAdditionalParameters,
-                globalVanessaVariables: nextGlobalVariables
+                globalVanessaVariables: document.querySelector('#globalVarsTableBody .param-key[aria-invalid="true"]')
+                    ? profile.globalVanessaVariables
+                    : nextGlobalVariables
             }
             : profile);
     }
@@ -242,6 +285,7 @@
         ensureProfilesState();
         const targetProfile = profiles.find(profile => profile.id === profileId) || profiles[0];
         activeProfileId = targetProfile.id;
+        overrideVanessaFolder = targetProfile.overrideVanessaFolder === true;
         buildParameters = createBuildParameterState(targetProfile.buildParameters);
         additionalVanessaParameters = [...targetProfile.additionalVanessaParameters];
         globalVanessaVariables = [...targetProfile.globalVanessaVariables];
@@ -260,21 +304,31 @@
 
     function persistPanelState() {
         vscode.setState({
+            ...vscode.getState(),
             lastSavedAt,
             lastSaveKind,
             lastSaveMessage,
-            paneSizes
+            paneSizes,
+            technicalVanessaNames,
+            technicalBuildNames
         });
     }
 
     function renderProfilePicker() {
+        ensureProfilesState();
+        const profileSelect = document.getElementById('settings-profile');
+        const manageButton = document.getElementById('settings-manage-profiles');
+        if (profileSelect && manageButton) {
+            profileSelect.innerHTML = profiles.map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.name)}</option>`).join('');
+            profileSelect.value = activeProfileId;
+            profileSelect.disabled = manageButton.disabled = Boolean(pendingProfileRequest);
+        }
         const profilePickerBtnLabel = document.getElementById('profilePickerBtnLabel');
         const profilePickerBtn = document.getElementById('profilePickerBtn');
         if (!(profilePickerBtnLabel instanceof HTMLElement) || !(profilePickerBtn instanceof HTMLButtonElement)) {
             return;
         }
 
-        ensureProfilesState();
         const activeProfile = getActiveProfile();
         profilePickerBtnLabel.textContent = activeProfile?.name || uiLoc.selectProfile;
         profilePickerBtn.title = activeProfile?.name || uiLoc.selectProfile;
@@ -312,10 +366,14 @@
         const description = document.getElementById('parameterInspectorDescription');
         const meta = document.getElementById('parameterInspectorMeta');
         if (title) { title.textContent = uiLoc.paramNamePlaceholder; }
-        if (description) { description.textContent = document.querySelector(activeTab === 'additional' ? '#additionalTabPanel .section-description' : '#buildTabPanel .section-description')?.textContent || ''; }
+        const dbStatus = document.getElementById('modelDbSettingsStatus');
+        inspectedBuildKey = '';
+        if (dbStatus) { dbStatus.hidden = true; }
+        if (description) { description.textContent = document.querySelector(activeTab === 'additional' ? '#additionalTabPanel .section-description'
+            : activeTab === 'launch' ? '.launch-section-description' : '#buildTabPanel .section-description')?.textContent || ''; }
         if (meta) { meta.textContent = ''; }
         const catalog = document.getElementById('parameterCatalogStatus');
-        if (catalog) { catalog.textContent = additionalCatalogStatus; catalog.hidden = activeTab !== 'additional'; }
+        if (catalog) { catalog.textContent = additionalCatalogStatus; catalog.hidden = activeTab !== 'additional' || runtimeTab; }
         document.querySelectorAll('tr.is-inspected').forEach(row => row.classList.remove('is-inspected'));
     }
 
@@ -328,13 +386,19 @@
         return getBuildParameterDefinition(key)?.valueKind === 'boolean';
     }
 
+    function readableBuildName(key) {
+        return technicalBuildNames ? key : getBuildParameterDefinition(key)?.displayName || key;
+    }
+
     function isLaunchInfobaseBuildParameter(key) {
         const normalized = normalizeBuildKey(key);
         return launchInfobaseBuildParameterOptions.some(option => normalizeBuildKey(option) === normalized);
     }
 
     function getAvailableBuildParameterDefinitions() {
-        return buildState.availableDefinitions(getBuildParametersFromTable(), buildParameterDefinitions);
+        return buildState.availableDefinitions(getBuildParametersFromTable(), buildParameterDefinitions)
+            .filter(definition => !canonicalSettings || !canonicalBuildKeys.has(normalizeBuildKey(definition.key)))
+            .filter(definition => !launchKeys.size || launchKeys.has(normalizeBuildKey(definition.key)) === (activeTab === 'launch'));
     }
 
     function isFixedBuildParameter(key) {
@@ -345,26 +409,6 @@
         return buildState.defaultValue(key, defaultBuildParameters);
     }
 
-    function normalizeVanessaFolderValue(value) {
-        const trimmedValue = String(value || '').trim();
-        if (!trimmedValue) {
-            return '';
-        }
-
-        const withoutTrailingSeparators = trimmedValue.replace(/[\\/]+$/, '');
-        if (!withoutTrailingSeparators) {
-            return trimmedValue;
-        }
-
-        const lastSegment = withoutTrailingSeparators.split(/[\\/]/).pop() || '';
-        if (/\.epf$/i.test(lastSegment)) {
-            const directory = withoutTrailingSeparators.replace(/[\\/][^\\/]+$/, '');
-            return directory || '.';
-        }
-
-        return withoutTrailingSeparators;
-    }
-
     function normalizeBooleanBuildValue(value) {
         return isTruthyBuildValue(value) ? 'True' : 'False';
     }
@@ -373,9 +417,18 @@
         return buildState.normalize(params, defaultBuildParameters);
     }
 
-    function pathValueHtml(html, field) {
-        if (!field) { return html; }
-        return `<div class="param-path-value">${html}<button type="button" class="browse-path-btn" title="${escapeHtml(uiLoc.browse)}" aria-label="${escapeHtml(uiLoc.browse)}"><span class="codicon codicon-folder-opened" aria-hidden="true"></span></button></div>`;
+    function pathValueHtml(html, field, marker = '') {
+        if (!field && !marker) { return html; }
+        const infobase = field?.kind === 'infobase';
+        const title = escapeHtml(infobase ? document.body.dataset.chooseInfobase : uiLoc.browse);
+        const browse = field ? `<button type="button" class="browse-path-btn" title="${title}" aria-label="${title}"><span class="codicon codicon-${infobase ? 'database' : 'folder-opened'}" aria-hidden="true"></span></button>` : '';
+        return `<div class="param-path-value">${html}${marker}${browse}</div>`;
+    }
+
+    function buildLibraryHint(value) {
+        const directories = value.trim() ? '' : document.body.dataset.sharedLibraryDirectories;
+        const hint = directories && document.body.dataset.sharedLibrariesHint?.replace('{0}', () => directories);
+        return [document.body.dataset.sharedVanessaLibrary, hint].filter(Boolean).join(' ');
     }
 
     const pendingPathRequests = new Map();
@@ -411,11 +464,15 @@
         const isLaunchInfobaseParameter = isLaunchInfobaseBuildParameter(param.key);
         const fixed = isFixedBuildParameter(param.key);
         const missingRequired = isRequiredBuildParameterMissing(normalizedKey, buildParameters);
-        const keyReadonly = definition ? 'readonly' : '';
-        const keyClassName = definition ? 'param-key is-catalog' : 'param-key';
         const description = definition?.description || uiLoc.customBuildParameterDescription;
+        const help = [definition?.displayName, description].filter(Boolean).join('\n');
         const isBooleanParameter = isBooleanBuildParameter(param.key);
-        const rawValue = String(param.value ?? '');
+        const sharedFolder = normalizedKey === 'vanessafolder' && !overrideVanessaFolder && document.body.dataset.sharedVanessaFolder;
+        const rawValue = String(sharedFolder || param.value || '');
+        const isLibraries = ['libraries', 'vanessalibraries'].includes(normalizedKey);
+        const inheritedLibraries = isLibraries && !rawValue.trim() ? document.body.dataset.sharedLibraryDirectories : '';
+        const linkHint = isLibraries ? buildLibraryHint(rawValue) : sharedFolder ? document.body.dataset.sharedVanessa : '';
+        const marker = linkHint ? `<span class="codicon codicon-link shared-vanessa" tabindex="0" title="${escapeHtml(linkHint)}" aria-label="${escapeHtml(linkHint)}"></span>` : '';
         const isNumericParameter = definition?.valueKind === 'number';
         // Native number inputs sanitize malformed values; keep imported drafts as text.
         const numericValue = rawValue === '' || (/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(rawValue) && Number.isFinite(Number(rawValue)));
@@ -425,15 +482,16 @@
             : '';
         const retainedBooleanOption = ['False', 'True'].includes(rawValue) ? ''
             : `<option value="${escapeHtml(rawValue)}" selected>${escapeHtml(rawValue)}</option>`;
-        const hintHtml = `<span class="param-hint codicon codicon-info" title="${escapeHtml(description)}" aria-label="${escapeHtml(description)}"></span>`;
+        const hintHtml = `<span class="param-hint codicon codicon-info" title="${escapeHtml(help)}" aria-label="${escapeHtml(help)}"></span>`;
         const keyInputHtml = isLaunchInfobaseParameter
             ? `<div class="param-key-select-wrap">
                     <input type="hidden" class="param-key" value="${escapeHtml(param.key || 'LaunchDBFolder')}">
                     <select class="param-bool-select param-key-select param-launch-key-select" aria-label="${escapeHtml(param.key || 'LaunchDBFolder')}">
-                        ${(buildState.connectionAliases.some(option => normalizeBuildKey(option) === normalizedKey) ? buildState.connectionAliases : buildState.folderAliases).map(option => `<option value="${escapeHtml(option)}" ${normalizeBuildKey(param.key) === normalizeBuildKey(option) ? 'selected' : ''}>${escapeHtml(option)}</option>`).join('')}
+                        ${(buildState.connectionAliases.some(option => normalizeBuildKey(option) === normalizedKey) ? buildState.connectionAliases : buildState.folderAliases).map(option => `<option value="${escapeHtml(option)}" title="${escapeHtml(option)}" ${normalizeBuildKey(param.key) === normalizeBuildKey(option) ? 'selected' : ''}>${escapeHtml(readableBuildName(option))}</option>`).join('')}
                     </select>
                </div>`
-            : `<input type="text" class="${keyClassName}" list="buildParameterSuggestions" value="${escapeHtml(param.key || '')}" placeholder="${escapeHtml(uiLoc.paramNamePlaceholder)}" ${keyReadonly}>`;
+            : definition ? `<input type="hidden" class="param-key" value="${escapeHtml(param.key)}"><input type="text" class="param-key is-catalog" readonly value="${escapeHtml(readableBuildName(param.key))}" title="${escapeHtml(param.key)}">`
+                : `<input type="text" class="param-key" list="buildParameterSuggestions" value="${escapeHtml(param.key || '')}" placeholder="${escapeHtml(uiLoc.paramNamePlaceholder)}">`;
         const removeButtonHtml = policy.readOnly ? '' : fixed
             ? `<button class="button-with-icon reset-row-btn" type="button" title="${escapeHtml(uiLoc.resetBuildParameterValue)}" aria-label="${escapeHtml(uiLoc.resetBuildParameterValue)}">
                     <span class="codicon codicon-discard"></span>
@@ -447,7 +505,7 @@
                     <option value="False" ${rawValue === 'False' ? 'selected' : ''}>False</option>
                     <option value="True" ${rawValue === 'True' ? 'selected' : ''}>True</option>
                </select>`
-            : `<input type="${valueInputType}" ${numericAttributes} class="param-value ${missingRequired ? 'is-required-missing' : ''}" value="${escapeHtml(param.value || '')}" placeholder="${escapeHtml(uiLoc.paramValuePlaceholder)}" title="${escapeHtml(description)}" ${policy.readOnly ? 'readonly' : ''}>`;
+            : `<input type="${valueInputType}" ${numericAttributes} class="param-value ${missingRequired ? 'is-required-missing' : ''}" value="${escapeHtml(rawValue)}" placeholder="${escapeHtml(inheritedLibraries || uiLoc.paramValuePlaceholder)}" title="${escapeHtml(rawValue || inheritedLibraries || description)}" ${policy.readOnly ? 'readonly' : ''}>`;
 
         return `
             <tr data-index="${index}" ${policy.hidden ? 'hidden' : ''} ${fixed ? 'data-fixed="true"' : ''} ${missingRequired ? 'data-required-missing="true"' : ''}>
@@ -458,7 +516,7 @@
                     </div>
                 </td>
                 <td>
-                    ${pathValueHtml(valueHtml, !policy.readOnly && !/(?:file|srvr)\s*=/i.test(rawValue) ? definition?.pathField : null)}
+                    ${pathValueHtml(valueHtml, !policy.readOnly ? definition?.pathField : null, marker)}
                 </td>
                 <td>
                     ${removeButtonHtml}
@@ -467,9 +525,36 @@
         `;
     }
 
+    function normalizeVanessaKey(rawKey) {
+        return String(rawKey || '').trim().replace(/^\//, '').replace(/~[01]/g, token => token === '~1' ? '/' : '~').replace(/\//g, '.').toLocaleLowerCase();
+    }
+
     function getAdditionalParameterDefinition(rawKey) {
-        const key = String(rawKey || '').trim().replace(/^\//, '').replace(/~[01]/g, token => token === '~1' ? '/' : '~').replace(/\//g, '.').toLocaleLowerCase();
+        const key = normalizeVanessaKey(rawKey);
         return additionalParameterDefinitions.find(definition => definition.keys.some(alias => alias.toLocaleLowerCase() === key)) || null;
+    }
+
+    function readableVanessaName(key) {
+        if (technicalVanessaNames || !key) { return key; }
+        const normalized = normalizeVanessaKey(key);
+        const live = runtimeSettings?.rows.find(item => item.scope === 'parameter'
+            && (normalizeVanessaKey(item.key) === normalized || normalizeVanessaKey(item.jsonKey) === normalized));
+        if (live?.label && live.label !== live.key) { return live.label; }
+        return key.replace(/([\p{Ll}\d])([\p{Lu}])/gu, '$1 $2').replace(/([\p{Lu}])([\p{Lu}][\p{Ll}])/gu, '$1 $2');
+    }
+
+    function runtimeParameterName(row) {
+        return technicalVanessaNames ? row.key : row.label || row.key;
+    }
+
+    function runtimeParameterHelp(row, definition) {
+        return row.scope === 'global' ? document.body.dataset.runtimeString
+            : [row.hint || definition?.description || document.body.dataset.runtimeParameterDescription, row.transferHint].filter(Boolean).join(' ');
+    }
+
+    function parameterTransferButton(runtime) {
+        const title = escapeHtml(runtime ? document.body.dataset.transferToProfile : document.body.dataset.transferToRuntime);
+        return `<button type="button" class="button-with-icon parameter-row-action" ${runtime ? 'data-runtime-copy' : 'data-profile-apply'} title="${title}" aria-label="${title}"><span class="codicon codicon-arrow-swap" aria-hidden="true"></span></button>`;
     }
 
     function sameAdditionalParameter(first, second) {
@@ -495,28 +580,72 @@
         return '';
     }
 
-    function additionalValueHtml(param, typed = true) {
-        const declaredKind = typed ? getAdditionalParameterDefinition(param.key)?.valueKind : undefined;
-        const kind = typed ? (declaredKind && declaredKind !== 'unknown' ? declaredKind : param.valueKind) : 'unknown';
+    function additionalValueHtml(param, runtime = false) {
+        const definition = runtime ? undefined : getAdditionalParameterDefinition(param.key);
+        const kind = definition?.valueKind && definition.valueKind !== 'unknown' ? definition.valueKind : param.valueKind;
         const rawValue = String(param.value ?? '');
-        const error = additionalValueError(kind, rawValue, param.valueKind);
-        const attrs = `class="param-value ${kind === 'boolean' ? 'param-bool-select' : ''}" aria-label="${escapeHtml(param.key || uiLoc.paramValuePlaceholder)}" aria-invalid="${error ? 'true' : 'false'}"`;
+        const readOnly = runtime && !param.editable;
+        const validation = additionalValueError(kind, rawValue, param.valueKind);
+        const error = readOnly ? '' : validation;
+        const choices = kind !== 'boolean' && param.choices?.length ? [...new Set([rawValue, ...param.choices])] : undefined;
+        const attrs = `class="param-value${choices || kind === 'boolean' ? ' param-bool-select' : ''}" aria-label="${escapeHtml(param.label || param.key || uiLoc.paramValuePlaceholder)}" aria-invalid="${error ? 'true' : 'false'}"`;
         let html;
-        if (kind === 'boolean') {
+        if (choices) {
+            html = `<select ${attrs} ${readOnly ? 'disabled' : ''}>${choices.map(value =>
+                `<option value="${escapeHtml(value)}" ${value === rawValue ? 'selected' : ''}>${escapeHtml(value)}</option>`).join('')}</select>`;
+        } else if (kind === 'boolean') {
             const valid = /^(?:true|false)$/i.test(rawValue.trim());
-            html = `<select ${attrs}>${!valid ? `<option value="${escapeHtml(rawValue)}" selected>${escapeHtml(rawValue)}</option>` : ''}
+            html = `<select ${attrs} ${readOnly ? 'disabled' : ''}>${!valid ? `<option value="${escapeHtml(rawValue)}" selected>${escapeHtml(rawValue)}</option>` : ''}
                 ${['true', 'false'].map(value => {
                     const selected = valid && rawValue.trim().toLocaleLowerCase() === value;
                     return `<option value="${escapeHtml(selected ? rawValue : value)}" ${selected ? 'selected' : ''}>${value}</option>`;
                 }).join('')}</select>`;
         } else if (kind === 'array' || kind === 'object') {
-            html = `<textarea ${attrs} rows="3" spellcheck="false" placeholder="${kind === 'array' ? '[]' : '{}'}">${escapeHtml(rawValue)}</textarea>`;
+            html = `<textarea ${attrs} rows="1" spellcheck="false" placeholder="${kind === 'array' ? '[]' : '{}'}" ${readOnly ? 'readonly' : ''}>${escapeHtml(rawValue)}</textarea>`;
         } else {
-            html = `<input ${attrs} type="${kind === 'number' && (!rawValue || !error) ? 'number' : 'text'}" ${kind === 'number' ? 'step="any" inputmode="decimal"' : ''} value="${escapeHtml(rawValue)}" placeholder="${escapeHtml(typed ? uiLoc.paramValuePlaceholder : uiLoc.variableValuePlaceholder)}">`;
+            html = `<input ${attrs} type="${kind === 'number' && (!rawValue || !validation) ? 'number' : 'text'}" ${kind === 'number' ? 'step="any" inputmode="decimal"' : ''} value="${escapeHtml(rawValue)}" placeholder="${escapeHtml(uiLoc.paramValuePlaceholder)}" ${readOnly ? 'readonly' : ''}>`;
         }
-        const unsupported = typed && getAdditionalParameterDefinition(param.key)?.availability === 'unsupported';
-        return `${pathValueHtml(html, typed ? getAdditionalParameterDefinition(param.key)?.pathField : { kind: 'choice' })}<div class="param-value-error" role="status" ${error ? '' : 'hidden'}>${escapeHtml(error)}</div>
-            <div class="param-compatibility-warning" role="status" ${unsupported ? '' : 'hidden'}>${escapeHtml(uiLoc.unsupportedVanessaParameter)}</div>`;
+        return `${pathValueHtml(html, definition?.pathField)}<div class="param-value-error" role="status" ${error ? '' : 'hidden'}>${escapeHtml(error)}</div>
+            ${runtime ? '' : `<div class="param-compatibility-warning" role="status" ${definition?.availability === 'unsupported' ? '' : 'hidden'}>${escapeHtml(uiLoc.unsupportedVanessaParameter)}</div>`}`;
+    }
+
+    function globalValueText(value, draft = false) {
+        let json = value || (draft ? '' : '""');
+        if (json) {
+            try { JSON.parse(json); } catch { json = JSON.stringify(json); }
+        }
+        return json;
+    }
+
+    function globalValueHtml(value, draft = false) {
+        return `<textarea rows="1" spellcheck="false" class="param-value">${escapeHtml(globalValueText(value, draft))}</textarea>
+            <div class="param-value-error" role="status" hidden></div>`;
+    }
+
+    function globalNameHtml(name = '') {
+        return `<input type="text" class="param-key" value="${escapeHtml(name)}" placeholder="${escapeHtml(uiLoc.variableNamePlaceholder)}">
+            <div class="param-value-error" role="status" hidden></div>`;
+    }
+
+    function validateGlobalName(field) {
+        const name = field.value.trim();
+        const value = field.closest('tr').querySelector('.param-value').value.trim();
+        const valid = name ? /^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(name) : !value;
+        const message = field.parentElement.querySelector('.param-value-error');
+        field.setAttribute('aria-invalid', String(!valid));
+        message.textContent = valid ? '' : document.body.dataset.invalidGlobalName;
+        message.hidden = valid;
+        return valid;
+    }
+
+    function validateGlobalValue(field) {
+        let valid = true;
+        try { JSON.parse(field.value); } catch { valid = false; }
+        const message = field.parentElement.querySelector('.param-value-error');
+        field.setAttribute('aria-invalid', String(!valid));
+        message.textContent = valid ? '' : document.body.dataset.invalidGlobalJson;
+        message.hidden = valid;
+        return valid;
     }
 
     function validateAdditionalValue(row) {
@@ -537,26 +666,28 @@
         const nameHtml = typed && options.length > 1
             ? `<div class="param-key-select-wrap"><input type="hidden" class="param-key" readonly value="${escapeHtml(param.key)}">
                 <select class="param-bool-select param-additional-key-select" aria-label="${escapeHtml(param.key)}">
-                    ${options.map(key => `<option value="${escapeHtml(key)}" ${key === param.key ? 'selected' : ''}>${escapeHtml(key)}</option>`).join('')}
+                    ${options.map(key => `<option value="${escapeHtml(key)}" title="${escapeHtml(key)}" ${key === param.key ? 'selected' : ''}>${escapeHtml(readableVanessaName(key))}</option>`).join('')}
                 </select></div>`
-            : `<input type="text" class="param-key ${typed ? 'is-catalog' : ''}" ${typed ? 'readonly' : ''} value="${escapeHtml(param.key || '')}" placeholder="${escapeHtml(typed ? uiLoc.paramNamePlaceholder : uiLoc.variableNamePlaceholder)}">`;
+            : typed ? `<input type="hidden" class="param-key" readonly value="${escapeHtml(param.key || '')}"><input type="text" class="param-key is-catalog" readonly value="${escapeHtml(readableVanessaName(param.key || ''))}" title="${escapeHtml(param.key || '')}">`
+                : globalNameHtml(param.key);
         const hint = typed ? definition?.description || uiLoc.customVanessaParameterDescription : '';
         return `
             <tr data-index="${index}" ${typed && param.valueKind ? `data-value-kind="${escapeHtml(param.valueKind)}" data-original-key="${escapeHtml(param.key)}"` : ''}>
                 <td>
-                    <div class="param-key-cell">${typed ? `<span class="codicon codicon-info param-hint" tabindex="0" title="${escapeHtml(hint)}" aria-label="${escapeHtml(hint)}"></span>` : ''}${nameHtml}</div>
+                    ${typed ? `<div class="param-key-cell"><span class="codicon codicon-info param-hint" tabindex="0" title="${escapeHtml(hint)}" aria-label="${escapeHtml(hint)}"></span>${nameHtml}</div>` : nameHtml}
                 </td>
                 <td>
-                    ${additionalValueHtml(param, typed)}
+                    ${typed ? additionalValueHtml(param) : globalValueHtml(param.value)}
                 </td>
                 <td class="param-priority-cell">
                     <input type="checkbox" class="param-override" ${isOverride ? 'checked' : ''} title="${escapeHtml(uiLoc.overrideTitle)}">
                 </td>
-                <td>
+                <td><div class="vanessa-parameter-actions">
+                    ${parameterTransferButton(false)}
                     <button class="button-with-icon remove-row-btn" title="${escapeHtml(typed ? uiLoc.removeParameter : uiLoc.removeVariable)}">
                         <span class="codicon codicon-trash"></span>
                     </button>
-                </td>
+                </div></td>
             </tr>
         `;
     }
@@ -642,6 +773,7 @@
     }
 
     function shouldOfferCustomBuildParameter(query, availableDefinitions) {
+        if (activeTab === 'launch') { return false; }
         const trimmedQuery = query.trim();
         if (!trimmedQuery) {
             return false;
@@ -669,6 +801,7 @@
                 return true;
             }
             return definition.key.toLocaleLowerCase().includes(query)
+                || String(definition.displayName || '').toLocaleLowerCase().includes(query)
                 || String(definition.description || '').toLocaleLowerCase().includes(query);
         });
 
@@ -681,8 +814,8 @@
                     aria-selected="false"
                     title="${escapeHtml(definition.description || uiLoc.genericBuildParameterDescription)}"
                 >
-                    <span class="catalog-picker-option-key">${escapeHtml(definition.key)}</span>
-                    <span class="catalog-picker-option-description">${escapeHtml(definition.description || uiLoc.genericBuildParameterDescription)}</span>
+                    <span class="catalog-picker-option-key">${escapeHtml(definition.displayName || definition.key)}${definition.detectedInCompiler ? ` <span class="codicon codicon-check" role="img" title="${escapeHtml(document.body.dataset.detectedSpprParameter)}" aria-label="${escapeHtml(document.body.dataset.detectedSpprParameter)}"></span>` : ''}</span>
+                    <span class="catalog-picker-option-description">${escapeHtml([definition.displayName ? definition.key : '', definition.description || uiLoc.genericBuildParameterDescription].filter(Boolean).join(' · '))}</span>
                 </button>
         `);
 
@@ -746,7 +879,7 @@
             return document.getElementById('additionalSearchInput');
         }
         if (tabName === 'globalVars') {
-            return document.getElementById('globalVarsSearchInput');
+            return document.getElementById('additionalSearchInput');
         }
         return document.getElementById('buildSearchInput');
     }
@@ -756,7 +889,7 @@
             return document.getElementById('additionalSearchClearBtn');
         }
         if (tabName === 'globalVars') {
-            return document.getElementById('globalVarsSearchClearBtn');
+            return document.getElementById('additionalSearchClearBtn');
         }
         return document.getElementById('buildSearchClearBtn');
     }
@@ -788,8 +921,13 @@
                 ? String(keyInput.value || '').toLocaleLowerCase()
                 : '';
             const policyHidden = tabName === 'build' && buildState.rowPolicy(keyInput?.value || '', buildParameterDefinitions).hidden;
-            const names = tabName === 'additional' ? [keyText, ...(getAdditionalParameterDefinition(keyInput?.value)?.keys || [])] : [keyText];
-            row.hidden = policyHidden || (query.length > 0 && !names.some(name => name.toLocaleLowerCase().includes(query)));
+            const names = tabName === 'additional' ? [keyText, readableVanessaName(keyInput?.value || ''), ...(getAdditionalParameterDefinition(keyInput?.value)?.keys || [])]
+                : tabName === 'build' ? [keyText, getBuildParameterDefinition(keyText)?.displayName || ''] : [keyText];
+            const outsideTab = tabName === 'build' && launchKeys.size && activeTab !== 'additional'
+                && launchKeys.has(normalizeBuildKey(keyText)) !== (activeTab === 'launch');
+            const managedKey = canonicalSettings && (tabName === 'build' && canonicalBuildKeys.has(normalizeBuildKey(keyText))
+                || tabName === 'additional' && isCanonicalLibraryKey(keyText));
+            row.hidden = policyHidden || outsideTab || managedKey || (query.length > 0 && !names.some(name => name.toLocaleLowerCase().includes(query)));
         });
 
         const clearButton = getSearchClearButton(tabName);
@@ -805,6 +943,7 @@
         }
         input.value = '';
         applySearchFilter(tabName);
+        if (tabName === 'additional') { applySearchFilter('globalVars'); filterRuntimeSettings(); }
         input.focus();
     }
 
@@ -819,9 +958,10 @@
             const valueInput = row.querySelector('.param-value');
             const boolSelect = row.querySelector('.param-value-bool-select');
             if (keyInput && keyInput.value.trim()) {
+                const inherited = normalizeBuildKey(keyInput.value) === 'vanessafolder' && !overrideVanessaFolder && document.body.dataset.sharedVanessaFolder;
                 params.push({
                     key: keyInput.value.trim(),
-                    value: boolSelect instanceof HTMLSelectElement
+                    value: inherited ? buildParameters.find(row => normalizeBuildKey(row.key) === 'vanessafolder')?.value ?? '' : boolSelect instanceof HTMLSelectElement
                         ? boolSelect.value
                         : (valueInput instanceof HTMLInputElement ? valueInput.value : '')
                 });
@@ -862,11 +1002,24 @@
             const keyInput = row.querySelector('.param-key');
             const valueInput = row.querySelector('.param-value');
             const overrideInput = row.querySelector('.param-override');
-            if (keyInput && valueInput && keyInput.value.trim()) {
+            if (keyInput && valueInput && validateGlobalName(keyInput) && keyInput.value.trim()) {
+                const key = keyInput.value.trim();
+                const saved = getActiveProfile().globalVanessaVariables.find(item => item.key === key);
+                if (!validateGlobalValue(valueInput)) {
+                    if (saved) { params.push(saved); }
+                    return;
+                }
+                const value = valueInput.value.trim();
+                const overrideExisting = Boolean(overrideInput && overrideInput.checked);
+                if (saved && value === globalValueText(saved.value).trim()) {
+                    params.push({ ...saved, overrideExisting });
+                    return;
+                }
                 params.push({
-                    key: keyInput.value.trim(),
-                    value: valueInput.value.trim(),
-                    overrideExisting: Boolean(overrideInput && overrideInput.checked)
+                    key,
+                    value,
+                    jsonValue: true,
+                    overrideExisting
                 });
             }
         });
@@ -904,6 +1057,12 @@
             textInput.value = defaultValue;
         }
 
+        if (normalizeBuildKey(keyValue) === 'vanessafolder') {
+            overrideVanessaFolder = false;
+            buildParameters = buildParameters.map(parameter => normalizeBuildKey(parameter.key) === 'vanessafolder'
+                ? { ...parameter, value: defaultValue } : parameter);
+            updateBuildTable();
+        }
         syncBuildParametersStateFromTable();
         updateBuildRequiredFieldHighlighting();
         applySearchFilter('build');
@@ -943,6 +1102,7 @@
             return;
         }
         body.innerHTML = globalVanessaVariables.map((param, index) => additionalRowHtml(param, index, false)).join('');
+        body.querySelectorAll('.param-key').forEach(validateGlobalName);
         applySearchFilter('globalVars');
     }
 
@@ -972,19 +1132,20 @@
         row.setAttribute('data-index', String(body.children.length));
         row.innerHTML = `
             <td>
-                <input type="text" class="param-key" value="" placeholder="${escapeHtml(uiLoc.variableNamePlaceholder)}">
+                ${globalNameHtml()}
             </td>
             <td>
-                ${additionalValueHtml({ key: '', value: '' }, false)}
+                ${globalValueHtml('', true)}
             </td>
             <td class="param-priority-cell">
                 <input type="checkbox" class="param-override" title="${escapeHtml(uiLoc.overrideTitle)}">
             </td>
-            <td>
+            <td><div class="vanessa-parameter-actions">
+                ${parameterTransferButton(false)}
                 <button class="button-with-icon remove-row-btn" title="${escapeHtml(uiLoc.removeVariable)}">
                     <span class="codicon codicon-trash"></span>
                 </button>
-            </td>
+            </div></td>
         `;
         body.appendChild(row);
         row.querySelector('.param-key')?.focus();
@@ -998,6 +1159,7 @@
             profiles: profiles.map(profile => ({
                 id: profile.id,
                 name: profile.name,
+                overrideVanessaFolder: profile.overrideVanessaFolder === true,
                 buildParameters: profile.buildParameters,
                 additionalVanessaParameters: profile.additionalVanessaParameters,
                 globalVanessaVariables: profile.globalVanessaVariables
@@ -1039,38 +1201,35 @@
 
     function setActiveTab(tabName) {
         const buildTabBtn = document.getElementById('buildTabBtn');
+        const launchTabBtn = document.getElementById('launchTabBtn');
         const additionalTabBtn = document.getElementById('additionalTabBtn');
-        const globalVarsTabBtn = document.getElementById('globalVarsTabBtn');
         const buildTabPanel = document.getElementById('buildTabPanel');
         const additionalTabPanel = document.getElementById('additionalTabPanel');
-        const globalVarsTabPanel = document.getElementById('globalVarsTabPanel');
-        if (!buildTabBtn || !additionalTabBtn || !globalVarsTabBtn || !buildTabPanel || !additionalTabPanel || !globalVarsTabPanel) {
-            return;
+        if (!buildTabBtn || !additionalTabBtn || !buildTabPanel || !additionalTabPanel) { return; }
+        activeTab = tabName === 'additional' || tabName === 'globalVars' ? 'additional'
+            : (tabName === 'launch' || !spprEnabled) && launchTabBtn ? 'launch' : 'build';
+        for (const [button, selected] of [[buildTabBtn, activeTab === 'build'], [launchTabBtn, activeTab === 'launch'], [additionalTabBtn, activeTab === 'additional']]) {
+            if (!button) { continue; }
+            button.classList.toggle(sectionNavigation ? 'selected' : 'active', selected);
+            button.setAttribute('aria-selected', String(selected));
         }
-
-        const nextTab = tabName === 'additional' || tabName === 'globalVars' ? tabName : 'build';
-        activeTab = nextTab;
-
-        const showBuild = nextTab === 'build';
-        const showAdditional = nextTab === 'additional';
-        const showGlobalVars = nextTab === 'globalVars';
-
-        buildTabBtn.classList.toggle('active', showBuild);
-        buildTabBtn.setAttribute('aria-selected', showBuild ? 'true' : 'false');
-        additionalTabBtn.classList.toggle('active', showAdditional);
-        additionalTabBtn.setAttribute('aria-selected', showAdditional ? 'true' : 'false');
-        globalVarsTabBtn.classList.toggle('active', showGlobalVars);
-        globalVarsTabBtn.setAttribute('aria-selected', showGlobalVars ? 'true' : 'false');
-
+        buildTabBtn.hidden = !spprEnabled;
+        const showBuild = activeTab !== 'additional';
         buildTabPanel.classList.toggle('active', showBuild);
         buildTabPanel.hidden = !showBuild;
-        additionalTabPanel.classList.toggle('active', showAdditional);
-        additionalTabPanel.hidden = !showAdditional;
-        globalVarsTabPanel.classList.toggle('active', showGlobalVars);
-        globalVarsTabPanel.hidden = !showGlobalVars;
-        const inspector = document.getElementById('parameterInspector');
-        if (inspector) { inspector.hidden = showGlobalVars; }
-        document.querySelector('.parameters-workspace')?.classList.toggle('has-build-inspector', !showGlobalVars);
+        buildTabPanel.setAttribute('aria-labelledby', activeTab === 'launch' ? 'launchTabBtn' : 'buildTabBtn');
+        additionalTabPanel.classList.toggle('active', !showBuild);
+        additionalTabPanel.hidden = showBuild;
+        const launchDescription = document.querySelector('.launch-section-description');
+        if (launchDescription) {
+            launchDescription.hidden = activeTab !== 'launch';
+            document.querySelector('#buildTabPanel .section-description').hidden = activeTab === 'launch';
+        }
+        document.getElementById('compilerFileActions').hidden = !showBuild || !spprEnabled;
+        document.getElementById('vanessaFileActions').hidden = showBuild;
+        document.getElementById('moreActionsBtn').hidden = showBuild && !spprEnabled;
+        applySearchFilter('build');
+        updateBuildParameterCatalogOptions();
         resetParameterInspector();
         paneSplitter?.update();
     }
@@ -1083,7 +1242,7 @@
             const local = localState?.profiles.find(item => item.id === profile.id);
             if (!original || !local) { return profile; }
             const merged = { ...profile };
-            for (const section of ['buildParameters', 'additionalVanessaParameters', 'globalVanessaVariables']) {
+            for (const section of ['buildParameters', 'additionalVanessaParameters', 'globalVanessaVariables', 'overrideVanessaFolder']) {
                 if (JSON.stringify(local[section]) !== JSON.stringify(original[section])) {
                     merged[section] = local[section];
                     hasLocalEdits = true;
@@ -1096,7 +1255,7 @@
         return hasLocalEdits;
     }
 
-    function manageProfiles() {
+    function manageProfiles(targetProfileId) {
         if (pendingProfileRequest) { return; }
         if (autoSaveTimer) {
             clearTimeout(autoSaveTimer);
@@ -1108,6 +1267,7 @@
         setSaveStatus('saving', uiLoc.saving);
         vscode.postMessage({
             command: 'manageProfiles',
+            targetProfileId,
             requestId: pendingProfileRequest.id,
             activeProfileId: state.activeProfileId,
             profiles: state.profiles
@@ -1153,10 +1313,6 @@
                 clearSearch('additional');
                 return;
             }
-            if (clearSearchBtn.id === 'globalVarsSearchClearBtn') {
-                clearSearch('globalVars');
-                return;
-            }
         }
 
         const removeBtn = event.target.closest('.remove-row-btn');
@@ -1181,6 +1337,12 @@
             return;
         }
 
+        const refreshCompilerHelp = event.target.closest('#refreshSpprParameterCatalog');
+        if (refreshCompilerHelp) {
+            refreshCompilerHelp.disabled = true;
+            vscode.postMessage({ command: 'refreshSpprParameterCatalog' });
+            return;
+        }
         const catalogTrigger = event.target.closest('#buildParameterCatalogTrigger');
         if (catalogTrigger) {
             const container = document.getElementById('buildParameterCatalogPicker');
@@ -1233,16 +1395,13 @@
             return;
         }
         if (target.id === 'additionalSearchInput') {
-            applySearchFilter('additional');
-            return;
-        }
-        if (target.id === 'globalVarsSearchInput') {
-            applySearchFilter('globalVars');
+            applySearchFilter('additional'); applySearchFilter('globalVars'); filterRuntimeSettings();
             return;
         }
 
         if (!target.classList.contains('param-key')) {
             if (target.classList.contains('param-value')) {
+                if (target.closest('[data-runtime-row]')) { return; }
                 const body = target.closest('tbody');
                 if (body?.id === 'additionalParametersTableBody') {
                     const row = target.closest('tr');
@@ -1250,7 +1409,23 @@
                     if (kind && kind !== 'unknown') { row.setAttribute('data-value-kind', kind); row.setAttribute('data-original-key', row.querySelector('.param-key').value.trim()); }
                     validateAdditionalValue(row);
                 }
+                if (body?.id === 'globalVarsTableBody') {
+                    validateGlobalName(target.closest('tr').querySelector('.param-key'));
+                    validateGlobalValue(target);
+                }
                 if (body?.id === 'buildParametersTableBody') {
+                    const row = target.closest('tr');
+                    const key = normalizeBuildKey(row?.querySelector('.param-key')?.value);
+                    if (key === 'vanessafolder') {
+                        overrideVanessaFolder = true;
+                        row.querySelector('.shared-vanessa')?.setAttribute('hidden', '');
+                    }
+                    if (['libraries', 'vanessalibraries'].includes(key)) {
+                        const marker = row.querySelector('.shared-vanessa');
+                        const hint = buildLibraryHint(target.value);
+                        marker?.setAttribute('title', hint);
+                        marker?.setAttribute('aria-label', hint);
+                    }
                     syncBuildParametersStateFromTable();
                     updateBuildRequiredFieldHighlighting();
                     updateBuildParameterCatalogOptions();
@@ -1279,6 +1454,7 @@
             return;
         }
         if (body.id === 'globalVarsTableBody') {
+            validateGlobalName(target);
             applySearchFilter('globalVars');
             scheduleAutoSave(800);
         }
@@ -1338,6 +1514,7 @@
     document.addEventListener('change', (event) => {
         const target = event.target;
         if (target instanceof HTMLInputElement) {
+            if (target.closest('[data-runtime-row]')) { return; }
             if (
                 target.classList.contains('param-key')
                 || target.classList.contains('param-value')
@@ -1349,21 +1526,195 @@
     });
 
     document.getElementById('addAdditionalRowBtn').addEventListener('click', () => {
+        expandSettingsGroup('additionalParametersTableBody');
         vscode.postMessage({ command: 'selectAdditionalParameter', keys: getAdditionalParametersFromTable().map(row => row.key) });
     });
 
-    document.getElementById('vanessaSessionSettingsBtn')?.addEventListener('click', event => {
-        const invalid = document.getElementById('additionalParametersTable')?.querySelector('[aria-invalid="true"]');
+    let runtimeTab = false;
+    let runtimeSettings;
+    let runtimeBusy = false;
+    let runtimeRequest = 0;
+    const runtimeSelected = new Set();
+    const runtimeDrafts = new Map();
+    function runtimeRowId(row) { return row.scope + ':' + row.key; }
+    function expandSettingsGroup(id) {
+        const body = document.getElementById(id);
+        if (body?.hidden) { document.querySelector(`.settings-group-toggle[aria-controls="${id}"]`)?.click(); }
+    }
+    for (const toggle of document.querySelectorAll('.settings-group-toggle')) {
+        toggle.addEventListener('click', () => {
+            const body = document.getElementById(toggle.getAttribute('aria-controls'));
+            body.hidden = !body.hidden;
+            toggle.setAttribute('aria-expanded', String(!body.hidden));
+            toggle.querySelector('.codicon').className = 'codicon codicon-chevron-' + (body.hidden ? 'right' : 'down');
+        });
+    }
+    function filterRuntimeSettings() {
+        const query = String(getSearchInput('additional')?.value || '').trim().toLocaleLowerCase();
+        for (const row of document.querySelectorAll('[data-runtime-row]')) {
+            row.hidden = !!query && !row.dataset.runtimeSearch.toLocaleLowerCase().includes(query);
+        }
+    }
+    function updateRuntimeControls(message) {
+        const status = document.getElementById('runtimeVanessaStatus');
+        if (!status) { return; }
+        status.hidden = !message;
+        status.textContent = message || '';
+        const transfer = document.getElementById('transferToProfile');
+        if (transfer) { transfer.disabled = runtimeBusy || !runtimeSelected.size; }
+        const toRuntime = document.getElementById('transferToRuntime');
+        if (toRuntime) { toRuntime.disabled = runtimeBusy; }
+        const refresh = document.getElementById('reloadVanessaSettings');
+        if (refresh) { refresh.disabled = runtimeBusy; }
+        const add = document.getElementById('addRuntimeGlobal');
+        if (add) { add.disabled = runtimeBusy || !runtimeSettings?.globalWrite; }
+        document.querySelectorAll('[data-runtime-apply], [data-runtime-copy], [data-profile-apply]').forEach(button => { button.disabled = runtimeBusy; });
+    }
+    function requestRuntime(action, extra = {}) {
+        if (runtimeBusy) { return; }
+        runtimeBusy = true;
+        updateRuntimeControls(document.body.dataset.runtimeLoading);
+        vscode.postMessage({ command: 'vanessaRuntimeSettings', requestId: ++runtimeRequest, action,
+            generation: runtimeSettings?.generation, revision: runtimeSettings?.revision, ...extra });
+    }
+    function switchVanessaSession(runtime) {
+        if (runtimeTab !== runtime) { resetParameterInspector(); }
+        runtimeTab = runtime;
+        for (const [id, active] of [['runtimeVanessaTab', runtime], ['futureVanessaTab', !runtime]]) {
+            const button = document.getElementById(id);
+            button?.classList.toggle('active', active);
+            button?.setAttribute('aria-selected', String(active));
+        }
+        for (const id of ['futureVanessaSettings', 'parameterCatalogStatus', 'transferToRuntime']) {
+            const element = document.getElementById(id); if (element) { element.hidden = runtime; }
+        }
+        for (const id of ['runtimeVanessaSettings', 'transferToProfile', 'reloadVanessaSettings']) {
+            const element = document.getElementById(id); if (element) { element.hidden = !runtime; }
+        }
+        updateRuntimeVersion();
+        updateRuntimeControls('');
+        if (runtime) { requestRuntime('read'); }
+    }
+    function updateRuntimeVersion() {
+        const version = document.getElementById('runtimeVersionStatus');
+        if (!version) { return; }
+        version.hidden = !runtimeTab || !runtimeSettings?.version;
+        version.textContent = runtimeSettings?.version ? document.body.dataset.runtimeVersionLabel.replace('{0}', runtimeSettings.version) : '';
+    }
+    function renderRuntimeSettings() {
+        const apply = escapeHtml(document.body.dataset.applyRuntime || 'Apply');
+        const rows = runtimeSettings?.rows || [];
+        for (const [id, scope] of [['runtimeVanessaParameters', 'parameter'], ['runtimeVanessaGlobals', 'global']]) {
+            const body = document.getElementById(id);
+            if (!body) { continue; }
+            body.innerHTML = rows.filter(row => row.scope === scope).map(row => {
+                const key = escapeHtml(runtimeRowId(row));
+                const name = escapeHtml(runtimeParameterName(row));
+                const hint = escapeHtml(runtimeParameterHelp(row, getAdditionalParameterDefinition(row.key) || getAdditionalParameterDefinition(row.jsonKey)));
+                return `<tr data-runtime-row="${key}" data-runtime-search="${escapeHtml([row.label, row.key, row.jsonKey].filter(Boolean).join(' '))}" data-value-kind="${escapeHtml(row.valueKind)}">
+                    <td><div class="param-key-cell"><span class="param-hint codicon codicon-info" tabindex="0" title="${hint}" aria-label="${hint}"></span><input type="text" class="param-key is-catalog" aria-label="${name}" value="${name}" title="${escapeHtml(row.key)}" readonly></div></td>
+                    <td>${additionalValueHtml({ ...row, value: runtimeDrafts.get(runtimeRowId(row)) ?? row.value }, true)}</td>
+                    <td class="param-priority-cell">${row.transferable ? `<input type="checkbox" class="param-override" data-runtime-selection aria-label="${name}" ${runtimeSelected.has(runtimeRowId(row)) ? 'checked' : ''}>` : ''}</td>
+                    <td><div class="vanessa-parameter-actions">${row.editable ? `<button type="button" class="button-with-icon parameter-row-action" data-runtime-apply title="${apply}" aria-label="${apply}"><span class="codicon codicon-check" aria-hidden="true"></span></button>` : ''}${row.transferable ? parameterTransferButton(true) : ''}</div></td>
+                </tr>`;
+            }).join('');
+        }
+        filterRuntimeSettings();
+        updateRuntimeVersion();
+    }
+    const buildNameMode = document.getElementById('buildNameMode');
+    if (buildNameMode) {
+        buildNameMode.value = technicalBuildNames ? 'technical' : 'readable';
+        buildNameMode.addEventListener('change', () => {
+            technicalBuildNames = buildNameMode.value === 'technical';
+            syncBuildParametersStateFromTable();
+            updateBuildTable();
+            persistPanelState();
+        });
+    }
+    const vanessaNameMode = document.getElementById('vanessaNameMode');
+    if (vanessaNameMode) {
+        vanessaNameMode.value = technicalVanessaNames ? 'technical' : 'readable';
+        vanessaNameMode.addEventListener('change', () => {
+            technicalVanessaNames = vanessaNameMode.value === 'technical';
+            additionalVanessaParameters = getAdditionalParametersFromTable();
+            updateAdditionalTable();
+            renderRuntimeSettings();
+            updateRuntimeControls(document.getElementById('runtimeVanessaStatus')?.textContent);
+            persistPanelState();
+        });
+    }
+    for (const [id, runtime, peer] of [['futureVanessaTab', false, 'runtimeVanessaTab'], ['runtimeVanessaTab', true, 'futureVanessaTab']]) {
+        const tab = document.getElementById(id);
+        tab?.addEventListener('click', () => switchVanessaSession(runtime));
+        tab?.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) { return; }
+            event.preventDefault(); switchVanessaSession(!runtime); document.getElementById(peer)?.focus();
+        });
+    }
+    document.getElementById('reloadVanessaSettings')?.addEventListener('click', () => requestRuntime('read', { connect: true }));
+    document.getElementById('transferToRuntime')?.addEventListener('click', () => {
+        const profile = getCurrentState().profiles.find(profile => profile.id === activeProfileId);
+        const invalid = document.querySelector('#futureVanessaSettings [aria-invalid="true"]');
         if (invalid) { invalid.focus(); return; }
-        const state = getCurrentState();
-        const profile = state.profiles.find(profile => profile.id === state.activeProfileId);
-        event.currentTarget.disabled = true;
-        vscode.postMessage({ command: 'openVanessaSessionSettings', profileName: profile?.name || '',
-            additionalVanessaParameters: profile?.additionalVanessaParameters || [] });
+        requestRuntime('applyProfile', { additionalVanessaParameters: profile?.additionalVanessaParameters || [],
+            globalVanessaVariables: profile?.globalVanessaVariables || [] });
+    });
+    document.getElementById('transferToProfile')?.addEventListener('click', () => requestRuntime('copyToProfile', {
+        keys: [...runtimeSelected], activeProfileId
+    }));
+    document.getElementById('futureVanessaSettings')?.addEventListener('click', event => {
+        const button = event.target.closest('[data-profile-apply]');
+        if (!button || button.disabled) { return; }
+        const row = button.closest('tr');
+        const key = row.querySelector('.param-key').value.trim();
+        if (!key) { row.querySelector('.param-key').focus(); return; }
+        const invalid = row.querySelector('[aria-invalid="true"]');
+        if (invalid) { invalid.focus(); return; }
+        const global = row.closest('tbody').id === 'globalVarsTableBody';
+        const desired = (global ? getGlobalVarsFromTable() : getAdditionalParametersFromTable()).find(item => item.key === key);
+        if (!desired) { return; }
+        requestRuntime('applyProfile', { singleSetting: true,
+            additionalVanessaParameters: global ? [] : [desired], globalVanessaVariables: global ? [desired] : [] });
+    });
+    document.getElementById('addRuntimeGlobal')?.addEventListener('click', () => requestRuntime('addGlobal'));
+    document.getElementById('runtimeVanessaSettings')?.addEventListener('input', event => {
+        const field = event.target;
+        if (!field.matches('.param-value')) { return; }
+        const row = field.closest('tr');
+        runtimeDrafts.set(row.dataset.runtimeRow, field.value);
+        const error = field.validity?.badInput ? uiLoc.expectedNumber : additionalValueError(row.dataset.valueKind, field.value);
+        const message = field.parentElement.querySelector('.param-value-error');
+        field.setAttribute('aria-invalid', String(!!error));
+        message.textContent = error;
+        message.hidden = !error;
+    });
+    document.getElementById('runtimeVanessaSettings')?.addEventListener('change', event => {
+        if (!event.target.matches('[data-runtime-selection]')) { return; }
+        const key = event.target.closest('tr').dataset.runtimeRow;
+        if (event.target.checked) { runtimeSelected.add(key); } else { runtimeSelected.delete(key); }
+        updateRuntimeControls('');
+    });
+    document.getElementById('runtimeVanessaSettings')?.addEventListener('click', event => {
+        const button = event.target.closest('[data-runtime-apply], [data-runtime-copy]');
+        if (!button || button.disabled) { return; }
+        const row = button.closest('tr');
+        if (button.hasAttribute('data-runtime-copy')) {
+            requestRuntime('copyToProfile', { keys: [row.dataset.runtimeRow], activeProfileId });
+            return;
+        }
+        const field = row.querySelector('.param-value');
+        if (field.getAttribute('aria-invalid') === 'true') { field.focus(); return; }
+        requestRuntime('set', { key: row.dataset.runtimeRow, value: field.value });
+    });
+    document.getElementById('runtimeVanessaSettings')?.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || event.target.tagName !== 'INPUT' || !event.target.matches('.param-value')) { return; }
+        event.preventDefault();
+        event.target.closest('tr').querySelector('[data-runtime-apply]')?.click();
     });
 
     document.getElementById('addGlobalVarRowBtn').addEventListener('click', () => {
-        log('Add GlobalVar parameter button clicked.');
+        expandSettingsGroup('globalVarsTableBody');
         appendGlobalVarRow();
         scheduleAutoSave();
     });
@@ -1371,12 +1722,14 @@
     document.getElementById('profilePickerBtn')?.addEventListener('click', () => {
         manageProfiles();
     });
+    document.getElementById('settings-profile')?.addEventListener('change', event => manageProfiles(event.target.value));
+    document.getElementById('settings-manage-profiles')?.addEventListener('click', () => manageProfiles());
 
     document.getElementById('openGeneratedYamlBtn').addEventListener('click', (e) => {
         e.preventDefault();
         log('Open generated yaml_parameters.json button clicked.');
         vscode.postMessage({
-            command: 'openGeneratedYamlParametersFile',
+            command: 'openGeneratedYamlParametersFile', overrideVanessaFolder,
             buildParameters: getBuildParametersFromTable()
         });
         document.getElementById('moreActionsBtn')?.closest('.dropdown-container')?.classList.remove('show');
@@ -1387,7 +1740,7 @@
     document.getElementById('createBuildFileBtn').addEventListener('click', (e) => {
         e.preventDefault();
         vscode.postMessage({
-            command: 'createYamlFile',
+            command: 'createYamlFile', overrideVanessaFolder,
             buildParameters: getBuildParametersFromTable()
         });
         document.getElementById('moreActionsBtn')?.closest('.dropdown-container')?.classList.remove('show');
@@ -1401,6 +1754,7 @@
 
     document.getElementById('resetBuildDefaultsBtn').addEventListener('click', (e) => {
         e.preventDefault();
+        overrideVanessaFolder = false;
         buildParameters = createBuildParameterState([...defaultBuildParameters]);
         updateBuildTable();
         scheduleAutoSave();
@@ -1409,9 +1763,13 @@
 
     document.getElementById('createAdditionalFileBtn').addEventListener('click', (e) => {
         e.preventDefault();
+        const variables = getGlobalVarsFromTable();
+        const invalid = document.querySelector('#additionalTabPanel [aria-invalid="true"]');
+        if (invalid) { setActiveTab('additional'); invalid.focus(); return; }
         vscode.postMessage({
             command: 'createAdditionalJsonFile',
-            additionalVanessaParameters: getAdditionalParametersFromTable()
+            additionalVanessaParameters: getAdditionalParametersFromTable(),
+            globalVanessaVariables: variables
         });
         document.getElementById('moreActionsBtn')?.closest('.dropdown-container')?.classList.remove('show');
     });
@@ -1432,10 +1790,12 @@
 
     document.getElementById('createGlobalVarsFileBtn').addEventListener('click', (e) => {
         e.preventDefault();
-        const state = getCurrentState();
+        const variables = getGlobalVarsFromTable();
+        const invalid = document.querySelector('#globalVarsTableBody [aria-invalid="true"]');
+        if (invalid) { setActiveTab('additional'); invalid.focus(); return; }
         vscode.postMessage({
             command: 'createGlobalVarsJsonFile',
-            globalVanessaVariables: state.globalVanessaVariables
+            globalVanessaVariables: variables
         });
         document.getElementById('moreActionsBtn')?.closest('.dropdown-container')?.classList.remove('show');
     });
@@ -1456,36 +1816,16 @@
 
     const buildTabBtn = document.getElementById('buildTabBtn');
     const additionalTabBtn = document.getElementById('additionalTabBtn');
-    const globalVarsTabBtn = document.getElementById('globalVarsTabBtn');
-    if (buildTabBtn && additionalTabBtn && globalVarsTabBtn) {
-        buildTabBtn.addEventListener('click', () => setActiveTab('build'));
-        additionalTabBtn.addEventListener('click', () => setActiveTab('additional'));
-        globalVarsTabBtn.addEventListener('click', () => setActiveTab('globalVars'));
-        buildTabBtn.addEventListener('keydown', (event) => {
-            if (event.key === 'ArrowRight') {
-                event.preventDefault();
-                setActiveTab('additional');
-                additionalTabBtn.focus();
-            }
-        });
-        additionalTabBtn.addEventListener('keydown', (event) => {
-            if (event.key === 'ArrowRight') {
-                event.preventDefault();
-                setActiveTab('globalVars');
-                globalVarsTabBtn.focus();
-            }
-            if (event.key === 'ArrowLeft') {
-                event.preventDefault();
-                setActiveTab('build');
-                buildTabBtn.focus();
-            }
-        });
-        globalVarsTabBtn.addEventListener('keydown', (event) => {
-            if (event.key === 'ArrowLeft') {
-                event.preventDefault();
-                setActiveTab('additional');
-                additionalTabBtn.focus();
-            }
+    const tabs = [document.getElementById('launchTabBtn'), spprEnabled && buildTabBtn, additionalTabBtn].filter(Boolean);
+    for (const [index, button] of tabs.entries()) {
+        button.addEventListener('click', () => setActiveTab(button.dataset.tab));
+        button.addEventListener('keydown', event => {
+            const previous = ['ArrowUp', 'ArrowLeft'].includes(event.key);
+            if (!previous && !['ArrowDown', 'ArrowRight'].includes(event.key)) { return; }
+            event.preventDefault();
+            const next = tabs[(index + tabs.length + (previous ? -1 : 1)) % tabs.length];
+            setActiveTab(next.dataset.tab);
+            next.focus();
         });
     }
 
@@ -1497,6 +1837,21 @@
     window.addEventListener('message', event => {
         const message = event.data;
         switch (message.command) {
+            case 'sharedLibraryDirectoriesChanged':
+                syncBuildParametersStateFromTable();
+                document.body.dataset.sharedLibraryDirectories = message.directories;
+                updateBuildTable();
+                break;
+            case 'sharedVanessaFolderChanged':
+                if (!overrideVanessaFolder) { syncBuildParametersStateFromTable(); }
+                document.body.dataset.sharedVanessaFolder = message.folder;
+                document.body.dataset.sharedVanessa = message.hint;
+                if (!overrideVanessaFolder) {
+                    updateBuildTable();
+                    lastAutoSavedStateSignature = '';
+                    scheduleAutoSave();
+                }
+                break;
             case 'parameterPathPicked':
                 acceptParameterPath(message);
                 break;
@@ -1516,7 +1871,7 @@
                 const status = document.getElementById('modelDbSettingsStatus');
                 if (status) {
                     status.textContent = message.message;
-                    status.hidden = false;
+                    status.hidden = inspectedBuildKey !== 'modeldbsettings';
                     status.dataset.state = message.state;
                 }
                 break;
@@ -1534,22 +1889,70 @@
                 }
                 break;
             case 'vanessaParameterDefinitionsUpdated':
-                if (message.activeProfileId !== activeProfileId || message.revision !== expectedCatalogRevision || !Array.isArray(message.definitions)) { break; }
+                if (message.activeProfileId !== activeProfileId || !Number.isSafeInteger(message.revision) ||
+                    message.revision < expectedCatalogRevision || !Array.isArray(message.definitions)) { break; }
+                expectedCatalogRevision = message.revision;
                 additionalVanessaParameters = getAdditionalParametersFromTable();
                 additionalParameterDefinitions = message.definitions;
                 additionalCatalogStatus = String(message.catalogStatus || '');
                 updateAdditionalTable();
                 break;
+            case 'spprParameterDefinitionsUpdated':
+                if (!Array.isArray(message.definitions)) { break; }
+                syncBuildParametersStateFromTable();
+                buildParameterDefinitions = message.definitions;
+                updateBuildTable();
+                break;
+            case 'spprParameterCatalogRefreshFinished': {
+                const button = document.getElementById('refreshSpprParameterCatalog');
+                if (button) { button.disabled = false; }
+                break;
+            }
+            case 'vanessaRuntimeSettings': {
+                if (message.requestId !== runtimeRequest) { break; }
+                runtimeBusy = false;
+                if ('snapshot' in message) {
+                    if (runtimeSettings?.generation !== message.snapshot?.generation) { runtimeSelected.clear(); runtimeDrafts.clear(); }
+                    if (message.savedKey) { runtimeDrafts.delete(message.savedKey); }
+                    runtimeSettings = message.snapshot;
+                    const available = new Set((runtimeSettings?.rows || []).filter(row => row.transferable).map(runtimeRowId));
+                    for (const key of runtimeSelected) { if (!available.has(key)) { runtimeSelected.delete(key); } }
+                    renderRuntimeSettings();
+                    if (runtimeTab && !technicalVanessaNames) {
+                        additionalVanessaParameters = getAdditionalParametersFromTable();
+                        updateAdditionalTable();
+                    }
+                }
+                if (message.profileId === activeProfileId && message.additionalVanessaParameters && message.globalVanessaVariables) {
+                    const merge = (previous, incoming) => [
+                        ...previous.filter(row => !incoming.some(value => sameAdditionalParameter(row.key, value.key))), ...incoming
+                    ];
+                    additionalVanessaParameters = merge(getAdditionalParametersFromTable(), message.additionalVanessaParameters);
+                    globalVanessaVariables = merge(getGlobalVarsFromTable(), message.globalVanessaVariables);
+                    updateAdditionalTable(); updateGlobalVarsTable(); scheduleAutoSave();
+                }
+                updateRuntimeControls(message.status);
+                break;
+            }
             case 'loadBuildParameters':
+                if (message.profileId !== activeProfileId) { break; }
                 log('Loading build parameters from extension.');
+                overrideVanessaFolder = message.overrideVanessaFolder === true;
                 buildParameters = createBuildParameterState(message.buildParameters || []);
                 updateBuildTable();
                 scheduleAutoSave();
                 break;
             case 'loadAdditionalParameters':
+                if (message.profileId !== activeProfileId) { break; }
                 log('Loading additional Vanessa parameters from extension.');
                 additionalVanessaParameters = message.additionalParameters || [];
+                if (Array.isArray(message.globalVanessaVariables)) {
+                    globalVanessaVariables = message.globalVanessaVariables;
+                    updateGlobalVarsTable();
+                }
                 updateAdditionalTable();
+                setActiveTab('additional');
+                switchVanessaSession(false);
                 scheduleAutoSave();
                 break;
             case 'loadGlobalVanessaVariables':
@@ -1570,6 +1973,7 @@
                 additionalParameterDefinitions = additionalParameterDefinitions.map(definition => ({ ...definition, availability: 'unverified' }));
                 additionalCatalogStatus = '';
                 const hasLocalEdits = applyProfilesResponse(message);
+                if (Array.isArray(message.buildParameterDefinitions)) { buildParameterDefinitions = message.buildParameterDefinitions; }
                 ensureProfilesState();
                 loadProfileIntoTables(activeProfileId);
                 renderProfilePicker();
@@ -1591,6 +1995,7 @@
                 break;
             }
             case 'saveStatus':
+                if (Number.isSafeInteger(message.catalogRevision)) { expectedCatalogRevision = message.catalogRevision; }
                 if (pendingProfileRequest && message.requestId !== pendingProfileRequest.id) { break; }
                 if (pendingProfileRequest && message.requestId === pendingProfileRequest.id) {
                     pendingProfileRequest = null; renderProfilePicker(); scheduleAutoSave();

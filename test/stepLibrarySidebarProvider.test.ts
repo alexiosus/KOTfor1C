@@ -564,12 +564,12 @@ test('initial ready posts loading and seven roots without transferring the snaps
 });
 
 test('compact Library localizes source section titles while retaining authored business group names', async () => {
-    const h = createHarness({ translations: { 'Main scenarios': 'Главные сценарии', Processes: 'Процессы' },
+    const h = createHarness({ translations: { 'SPPR main scenarios': 'Главные сценарии СППР', 'SPPR processes': 'Процессы СППР' },
         initialSnapshot: snapshot('localized-types', [item(1, { kind: 'process', sourceGroup: 'process', categoryPath: ['Processes'] })]) });
     await send(h, { command: 'ready' });
     const roots = h.view.webview.messages.find((message: any) => message.command === 'roots') as any;
-    assert.equal(roots.nodes.find((node: any) => node.id === 'source:main').label, 'Главные сценарии');
-    assert.equal(roots.nodes.find((node: any) => node.id === 'source:process').label, 'Процессы');
+    assert.equal(roots.nodes.find((node: any) => node.id === 'source:main').label, 'Главные сценарии СППР');
+    assert.equal(roots.nodes.find((node: any) => node.id === 'source:process').label, 'Процессы СППР');
     await send(h, { command: 'expand', nodeId: 'source:process', offset: 0 });
     assert.equal((h.view.webview.messages.at(-1) as any).nodes[0].label, 'Processes');
 });

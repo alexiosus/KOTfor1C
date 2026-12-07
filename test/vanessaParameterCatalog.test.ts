@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseVanessaParameterSources } from '../src/vanessaParameterParser';
 import { applyAdditionalVanessaParameters, getVanessaParameterAliases } from '../src/vanessaLaunchJson';
-import { createVanessaParameterFieldDefinitions, loadVanessaParameterCatalogSnapshot } from '../src/vanessaParameterCatalog';
-import { VANESSA_PARAMETER_CATALOG } from '../src/vanessaParameterCatalog.generated';
+import { createVanessaParameterFieldDefinitions, loadVanessaParameterCatalogSnapshot, type VanessaParameterCatalogOptions } from '../src/vanessaParameterCatalog';
+import { VANESSA_PARAMETER_CATALOG, VANESSA_PARAMETER_CATALOG_VERSION } from '../src/vanessaParameterCatalog.generated';
 
 test('catalog parser extracts root and nested settings, aliases and literal defaults without executing BSL', () => {
     const object = `Функция СтруктураОбщихНастроек() Экспорт
@@ -67,6 +67,22 @@ test('field metadata covers stored aliases, nested values and primitive kinds wi
     assert.equal(definitions.find(item => item.keys.includes('ОтчетAllure'))?.valueKind, 'object');
 });
 
+test('the .52 catalog preserves complex values, settings aliases and the new timeout', () => {
+    assert.equal(VANESSA_PARAMETER_CATALOG_VERSION, '1.2.043.52');
+    const lookup = (alias: string) => VANESSA_PARAMETER_CATALOG.find(row => row.aliases.includes(alias));
+    assert.equal(lookup('RunningScripts.MaximumExecutionTimeAction')?.value, '600');
+    assert.equal(lookup('scriptcommentmarker')?.value, '//');
+    assert.equal(lookup('RunningScripts.treatnbspandspaceasequal')?.valueKind, 'boolean');
+    assert.equal(lookup('maskedvars')?.valueKind, 'array');
+    assert.equal(lookup('MCPTools')?.valueKind, 'array');
+    assert.equal(lookup('CollectCodeCoverageData')?.value, 'false');
+    const launch = applyAdditionalVanessaParameters({}, [
+        { key: 'MCPTools', value: '[{"Name":"check_syntax","Enabled":true}]', valueKind: 'array', overrideExisting: true },
+        { key: 'RunningScripts.treatnbspandspaceasequal', value: 'false', valueKind: 'boolean', overrideExisting: true }
+    ]);
+    assert.deepEqual(launch.value, { MCPTools: [{ Name: 'check_syntax', Enabled: true }], RunningScripts: { treatnbspandspaceasequal: false } });
+});
+
 test('local Vanessa sources determine version and compatibility; changing the source is reflected without a stale catalog', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-va-version-'));
     t.after(() => fs.rm(root, { force: true, recursive: true }));
@@ -119,6 +135,7 @@ test('release distributions use their local parameter documentation when BSL mod
     const addin = snapshot.definitions.find(row => row.key === 'ИспользоватьКомпонентуVanessaExt');
     assert.equal(addin?.description, 'Description from this installed release.');
     assert.equal(addin?.valueKind, 'boolean');
+    assert.equal(addin?.value, '', 'older release documentation does not inherit current defaults');
     assert.deepEqual(addin?.aliases, ['useaddin']);
     assert.equal(snapshot.definitions.find(row => row.key === 'НовыйПараметр')?.valueKind, 'unknown');
     assert.equal(snapshot.definitions.some(row => row.key === 'ПоказыватьПомощникПриПервомЗапуске'), false, 'picker follows the selected release docs');
@@ -142,4 +159,76 @@ test('parameter name options contain equivalent spellings without exposing unrel
     const nested = fields.find(row => row.keys.includes('КлиентТестирования.ДанныеКлиентовТестирования'))!;
     assert.ok(nested.keyOptions.includes('КлиентТестирования.ДанныеКлиентовТестирования'));
     assert.equal(nested.keyOptions.includes('КлиентТестирования'), false);
+});
+
+const threshold = {
+    key: 'МаксимальноеКоличествоУпавшихСценариев', aliases: ['MaxFailedScenariosCount'],
+    value: '0', valueKind: 'number', description: 'Stop when the number of failed scenarios reaches this limit.'
+};
+
+test('online parameter catalog selects the installed release, rejects a different version, and keeps a validated cache', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-va-online-'));
+    t.after(() => fs.rm(root, { force: true, recursive: true }));
+    await fs.mkdir(path.join(root, 'docs'));
+    await fs.writeFile(path.join(root, 'docs/Changelog.md'), '## 1.2.043.54\n');
+    let version = '1.2.043.52';
+    let requests = 0;
+    const options = { mode: 'online' as const, cacheDirectory: path.join(root, 'cache'), fallbackVersion: '1.2.043.52',
+        fetch: async (url: URL) => {
+            requests++;
+            assert.equal(url.pathname, '/alexiosus/KOTfor1C/step-catalogs/1.2.043.54/parameters.json');
+            return { status: 200, body: new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, vanessaVersion: version, definitions: [threshold] })) };
+        } };
+    assert.equal((await loadVanessaParameterCatalogSnapshot(root, root, options)).authoritative, false);
+    version = '1.2.043.54';
+    const catalog = await loadVanessaParameterCatalogSnapshot(root, root, options);
+    assert.equal(catalog.source, 'online');
+    assert.deepEqual(catalog.definitions, [threshold]);
+    assert.deepEqual(await loadVanessaParameterCatalogSnapshot(root, root, { ...options, cachedOnly: true }), catalog);
+    assert.equal(requests, 2);
+
+    const parameter = { key: threshold.key, value: '2', valueKind: 'number' as const, aliases: threshold.aliases };
+    assert.deepEqual(applyAdditionalVanessaParameters({ MaxFailedScenariosCount: 1 }, [{ ...parameter, overrideExisting: false }]).value,
+        { MaxFailedScenariosCount: 1 });
+    assert.deepEqual(applyAdditionalVanessaParameters({ MaxFailedScenariosCount: 1 }, [{ ...parameter, overrideExisting: true }]).value,
+        { MaxFailedScenariosCount: 2 });
+});
+
+test('offline mode exports only the selected EPF and regenerates when its bytes change', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-va-offline-'));
+    t.after(() => fs.rm(root, { force: true, recursive: true }));
+    const epf = path.join(root, 'selected.epf');
+    const dump = path.join(root, 'dump');
+    await fs.writeFile(epf, 'epf-1');
+    await fs.mkdir(path.join(dump, 'Ext'), { recursive: true });
+    await fs.mkdir(path.join(dump, 'Forms/УправляемаяФорма/Ext/Form'), { recursive: true });
+    await fs.writeFile(path.join(dump, 'Ext/ObjectModule.bsl'), `Функция СтруктураОбщихНастроек()
+Настройки = Новый Структура;
+Настройки.Вставить("${threshold.key}", 0);
+КонецФункции
+Функция ПолучитьВерсиюОбработки()
+Версия = "1.2.043.54";
+КонецФункции`);
+    await fs.writeFile(path.join(dump, 'Forms/УправляемаяФорма/Ext/Form/Module.bsl'), `Функция ТаблицаИменаКлючейОбщихНастроек()
+ТаблицаИменНоваяСтрока("${threshold.key}", "${threshold.aliases[0]}", ТаблицаИмен, НижнийРегистр);
+КонецФункции`);
+    let exports = 0;
+    let requests = 0;
+    const options: VanessaParameterCatalogOptions = { mode: 'offline', cacheDirectory: path.join(root, 'cache'),
+        fetch: async () => { requests++; throw new Error('Offline mode contacted the network'); },
+        exportSources: async (selected, read) => {
+            assert.equal(selected, epf);
+            exports++;
+            return read(dump);
+        } };
+    const catalog = await loadVanessaParameterCatalogSnapshot(epf, root, options);
+    assert.equal(catalog.source, 'local');
+    assert.equal(catalog.version, '1.2.043.54');
+    assert.deepEqual(catalog.definitions, [{ ...threshold, description: threshold.aliases[0] }]);
+    assert.deepEqual(await loadVanessaParameterCatalogSnapshot(epf, root, options), catalog);
+    assert.equal(exports, 1);
+    await fs.writeFile(epf, 'epf-2');
+    assert.deepEqual(await loadVanessaParameterCatalogSnapshot(epf, root, options), catalog);
+    assert.equal(exports, 2);
+    assert.equal(requests, 0);
 });

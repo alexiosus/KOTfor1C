@@ -1,7 +1,10 @@
+import { kotWorkspace } from './kotInteraction';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { findCompilerBuildParameter, type CompilerBuildParameter } from './compilerBuildParameters';
 import { DEFAULT_SCENARIO_SOURCE_ROOT } from './yamlParameterDefaults';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const SCENARIO_SCAN_ROOT_KEY = 'kotTestToolkit.scenarioScanRoot';
 const PROCESS_SCAN_ROOT_KEY = 'kotTestToolkit.processScanRoot';
@@ -32,7 +35,7 @@ export function initializeScenarioScanRoot(context: vscode.ExtensionContext, par
     }
 
     const legacySettingValue = String(
-        vscode.workspace.getConfiguration('kotTestToolkit').get<string>('paths.yamlSourceDirectory') || ''
+        workspaceSettings.getConfiguration('kotTestToolkit').get<string>('paths.yamlSourceDirectory') || ''
     ).trim();
     currentScenarioScanRoot = legacySettingValue || DEFAULT_SCENARIO_SCAN_ROOT;
 

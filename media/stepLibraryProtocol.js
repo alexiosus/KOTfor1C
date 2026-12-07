@@ -13,9 +13,9 @@
         builtIn: 'Vanessa',
         user: 'User steps',
         export: 'Exported scenarios',
-        nested: 'Nested scenarios',
-        main: 'Main scenarios',
-        process: 'Processes',
+        nested: 'SPPR nested scenarios',
+        main: 'SPPR main scenarios',
+        process: 'SPPR processes',
         standalone: 'Standalone features'
     });
     const DEFAULT_RESULT_LIMIT = 100;
@@ -522,14 +522,14 @@
     }
 
     function definitionPresentation(item, labels) {
-        if (item.processUri) { return { icon: 'list-ordered', label: labels.processDefinition || 'Process' }; }
+        if (item.processUri) { return { icon: 'list-ordered', label: labels.processDefinition || 'SPPR process' }; }
         return {
             builtIn: { icon: 'extensions', label: labels.builtInDefinition || 'Vanessa step' },
             user: { icon: 'symbol-method', label: labels.userDefinition || 'User step' },
-            export: { icon: 'package', label: labels.exportDefinition || 'Export scenario' },
-            nested: { icon: 'references', label: labels.nestedDefinition || 'Nested scenario' },
-            main: { icon: 'file', label: labels.mainScenarioDefinition || 'Main scenario' },
-            process: { icon: 'list-ordered', label: labels.processDefinition || 'Process' },
+            export: { icon: 'symbol-method', label: labels.exportDefinition || 'Export scenario' },
+            nested: { icon: 'code', label: labels.nestedDefinition || 'SPPR nested scenario' },
+            main: { icon: 'code', label: labels.mainScenarioDefinition || 'SPPR main scenario' },
+            process: { icon: 'list-ordered', label: labels.processDefinition || 'SPPR process' },
             standalone: { icon: 'file-code', label: labels.standaloneDefinition || 'Feature' }
         }[item.sourceGroup] || { icon: 'symbol-method', label: item.sourceLabel || '' };
     }

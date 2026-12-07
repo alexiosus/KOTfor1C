@@ -23,18 +23,20 @@ test('KOT keeps frequent execution actions visible and groups recording, inspect
     assert.equal(new Set(ids).size, ids.length, 'each editor action has one location');
 });
 
-test('connection preferences live in the Test Manager menu and automatic startup remains disabled by default', () => {
-    assert.ok(manifest.contributes.menus['view/title'].some((row: any) =>
-        row.command === 'kotTestToolkit.vanessaControl.connectionSettings' && row.when === 'view == kotTestToolkit.phaseSwitcherView' && !row.group.startsWith('navigation')));
+test('connection preferences are out of the Test Manager view title and automatic startup remains disabled by default', () => {
+    assert.ok(!manifest.contributes.menus['view/title'].some((row: any) =>
+        row.command === 'kotTestToolkit.vanessaControl.connectionSettings' && row.when === 'view == kotTestToolkit.phaseSwitcherView'));
     const properties = Object.assign({}, ...manifest.contributes.configuration.map((section: any) => section.properties));
     assert.equal(properties['kotTestToolkit.vanessaControl.autoStart'].default, false);
     assert.equal(properties['kotTestToolkit.vanessaControl.formCompletions'].default, true);
 });
 test('editor context has a single KOT submenu with concise command aliases', () => {
     const menus = manifest.contributes.menus;
-    assert.deepEqual(menus['editor/context'].map((entry: any) => entry.submenu), ['kotTestToolkit.editorContext']);
-    assert.equal(menus['editor/context'][0].group, 'navigation@99', 'KOT appears immediately before the built-in Peek submenu (order 100)');
-    const entries = Object.entries(menus).filter(([key]) => key.startsWith('kotTestToolkit.editorContext')).flatMap(([, value]) => value as any[]);
+    const submenus = menus['editor/context'].filter((entry: any) => entry.submenu);
+    assert.deepEqual(submenus.map((entry: any) => entry.submenu), ['kotTestToolkit.editorContext']);
+    assert.equal(submenus[0].group, 'navigation@99', 'KOT appears immediately before the built-in Peek submenu (order 100)');
+    const entries = Object.entries(menus).filter(([key]) => key === 'editor/context' || key.startsWith('kotTestToolkit.editorContext'))
+        .flatMap(([, value]) => value as any[]);
     const ids = entries.filter(entry => entry.command).map(entry => entry.command);
     assert.ok(ids.includes('kotTestToolkit.editorMenu.openScenarioEditor'));
     assert.ok(!ids.includes('kotTestToolkit.editorMenu.openSubscenario'), 'F12 replaces the redundant YAML navigation item');
@@ -44,6 +46,35 @@ test('editor context has a single KOT submenu with concise command aliases', () 
         assert.ok(!String(nls[command.title.slice(1, -1)] ?? command.title).startsWith('KOT -'), id);
         assert.ok(menus.commandPalette.some((item: any) => item.command === id && item.when === 'false'));
     }
+});
+
+test('translation is available in the KOT submenu for the current line or selection in writable tests', () => {
+    const menus = manifest.contributes.menus;
+    const command = 'kotTestToolkit.editorMenu.translateScenarioSteps';
+    const entry = menus['kotTestToolkit.editorContext'].find((row: any) => row.command === command);
+    assert.ok(entry);
+    assert.equal(entry.group, '03_files@0');
+    assert.ok(!menus['editor/context'].some((row: any) => row.command === command));
+    assert.ok(!menus['kotTestToolkit.editorContext.editing'].some((row: any) => row.command === command));
+    for (const extension of ['.feature', '.yaml', '.yml', '.md']) {
+        const when = entry.when.replace(/resourceExtname\s*==\s*(\.[a-z]+)/giu,
+            (_: string, value: string) => String(value === extension));
+        for (const editorHasSelection of [false, true]) {
+            const context = { editorTextFocus: true, editorReadonly: false, editorHasSelection };
+            assert.equal(vm.runInNewContext(when, context), extension !== '.md');
+            assert.equal(vm.runInNewContext(when, { ...context, editorReadonly: true }), false);
+        }
+    }
+});
+
+test('editor context opens the create picker and every editor title offers a temporary scenario', () => {
+    const menus = manifest.contributes.menus;
+    assert.ok(menus['kotTestToolkit.editorContext'].some((entry: any) => entry.command === 'kotTestToolkit.editorMenu.showCreateScenarioMenu'));
+    assert.equal(menus['kotTestToolkit.editorContext.create'], undefined);
+    const action = menus['editor/title'].find((entry: any) => entry.command === 'kotTestToolkit.newTemporaryScenario');
+    assert.ok(action);
+    assert.equal(action.when, undefined);
+    assert.equal(manifest.contributes.commands.find((entry: any) => entry.command === action.command).icon, '$(gist)');
 });
 
 test('editor aliases use the shared dispatcher and point to contributed commands', () => {
@@ -78,5 +109,5 @@ test('Vanessa F11 applies to ready feature and YAML steps, preserving other file
 test('runtime variables start collapsed in the properties sidebar', () => {
     const view = manifest.contributes.views.kotTestToolkitPropertiesContainer.find((item: any) => item.id === 'kotTestToolkit.vanessaVariables');
     assert.equal(view.visibility, 'collapsed');
-    assert.equal(view.when, undefined, 'the collapsed view is discoverable without a palette command');
+    assert.equal(view.when, '!kotTestToolkit.testPropertiesHidden || kotTestToolkit.vanessaVariablesVisible');
 });

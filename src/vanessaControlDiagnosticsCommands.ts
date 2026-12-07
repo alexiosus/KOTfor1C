@@ -14,15 +14,21 @@ export function registerVanessaDiagnosticsCommands(context: vscode.ExtensionCont
     let panel: vscode.WebviewPanel | undefined; let report: VanessaDiagnosticReport | undefined;
     let detail: { title: string; text: string } | undefined; let error: string | undefined; let busy = false;
     let controller: AbortController | undefined; let generation = session.snapshot.generation; let lastEditor = vscode.window.activeTextEditor;
-    const images: Buffer[] = []; const options = { managerLog: false, clientLog: false };
+    const images: Buffer[] = []; const options = { managerLog: false, clientLog: false, mcpTrace: false };
+    const desktopAvailable = () => {
+        const { endpoint, capabilities } = session.snapshot;
+        return !!capabilities?.screenshotDesktop?.supported && !!endpoint && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(endpoint).hostname);
+    };
     const render = () => { void panel?.webview.postMessage({ report: report && { ...report, sections: report.sections.map(section => ({ ...section,
-        text: section.status === 'error' && section.text ? vscode.l10n.t(section.text) : section.text })) }, detail, error, busy, images: images.map(data => data.toString('base64')) }); };
+        text: section.status === 'error' && section.text ? vscode.l10n.t(section.text) : section.text })) }, detail, error, busy,
+        desktopAvailable: desktopAvailable(), images: images.map(data => data.toString('base64')) }); };
     const clear = () => { report = undefined; detail = undefined; error = undefined; images.length = 0; render(); };
     const html = () => {
         const nonce = randomBytes(16).toString('hex');
         const escape = (text: string) => text.replace(/[&<>"']/gu, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
         const t = (text: string) => escape(vscode.l10n.t(text));
-        const buttons = [['refresh', 'Refresh'], ['managerLog', 'Manager log'], ['clientLog', 'Client log'], ['screenshot', 'Screenshot'],
+        const buttons = [['refresh', 'Refresh'], ['managerLog', 'Manager log'], ['clientLog', 'Client log'], ['mcpTrace', 'MCP registration events'],
+            ['screenshot', 'Screenshot'], ['desktop', 'Desktop screenshot'],
             ['search', 'Search runtime steps'], ['syntax', 'Check feature syntax'], ['export', 'Export ZIP'], ['clear', 'Clear']];
         return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
@@ -41,9 +47,10 @@ const labels=${JSON.stringify({ busy: vscode.l10n.t('Request in progress…'), e
             available: vscode.l10n.t('Available'), unavailable: vscode.l10n.t('Unavailable in this session'), error: vscode.l10n.t('Could not read this section'),
             get_vanessa_automation_state: vscode.l10n.t('Vanessa state'), get_environment_data: vscode.l10n.t('Environment and versions'),
             manage_test_client_profiles: vscode.l10n.t('Test clients'), get_test_results: vscode.l10n.t('Test results'),
-            get_event_log_manager: vscode.l10n.t('Manager log'), get_event_log_test_client: vscode.l10n.t('Client log') }).replace(/</gu, '\\u003c')};
+            get_event_log_manager: vscode.l10n.t('Manager log'), get_event_log_test_client: vscode.l10n.t('Client log'),
+            mcp_trace: vscode.l10n.t('MCP registration events') }).replace(/</gu, '\\u003c')};
 window.addEventListener('message',e=>{const state=e.data;document.getElementById('status').textContent=state.busy?labels.busy:state.report?.createdAt||'';
-document.getElementById('error').textContent=state.error||'';document.querySelectorAll('button').forEach(b=>b.disabled=!!state.busy||(b.dataset.command==='export'&&!state.report));content.replaceChildren();
+document.getElementById('error').textContent=state.error||'';document.querySelectorAll('button').forEach(b=>b.disabled=!!state.busy||(b.dataset.command==='export'&&!state.report)||(b.dataset.command==='desktop'&&!state.desktopAvailable));content.replaceChildren();
 if(!state.report&&!state.detail){const p=document.createElement('p');p.textContent=labels.empty;content.append(p);}
 for(const row of state.report?.sections||[]){const group=document.createElement('details');const title=document.createElement('summary');title.textContent=(labels[row.tool]||row.tool)+' · '+labels[row.status];group.append(title);
 const pre=document.createElement('pre');pre.textContent=row.text||labels[row.status];group.append(pre);content.append(group);}
@@ -58,8 +65,9 @@ for(const image of state.images||[]){const img=document.createElement('img');img
         context.subscriptions.push(panel.onDidDispose(() => { controller?.abort(); panel = undefined; clear(); }), panel.webview.onDidReceiveMessage(message => {
             if (!message || typeof message.command !== 'string') { return; }
             const actions: Record<string, () => unknown> = { ready: render, refresh: collect, managerLog: () => { options.managerLog = true; return collect(); },
-                clientLog: () => { options.clientLog = true; return collect(); }, search, syntax, screenshot, export: exportReport,
-                clear: () => { if (!busy) { options.managerLog = false; options.clientLog = false; clear(); } } };
+                clientLog: () => { options.clientLog = true; return collect(); }, mcpTrace: () => { options.mcpTrace = true; return collect(); },
+                search, syntax, screenshot, desktop, export: exportReport,
+                clear: () => { if (!busy) { options.managerLog = false; options.clientLog = false; options.mcpTrace = false; clear(); } } };
             if (Object.hasOwn(actions, message.command)) { return actions[message.command](); }
         }));
     };
@@ -100,15 +108,24 @@ for(const image of state.images||[]){const img=document.createElement('img');img
             detail = { title: vscode.l10n.t('Runtime syntax validation'), text: result };
         });
     };
+    const keepImage = (image: Buffer) => {
+        if (images.reduce((total, value) => total + value.length, image.length) > 64_000_000) { throw new Error(vscode.l10n.t('Clear the diagnostic report before capturing more screenshots.')); }
+        images.push(image);
+    };
     const screenshot = () => run('Vanessa: capturing client window…', async (signal, current) => {
         const windows = await session.withDiagnosticControl(d => d.windows(signal));
         const title = await kotUi.showQuickPick([...windows.titles], { title: vscode.l10n.t('Select a test-client window'), ignoreFocusOut: true });
         if (!title || !current()) { return; }
         const image = await session.withDiagnosticControl(d => d.screenshot(windows, title, signal));
-        if (current()) {
-            if (images.reduce((total, value) => total + value.length, image.length) > 64_000_000) { throw new Error(vscode.l10n.t('Clear the diagnostic report before capturing more screenshots.')); }
-            images.push(image);
-        }
+        if (current()) { keepImage(image); }
+    });
+    const desktop = () => run('Vanessa: capturing desktop…', async (signal, current) => {
+        if (!desktopAvailable()) { return; }
+        const capture = vscode.l10n.t('Capture desktop');
+        const choice = await kotUi.showWarningMessage(vscode.l10n.t('Capture the primary screen? Its contents will be visible in this diagnostic report.'), { modal: true }, capture);
+        if (choice !== capture || !current()) { return; }
+        const image = await session.withDiagnosticControl(d => d.desktopScreenshot(signal));
+        if (current()) { keepImage(image); }
     });
     const exportReport = () => run('Vanessa: exporting diagnostics…', async (_signal, current) => {
         if (!report) { return; }
@@ -122,7 +139,7 @@ for(const image of state.images||[]){const img=document.createElement('img');img
         if (current()) { await vscode.workspace.fs.writeFile(target, data); }
     });
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document.uri.scheme === 'file') { lastEditor = editor; } }),
-        session.onDidChange(() => { if (generation !== session.snapshot.generation) { generation = session.snapshot.generation; controller?.abort(); clear(); } }),
+        session.onDidChange(() => { if (generation !== session.snapshot.generation) { generation = session.snapshot.generation; controller?.abort(); clear(); } else { render(); } }),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.diagnostics', collect),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.searchRuntimeSteps', search),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.checkRuntimeSyntax', syntax),

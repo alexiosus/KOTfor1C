@@ -80,8 +80,9 @@ const vanessaDefinitions = [
     { keys: ['ОтчетAllure', 'Allure'], valueKind: 'object' },
     { keys: ['ОтчетAllure.Метки', 'Allure.Labels', 'Метки'], valueKind: 'array' }
 ];
-function editorHarness(parameters: Array<{ key: string; value: string }>, definitions: Array<{ key: string; fixed?: boolean; valueKind?: string; min?: number; max?: number; step?: number | string }> = [], additional: Array<{ key: string; value: string; overrideExisting?: boolean; valueKind?: string }> = []) {
-    const documentRoot = parse(fs.readFileSync(path.join(process.cwd(), 'media/yamlParameters.html'), 'utf8'));
+function editorHarness(parameters: Array<{ key: string; value: string }>, definitions: Array<{ key: string; fixed?: boolean; valueKind?: string; min?: number; max?: number; step?: number | string; displayName?: string; description?: string; detectedInCompiler?: boolean; pathField?: { kind: string } }> = [], additional: Array<{ key: string; value: string; overrideExisting?: boolean; valueKind?: string }> = [], globals: Array<{ key: string; value: string; jsonValue?: boolean }> = []) {
+    const documentRoot = parse(fs.readFileSync(path.join(process.cwd(), 'media/yamlParameters.html'), 'utf8')
+        .replace('${loc.runtimeVersionLabel}', 'Connected Vanessa {0}'));
     const wrappers = new WeakMap<HtmlNode, DomElement>();
     class DomElement {
         listeners = new Map<string, Array<(event: any) => void>>();
@@ -90,6 +91,8 @@ function editorHarness(parameters: Array<{ key: string; value: string }>, defini
         constructor(readonly node: HtmlNode) {}
         get parentElement(): DomElement | undefined { return this.node.parentNode instanceof HtmlNode ? wrap(this.node.parentNode) : undefined; }
         hasAttribute(name: string) { return this.node.hasAttribute(name); }
+        getAttribute(name: string) { return this.node.getAttribute(name); }
+        matches(selector: string) { return this.node.matches(selector); }
         remove() { this.node.remove(); }
         getBoundingClientRect() { return this.id === 'priorityTooltip' ? { ...this.rect, width: 320, height: 96 } : this.rect; }
         get id() { return this.node.id; }
@@ -163,7 +166,7 @@ function editorHarness(parameters: Array<{ key: string; value: string }>, defini
         __additionalParameters: additional, __vanessaParameterDefinitions: vanessaDefinitions,
         __fixedBuildParameterKeys: definitions.filter(item => item.fixed).map(item => item.key),
         __defaultBuildParameters: defaults, __activeProfileId: 'synthetic',
-        __profiles: [{ id: 'synthetic', name: 'Synthetic', buildParameters: parameters, additionalVanessaParameters: additional, globalVanessaVariables: [] }],
+        __profiles: [{ id: 'synthetic', name: 'Synthetic', buildParameters: parameters, additionalVanessaParameters: additional, globalVanessaVariables: globals }],
         addEventListener: (name: string, callback: (event: any) => void) => windowListeners.set(name, [...(windowListeners.get(name) ?? []), callback])
     };
     const context = vm.createContext({
@@ -196,9 +199,31 @@ function editorHarness(parameters: Array<{ key: string; value: string }>, defini
     };
 }
 
-test('Priority help appears on hover and keyboard focus in both tables, with no native header tooltip', () => {
+test('SPPR name mode preserves the real compiler key and the picker shows both names', () => {
+    const definitions = [{ key: 'WaitWindowTime', displayName: 'Время ожидания окна', description: 'В секундах.' },
+        { key: 'CreateJUnit', displayName: 'Создавать JUnit сборки', description: 'Отчёт компилятора.', detectedInCompiler: true }];
+    const editor = editorHarness([{ key: 'WaitWindowTime', value: '5' }], definitions);
+    const displayed = () => editor.row('WaitWindowTime').querySelector('input.is-catalog')!.value;
+    assert.equal(displayed(), 'Время ожидания окна');
+    assert.equal(editor.row('WaitWindowTime').querySelector('input.param-key')?.value, 'WaitWindowTime');
+    const mode = editor.element('buildNameMode');
+    mode.value = 'technical'; mode.fire('change');
+    assert.equal(displayed(), 'WaitWindowTime');
+    assert.equal(editor.row('WaitWindowTime').querySelector('input.param-value')?.value, '5');
+    const option = editor.element('buildParameterCatalogList').querySelector('[data-key="CreateJUnit"]')!;
+    assert.match(option.textContent, /Создавать JUnit сборки/u);
+    assert.match(option.textContent, /CreateJUnit/u);
+    assert.ok(option.querySelector('.codicon-check'));
+    editor.element('launchTabBtn').fire('click');
+    const refresh = editor.element('refreshSpprParameterCatalog');
+    assert.equal(refresh.hidden, false);
+    editor.dispatch('click', refresh);
+    assert.equal(editor.messages.at(-1).command, 'refreshSpprParameterCatalog');
+});
+
+test('Priority help appears on hover and keyboard focus in the shared settings table', () => {
     const editor = editorHarness([]);
-    for (const table of ['additionalParametersTable', 'globalVarsTable']) {
+    for (const table of ['additionalParametersTable']) {
         const header = editor.element(table).querySelector('.priority-header')!;
         assert.equal(header.node.hasAttribute('title'), false);
         const heading = header.querySelector('.priority-heading')!;
@@ -226,6 +251,66 @@ test('Priority help appears on hover and keyboard focus in both tables, with no 
     }
 });
 
+test('the current Vanessa session explains parameters, supports editing, and transfers a single row in either direction', () => {
+    const editor = editorHarness([], [], [{ key: 'useaddin', value: 'true', valueKind: 'boolean' }]);
+    editor.element('additionalTabBtn').fire('click');
+    const live = editor.element('runtimeVanessaSettings');
+    editor.element('runtimeVanessaTab').fire('click');
+    const lastRuntimeRequest = () => editor.messages.filter(message => message.command === 'vanessaRuntimeSettings').at(-1);
+    const row = { scope: 'parameter', key: 'ИспользоватьКомпонентуVanessaExt', jsonKey: 'useaddin', label: 'Управлять окнами',
+        hint: 'Использует VanessaExt для управления окнами.', value: 'true', valueKind: 'boolean', editable: true, transferable: true };
+    const snapshot = { generation: 1, revision: 4, version: '1.2.043.52', rows: [row] };
+    const respond = (extra: object) => editor.receive({ command: 'vanessaRuntimeSettings', requestId: lastRuntimeRequest().requestId, ...extra });
+    respond({ snapshot });
+    assert.match(editor.element('runtimeVersionStatus').textContent, /1\.2\.043\.52/u);
+    const label = () => live.querySelector('[data-runtime-row] .param-key')!;
+    const field = () => live.querySelector('[data-runtime-row] .param-value')!;
+    assert.equal(label().value, row.label);
+    editor.focus(live.querySelector('[data-runtime-row] .param-hint')!);
+    assert.equal(editor.element('parameterInspectorDescription').textContent, row.hint);
+    assert.match(editor.element('parameterInspectorMeta').textContent, /useaddin/u);
+    editor.focus(live.querySelector('[data-transfer-hint] .priority-hint')!);
+    assert.equal(editor.element('priorityTooltip').textContent, '${loc.runtimeTransferDescription}');
+    const mode = editor.element('vanessaNameMode');
+    mode.value = 'technical'; mode.fire('change');
+    assert.equal(label().value, row.key);
+    assert.equal(field().node.tagName, 'SELECT');
+    field().value = 'false'; live.fire('input', { target: field() });
+    live.fire('click', { target: live.querySelector('[data-runtime-apply]') });
+    assert.equal(lastRuntimeRequest().action, 'set');
+    assert.equal(lastRuntimeRequest().value, 'false');
+    respond({ snapshot: { ...snapshot, revision: 5, rows: [{ ...row, value: 'false' }] }, savedKey: `parameter:${row.key}` });
+    live.fire('click', { target: live.querySelector('[data-runtime-copy]') });
+    assert.equal(lastRuntimeRequest().action, 'copyToProfile');
+    assert.deepEqual(lastRuntimeRequest().keys, [`parameter:${row.key}`]);
+    respond({ profileId: 'synthetic', additionalVanessaParameters: [{ key: row.key, value: 'false', valueKind: 'boolean', overrideExisting: true }], globalVanessaVariables: [] });
+    editor.element('futureVanessaTab').fire('click');
+    const future = editor.element('futureVanessaSettings');
+    future.fire('click', { target: future.querySelector('[data-profile-apply]') });
+    assert.equal(lastRuntimeRequest().action, 'applyProfile');
+    assert.equal(lastRuntimeRequest().singleSetting, true);
+    assert.equal(lastRuntimeRequest().additionalVanessaParameters.length, 1);
+    assert.equal(lastRuntimeRequest().additionalVanessaParameters[0].value, 'false');
+});
+
+test('unclassified session fields use the session description in both the tooltip and the inspector', () => {
+    const editor = editorHarness([], [], []);
+    editor.element('additionalTabBtn').fire('click');
+    editor.element('runtimeVanessaTab').fire('click');
+    const request = editor.messages.filter(message => message.command === 'vanessaRuntimeSettings').at(-1);
+    const rows = ['ЗначениеНаСервере', 'ИдетВыполнениеСценариев'].map(key =>
+        ({ scope: 'parameter', key, label: key, value: '', valueKind: 'unknown', editable: false, transferable: false }));
+    editor.receive({ command: 'vanessaRuntimeSettings', requestId: request.requestId,
+        snapshot: { generation: 1, revision: 4, version: '1.2.043.54', rows } });
+    const hints = editor.element('runtimeVanessaParameters').querySelectorAll('.param-hint');
+    assert.equal(hints.length, 2);
+    for (const hint of hints) {
+        assert.equal(hint.node.getAttribute('title'), '${loc.runtimeParameterDescription}');
+        editor.focus(hint);
+        assert.equal(editor.element('parameterInspectorDescription').textContent, '${loc.runtimeParameterDescription}');
+    }
+});
+
 test('model DB health refreshes on edits and file changes and ignores stale responses', () => {
     const editor = editorHarness([{ key: 'ModelDBSettings', value: 'bases.yaml' }]);
     const requests = () => editor.messages.filter((item: any) => item.command === 'inspectModelDbSettings') as Array<{ requestId: number; activeProfileId: string }>;
@@ -235,6 +320,7 @@ test('model DB health refreshes on edits and file changes and ignores stale resp
     editor.runTimers();
     const first = requests().at(-1)!;
     reply(first, 'One infobase');
+    editor.focus(editor.row('ModelDBSettings').querySelector('.param-value')!);
     const status = editor.element('modelDbSettingsStatus');
     assert.equal(status.hidden, false);
     assert.equal(status.textContent, 'One infobase');
@@ -259,6 +345,7 @@ test('resetting ModelDBSettings refreshes health and its file watcher for the de
     editor.runTimers();
     const first = editor.messages.filter((item: any) => item.command === 'inspectModelDbSettings').at(-1) as any;
     editor.receive({ ...first, command: 'modelDbSettingsStatus', state: 'ready', message: 'Custom catalog' });
+    editor.focus(editor.row('ModelDBSettings').querySelector('.param-value')!);
     const status = editor.element('modelDbSettingsStatus');
     assert.equal(status.hidden, false);
     editor.dispatch('click', editor.row('ModelDBSettings').querySelector('.reset-row-btn')!);
@@ -275,6 +362,7 @@ test('removing ModelDBid refreshes catalog health without retaining its previous
     editor.runTimers();
     const first = editor.messages.filter((item: any) => item.command === 'inspectModelDbSettings').at(-1) as any;
     editor.receive({ ...first, command: 'modelDbSettingsStatus', state: 'selectedBaseMissing', message: 'Missing selected base' });
+    editor.focus(editor.row('ModelDBSettings').querySelector('.param-value')!);
     assert.equal(editor.element('modelDbSettingsStatus').hidden, false);
     editor.dispatch('click', editor.row('ModelDBid').querySelector('.remove-row-btn')!);
     assert.equal(editor.element('modelDbSettingsStatus').hidden, true);
@@ -362,8 +450,61 @@ test('Vanessa selection shows its own description, type and alias in the resizab
     editor.focus(editor.additionalRow('useaddin').querySelector('.param-value')!);
     assert.equal(editor.element('parameterInspectorDescription').textContent, 'Control windows with VanessaExt.');
     assert.match(editor.element('parameterInspectorMeta').textContent, /boolean.*useaddin/);
-    editor.element('globalVarsTabBtn').fire('click');
-    assert.equal(editor.element('parameterInspector').hidden, true);
+    assert.equal(editor.element('globalVarsSection').closest('#additionalTabPanel')?.id, 'additionalTabPanel');
+    assert.equal(editor.element('parameterInspector').hidden, false);
+});
+
+test('GlobalVars export sends the edited values of the active profile as JSON', () => {
+    const editor = editorHarness([], [], [], [{ key: 'Browser', value: '"Chrome"', jsonValue: true }, { key: 'Limit', value: '1' }]);
+    const field = editor.element('globalVarsTableBody').querySelector('.param-value')!;
+    editor.inputControl(field, '["Chrome", "Edge"]');
+    editor.element('createGlobalVarsFileBtn').fire('click');
+    const request = editor.messages.find(message => message.command === 'createGlobalVarsJsonFile');
+    assert.deepEqual(request?.globalVanessaVariables, [
+        { key: 'Browser', value: '["Chrome", "Edge"]', jsonValue: true, overrideExisting: false },
+        { key: 'Limit', value: '1', overrideExisting: false }
+    ]);
+    editor.inputControl(field, '[invalid]');
+    assert.equal(field.node.getAttribute('aria-invalid'), 'true');
+    editor.element('createGlobalVarsFileBtn').fire('click');
+    assert.equal(editor.messages.filter(message => message.command === 'createGlobalVarsJsonFile').length, 1);
+});
+
+test('GlobalVars name validation blocks invalid renames from autosave and export until corrected', () => {
+    const editor = editorHarness([], [], [], [{ key: 'Limit', value: '1', jsonValue: true }]);
+    const field = editor.element('globalVarsTableBody').querySelector('.param-key')!;
+    const error = field.parentElement!.querySelector('.param-value-error')!;
+    for (const name of ['123', '9Limit', 'Limit-1', 'Limit 1', '']) {
+        editor.inputControl(field, name);
+        assert.equal(field.getAttribute('aria-invalid'), 'true');
+        assert.equal(error.hidden, false);
+        editor.runTimers();
+    }
+    editor.element('createGlobalVarsFileBtn').fire('click');
+    assert.equal(editor.messages.some(message => ['autoSaveParameters', 'createGlobalVarsJsonFile'].includes(message.command)), false);
+
+    editor.inputControl(field, '_Лимит123');
+    assert.equal(field.getAttribute('aria-invalid'), 'false');
+    assert.equal(error.hidden, true);
+    editor.runTimers();
+    editor.element('createGlobalVarsFileBtn').fire('click');
+    const saved = editor.messages.find(message => message.command === 'autoSaveParameters');
+    const exported = editor.messages.find(message => message.command === 'createGlobalVarsJsonFile');
+    assert.deepEqual(saved?.profiles[0].globalVanessaVariables, [
+        { key: '_Лимит123', value: '1', jsonValue: true, overrideExisting: false }
+    ]);
+    assert.deepEqual(exported?.globalVanessaVariables, saved?.profiles[0].globalVanessaVariables);
+});
+
+test('GlobalVars marks invalid names from saved profiles and imports when rendering the table', () => {
+    const editor = editorHarness([], [], [], [{ key: '123', value: '1' }]);
+    const field = () => editor.element('globalVarsTableBody').querySelector('.param-key')!;
+    assert.equal(field().getAttribute('aria-invalid'), 'true');
+    editor.receive({ command: 'loadGlobalVanessaVariables', globalVanessaVariables: [{ key: 'bad.name', value: '2' }] });
+    assert.equal(field().value, 'bad.name');
+    assert.equal(field().getAttribute('aria-invalid'), 'true');
+    editor.runTimers();
+    assert.equal(editor.messages.some(message => message.command === 'autoSaveParameters'), false);
 });
 
 test('malformed imported typed values remain intact and show validation without losing their draft', () => {
@@ -450,6 +591,37 @@ test('catalog hides alternate aliases when their launch role is already represen
     const newEditor = editorHarness([], definitions);
     const newKeys = newEditor.element('buildParameterCatalogList').querySelectorAll('button').map(button => button.dataset.key);
     assert.equal(newKeys.includes('InfobasePath'), true);
+});
+
+test('VAParams import opens future runs and preserves the launch and compiler tables', () => {
+    const editor = editorHarness([{ key: 'LaunchDBFolder', value: 'bases/qa' }, { key: 'ScenarioFolder', value: 'tests/qa' }]);
+    assert.equal(editor.element('vanessaFileActions').hidden, true);
+    editor.receive({ command: 'loadAdditionalParameters', profileId: 'synthetic',
+        additionalParameters: [{ key: 'useaddin', value: 'false', valueKind: 'boolean' }],
+        globalVanessaVariables: [{ key: 'Limit', value: '0', jsonValue: true }] });
+    assert.equal(editor.element('additionalTabBtn').getAttribute('aria-selected'), 'true');
+    assert.equal(editor.element('futureVanessaTab').getAttribute('aria-selected'), 'true');
+    assert.equal(editor.element('compilerFileActions').hidden, true);
+    assert.equal(editor.element('vanessaFileActions').hidden, false);
+    assert.equal(editor.additionalRow('useaddin').querySelector('.param-value')?.value, 'false');
+    editor.runTimers();
+    const profile = editor.messages.find(message => message.command === 'autoSaveParameters')?.profiles[0];
+    assert.equal(profile?.globalVanessaVariables.find((row: any) => row.key === 'Limit')?.value, '0');
+    assert.equal(profile?.buildParameters.find((row: any) => row.key === 'LaunchDBFolder')?.value, 'bases/qa');
+    assert.equal(profile?.buildParameters.find((row: any) => row.key === 'ScenarioFolder')?.value, 'tests/qa');
+});
+
+test('launch infobase picker remains available for an existing connection string', () => {
+    const key = 'InfobasePath';
+    const value = 'Srvr="server";Ref="QA";';
+    const editor = editorHarness([{ key, value }], [{ key, pathField: { kind: 'infobase' } }]);
+    const button = editor.row(key).querySelector('.browse-path-btn')!;
+    assert.ok(button.querySelector('.codicon-database'));
+    editor.dispatch('click', button);
+    const request = editor.messages.find(message => message.command === 'pickParameterPath');
+    assert.equal(request?.section, 'build');
+    assert.equal(request?.key, key);
+    assert.equal(request?.value, value);
 });
 
 test('managed compiler paths are read-only, excluded from picker and preserved in saved state', () => {

@@ -9,9 +9,14 @@ import test from 'node:test';
 import * as activeProfiles from '../src/activeYamlParametersProfile';
 import * as defaults from '../src/yamlParameterDefaults';
 import * as compilerParameters from '../src/compilerBuildParameters';
+import * as driveLaunchVariables from '../src/driveLaunchVariables';
 import * as compilerValueValidation from '../src/compilerBuildValueValidation';
 import * as parameterPaths from '../src/yamlParameterPaths';
 import * as vanessaCatalog from '../src/vanessaParameterCatalog';
+import * as standaloneFeatureLaunch from '../src/standaloneFeatureLaunch';
+import * as settingsModel from '../src/kotSettingsModel';
+import * as settingsSession from '../src/kotSettingsSession';
+import { readKotProfileSettings } from '../src/kotProfileConfiguration';
 import type { YamlParametersManager, YamlParametersProfilesSummary } from '../src/yamlParametersManager';
 
 const legacyKey = 'kotTestToolkit.yamlParameters';
@@ -20,7 +25,8 @@ const compiled = ts.transpileModule(fs.readFileSync('src/yamlParametersManager.t
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText;
 
-function harness(root: string | undefined, secrets = new Map<string, string>(), uri?: string) {
+function harness(root: string | undefined, secrets = new Map<string, string>(), uri?: string, sharedPath?: () => string | undefined,
+    sharedLibraries?: () => string[]) {
     const module = { exports: {} as { YamlParametersManager: { getInstance(context: unknown): YamlParametersManager } } };
     const folder = root ? { name: path.basename(root), uri: { fsPath: root, toString: () => uri ?? `file://${root}` } } : undefined;
     const writes: string[] = [];
@@ -30,7 +36,11 @@ function harness(root: string | undefined, secrets = new Map<string, string>(), 
     const dependencies: Record<string, unknown> = {
         vscode: {
             EventEmitter: class { event = () => ({ dispose() {} }); fire() {} },
-            workspace: { workspaceFolders: folder ? [folder] : undefined, getConfiguration: () => ({ get: (_key: string, fallback?: unknown) => fallback }) },
+            workspace: { isTrusted: true, workspaceFolders: folder ? [folder] : undefined, getConfiguration: () => ({
+                inspect: () => ({ workspaceValue: sharedPath?.() }),
+                get: (key: string, fallback?: unknown) => key === 'runVanessa.vanessaEpfPath' ? sharedPath?.() ?? fallback
+                    : key === 'runVanessa.libraryDirectories' ? sharedLibraries?.() ?? fallback : fallback
+            }) },
             Uri: { joinPath: (base: { fsPath: string }, ...parts: string[]) => ({ fsPath: path.join(base.fsPath, ...parts), toString: () => path.join(base.fsPath, ...parts) }) },
             env: { language: 'en' },
             commands: { executeCommand: async () => undefined },
@@ -45,7 +55,9 @@ function harness(root: string | undefined, secrets = new Map<string, string>(), 
         './etalonBases': { getDefaultModelDbSettingsValue: () => 'model.yaml' },
         './yamlParameterDefaults': defaults, './compilerBuildParameters': compilerParameters,
         './compilerBuildValueValidation': compilerValueValidation, './activeYamlParametersProfile': activeProfiles,
-        './vanessaParameterCatalog.js': vanessaCatalog
+        './driveLaunchVariables.js': driveLaunchVariables,
+        './vanessaParameterCatalog.js': vanessaCatalog, './standaloneFeatureLaunch.js': standaloneFeatureLaunch,
+        './kotSettingsModel.js': settingsModel, './kotSettingsSession.js': settingsSession
     };
     (dependencies.vscode as { workspace: object }).workspace = {
         ...(dependencies.vscode as { workspace: object }).workspace,
@@ -61,12 +73,134 @@ function harness(root: string | undefined, secrets = new Map<string, string>(), 
     return { manager, writes, secrets, warnings, picks, shownItems };
 }
 
+test('Accounting saves to the selected profile and preserves its other global variables', async () => {
+    const h = harness('/drive-profile');
+    const view = await h.manager.apiProfiles('read') as { revision: string };
+    await h.manager.apiProfiles('update', { expectedRevision: view.revision,
+        globalVanessaVariables: [{ key: 'DriveTradeVariable', value: '"Yes"', jsonValue: true, overrideExisting: true }] });
+    const before = await h.manager.loadActiveProfileSnapshot();
+    const saved = await h.manager.saveDriveLaunchVariables(before.id, { accounting: '1' });
+    const reloaded = await h.manager.loadActiveProfileSnapshot();
+    assert.equal(JSON.stringify(saved.globalVanessaVariables), JSON.stringify(reloaded.globalVanessaVariables));
+    assert.deepEqual(driveLaunchVariables.getDriveLaunchModes(reloaded.globalVanessaVariables), { accounting: '1', trade: 'Yes' });
+    const updatedView = await h.manager.apiProfiles('read') as { revision: string };
+    await h.manager.apiProfiles('update', { expectedRevision: updatedView.revision,
+        globalVanessaVariables: [{ key: 'RecordGLAccountsVariableFromPipeline', value: '2', jsonValue: true }] });
+    const globals = await h.manager.loadGlobalVanessaVariables();
+    assert.equal(globals.find(row => row.key === 'RecordGLAccountEntriesVariable')?.value, '"No"');
+    assert.equal(globals.find(row => row.key === 'UseAccountingTemplatesVariable')?.value, '"Yes"');
+    const stored = JSON.parse(h.secrets.get(h.writes.at(-1)!)!) as { activeProfileId: string; profiles: Array<{ id: string; globalVanessaVariables: typeof globals }> };
+    assert.equal(JSON.stringify(stored.profiles.find(row => row.id === stored.activeProfileId)!.globalVanessaVariables), JSON.stringify(globals));
+    await assert.rejects(h.manager.saveDriveLaunchVariables('inactive', { trade: 'No' }), /active profile changed/u);
+});
+
+test('sidebar profile selection keeps edited parameters and team catalogs use project scope', async () => {
+    const h = harness('/drive-profile');
+    const defaultProfile = await h.manager.loadActiveProfileSnapshot();
+    const revision = (await h.manager.apiProfiles('read') as { revision: string }).revision;
+    await h.manager.apiProfiles('create', { expectedRevision: revision, name: 'Drive' });
+    const current = await h.manager.loadActiveProfileSnapshot();
+    const posted: unknown[] = [];
+    const panel = { webview: { postMessage: async (message: unknown) => { posted.push(message); } } } as Parameters<YamlParametersManager['manageProfiles']>[0];
+    await h.manager.manageProfiles(panel, {
+        targetProfileId: defaultProfile.id,
+        globalVanessaVariables: [{ key: 'Region', value: '"QA"', jsonValue: true, overrideExisting: true }]
+    });
+    assert.equal((await h.manager.loadActiveProfileSnapshot()).id, defaultProfile.id);
+    assert.equal((await h.manager.loadProfileSnapshot(current.id))!.globalVanessaVariables[0]?.key, 'Region');
+    assert.equal((posted[0] as { activeProfileId: string }).activeProfileId, defaultProfile.id);
+    assert.deepEqual(h.shownItems, []);
+    const model = await settingsModel.loadKotSettingsModel(process.cwd(), false);
+    const projects = model.settings.find(item => item.key === 'kotTestToolkit.catalogs.projects')!;
+    assert.equal(projects.editor, 'string-list');
+    assert.equal(settingsModel.isSharedProjectSetting(projects.key), true);
+    assert.equal(settingsModel.canProfileSetting(projects), false);
+});
+
 function legacyPayload() {
     return JSON.stringify({ version: 5, activeProfileId: 'drive', profiles: [{ id: 'drive', name: '1cDrive',
         buildParameters: [{ key: 'Libraries', value: '/drive/libraries' }],
         additionalVanessaParameters: [{ key: 'КаталогиБиблиотек', value: '["/drive/libraries"]', overrideExisting: true }],
         globalVanessaVariables: [{ key: 'DriveMode', value: 'production', overrideExisting: true }] }] });
 }
+
+test('project libraries remain inherited after editing unrelated profile parameters', async () => {
+    let libraries = ['tests/shared', 'steps'];
+    const h = harness('/profile', undefined, undefined, undefined, () => libraries);
+    const value = (rows: Awaited<ReturnType<YamlParametersManager['loadParameters']>>) => rows.find(row => row.key === 'Libraries')?.value;
+    const snapshot = await h.manager.loadActiveProfileSnapshot();
+    assert.equal(value(snapshot.buildParameters), 'tests/shared|steps');
+    await h.manager.saveParameters([...snapshot.buildParameters, { key: 'ExtraParams', value: '/Lru' }], snapshot);
+    libraries = ['new-shared'];
+    assert.equal(value(await h.manager.loadParameters()), 'new-shared');
+    await h.manager.saveParameters([{ key: 'Libraries', value: 'profile-only' }]);
+    assert.equal(value((await h.manager.loadProfileSnapshot(snapshot.id))!.buildParameters), 'profile-only');
+});
+
+test('a configured shared Vanessa EPF controls build and launch with a stored profile fallback', async () => {
+    let shared: string | undefined = 'tools/VA 52/custom.epf';
+    const h = harness('/profile', undefined, undefined, () => shared);
+    const editable = h.manager as unknown as { persistManagerStateFromMessage(message: unknown, options: unknown): Promise<unknown> };
+    await editable.persistManagerStateFromMessage({ activeProfileId: 'default', profiles: [{ id: 'default', name: 'Default',
+        overrideVanessaFolder: false, buildParameters: [{ key: 'VanessaFolder', value: 'legacy/VA47' }]
+    }] }, {});
+    const snapshot = await h.manager.loadActiveProfileSnapshot();
+    const folder = (rows: typeof snapshot.buildParameters) => rows.find(row => row.key === 'VanessaFolder')?.value;
+    assert.equal(folder(await h.manager.loadParameters()), path.dirname(shared));
+    assert.equal(folder(snapshot.buildParameters), path.dirname(shared));
+    assert.equal(await h.manager.loadVanessaEpfPath(), shared);
+    await h.manager.saveParameters([...snapshot.buildParameters, { key: 'Extraparams', value: '/Lru' }], snapshot);
+    shared = undefined;
+    assert.equal(folder(await h.manager.loadParameters()), 'legacy/VA47');
+    assert.equal(await h.manager.loadVanessaEpfPath(), path.join('legacy/VA47', 'vanessa-automation.epf'));
+});
+
+test('a manual Vanessa folder and Libraries survive a subsequent shared settings change', async () => {
+    let shared = 'tools/VA47/vanessa-automation.epf';
+    const h = harness('/profile', undefined, undefined, () => shared);
+    const libraries = 'tools/VA47/Features|project/Features';
+    await h.manager.saveParameters([{ key: 'VanessaFolder', value: 'tools/VA47' }, { key: 'Libraries', value: libraries }]);
+    const editable = h.manager as unknown as { persistManagerStateFromMessage(message: unknown, options: unknown): Promise<unknown> };
+    await editable.persistManagerStateFromMessage({ activeProfileId: 'default', profiles: [{
+        id: 'default', name: 'Default', overrideVanessaFolder: true, buildParameters: [
+            { key: 'VanessaFolder', value: 'tools/VA52' }, { key: 'Libraries', value: libraries }
+        ], additionalVanessaParameters: [], globalVanessaVariables: []
+    }] }, {});
+    shared = 'tools/VA54/vanessa-automation.epf';
+    const snapshot = await h.manager.loadActiveProfileSnapshot();
+    assert.equal(snapshot.buildParameters.find(row => row.key === 'VanessaFolder')?.value, 'tools/VA52');
+    assert.equal(snapshot.buildParameters.find(row => row.key === 'Libraries')?.value, libraries);
+    assert.equal(await h.manager.loadVanessaEpfPath(), path.join('tools/VA52', 'vanessa-automation.epf'));
+});
+
+test('the shared EPF updates inherited build and standalone launch profiles without rewriting Libraries', async () => {
+    let shared = 'tools/VA47/vanessa-automation.epf';
+    const h = harness('/profile', undefined, undefined, () => shared);
+    const buildParameters = [
+        { key: 'VanessaFolder', value: 'tools/VA47' },
+        { key: 'Libraries', value: '#SourcesPath/tools/VA47/Features/Libraries|project/Features' }
+    ];
+    await h.manager.saveParameters(buildParameters);
+    shared = 'tools/VA52/vanessa-automation.epf';
+    const editable = h.manager as unknown as { persistManagerStateFromMessage(message: unknown, options: unknown): Promise<unknown> };
+    await editable.persistManagerStateFromMessage({ activeProfileId: 'default', profiles: [{
+        id: 'default', name: 'Default', overrideVanessaFolder: false, buildParameters, additionalVanessaParameters: [], globalVanessaVariables: []
+    }] }, {});
+    const effective = await h.manager.loadParameters();
+    assert.equal(effective.find(row => row.key === 'VanessaFolder')?.value, 'tools/VA52');
+    assert.equal(effective.find(row => row.key === 'Libraries')?.value, buildParameters[1].value);
+    assert.equal((await h.manager.loadProfileSnapshot('default'))?.buildParameters.find(row => row.key === 'VanessaFolder')?.value, 'tools/VA52');
+});
+
+test('a previous profile without inheritance metadata keeps a custom Vanessa folder', async () => {
+    const h = harness('/profile', undefined, undefined, () => 'tools/current/vanessa-automation.epf');
+    await h.manager.saveParameters([{ key: 'VanessaFolder', value: 'vendor/custom' }]);
+    const [key, payload] = [...h.secrets][0];
+    const stored = JSON.parse(payload);
+    delete stored.profiles[0].overrideVanessaFolder;
+    h.secrets.set(key, JSON.stringify(stored));
+    assert.equal((await h.manager.loadParameters()).find(row => row.key === 'VanessaFolder')?.value, 'vendor/custom');
+});
 
 test('agent profiles use native storage, preserve omitted secrets and reject stale revisions and deleting the last profile', async () => {
     const h = harness('/agent-profile-crud');
@@ -228,6 +362,15 @@ test('explicit duplication retains all three sections and gives the copy an inde
     assert.deepEqual(after.globalVanessaVariables, before.globalVanessaVariables);
 });
 
+test('opening the shared profile manager from KOT settings preserves the current compilation and launch values', async () => {
+    const h = harness('/project', new Map([[legacyKey, legacyPayload()]]));
+    await h.manager.importLegacyProfile('drive');
+    const before = await h.manager.loadActiveProfileSnapshot();
+    h.picks.push(undefined);
+    await h.manager.manageProfiles({ webview: { postMessage: async () => true } } as never, {});
+    assert.deepEqual(await h.manager.loadActiveProfileSnapshot(), before);
+});
+
 test('the workshop starts with its own portable libraries, English generator and tutorial globals', async () => {
     const root = path.resolve('examples/kot-workshop');
     const h = harness(root, new Map([[legacyKey, legacyPayload()]]));
@@ -268,4 +411,30 @@ test('project-supplied profile text stays data inside the manager webview bootst
     assert.ok(serialized, 'render the actual manager bootstrap rather than its error fallback');
     assert.equal(html.includes(text), false, 'data must never terminate an inline script');
     assert.equal(JSON.parse(serialized)[0].name, text, 'escaping must retain the original profile data');
+});
+
+test('one profile preserves legacy compile and launch settings and accepts overrides from other KOT sections', async () => {
+    const h = harness('/profile', undefined, undefined, () => 'common/vanessa-automation.epf');
+    const save = h.manager as unknown as { persistManagerStateFromMessage(message: unknown, options: unknown): Promise<unknown> };
+    await save.persistManagerStateFromMessage({ activeProfileId: 'legacy', profiles: [{ id: 'legacy', name: 'Legacy', overrideVanessaFolder: true,
+        buildParameters: [{ key: 'VanessaFolder', value: 'va52' }, { key: 'Libraries', value: 'compiler/libs' }],
+        additionalVanessaParameters: [{ key: 'КаталогиБиблиотек', value: '["run/libs"]', overrideExisting: true }] },
+    { id: 'shared', name: 'Shared', buildParameters: [] }] }, {});
+    await h.manager.initializeProfileSettings(await settingsModel.loadKotSettingsModel(process.cwd(), false));
+    assert.deepEqual([...(readKotProfileSettings()?.values['runVanessa.libraryDirectories'] as string[])], ['run/libs']);
+    assert.deepEqual(compilerParameters.getEffectiveCompilerLibraries(await h.manager.loadParameters()), ['compiler/libs']);
+    assert.equal(await h.manager.loadVanessaEpfPath(), path.join('va52', 'vanessa-automation.epf'));
+    await h.manager.updateProfileSetting('legacy', 'runVanessa.libraryDirectories', ['unified']);
+    await h.manager.updateProfileSetting('legacy', 'editor.autoOpenTestProperties', false);
+    await h.manager.updateProfileSetting('legacy', 'runVanessa.vanessaEpfPath', 'selected/custom.epf');
+    const edited = await h.manager.loadActiveProfileSnapshot();
+    assert.deepEqual(compilerParameters.getEffectiveCompilerLibraries(edited.buildParameters), ['unified']);
+    assert.equal(edited.additionalVanessaParameters.some(row => row.key === 'КаталогиБиблиотек'), false);
+    assert.equal(await h.manager.loadVanessaEpfPath(), 'selected/custom.epf');
+    assert.equal(readKotProfileSettings()?.values['editor.autoOpenTestProperties'], false);
+    await h.manager.setActiveProfile('shared');
+    assert.equal(await h.manager.loadVanessaEpfPath(), 'common/vanessa-automation.epf');
+    assert.equal(readKotProfileSettings()?.values['editor.autoOpenTestProperties'], undefined);
+    await h.manager.setActiveProfile('legacy');
+    assert.equal(readKotProfileSettings()?.values['editor.autoOpenTestProperties'], false);
 });

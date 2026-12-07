@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { normalizeVanessaControlEndpoint } from './vanessaControlProtocol';
+import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 
 export type VanessaControlTransportErrorCode = 'timeout' | 'cancelled' | 'disconnected' | 'notConnected' | 'failed';
 export class VanessaControlTransportError extends Error {
@@ -12,7 +13,7 @@ export class VanessaControlTransportError extends Error {
 }
 
 export interface VanessaControlTransport {
-    initialize(endpoint: string, signal?: AbortSignal): Promise<{ name: string; version: string }>;
+    initialize(endpoint: string, signal?: AbortSignal, onToolsChanged?: () => void): Promise<{ name: string; version: string }>;
     listTools(signal?: AbortSignal): Promise<readonly Tool[]>;
     callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, onProgress?: (value: VanessaControlProgress) => void): Promise<CallToolResult>;
     dispose(): Promise<void>;
@@ -41,14 +42,17 @@ export class VanessaControlHttpTransport implements VanessaControlTransport {
         if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) { throw new Error('A positive MCP timeout is required.'); }
     }
 
-    async initialize(endpoint: string, signal?: AbortSignal): Promise<{ name: string; version: string }> {
+    async initialize(endpoint: string, signal?: AbortSignal, onToolsChanged?: () => void): Promise<{ name: string; version: string }> {
         const url = normalizeVanessaControlEndpoint(endpoint, this.options.allowRemote);
         const closing = this.dispose();
         const generation = this.generation;
         await closing;
         if (this.generation !== generation) { throw new VanessaControlTransportError('disconnected'); }
         const client = new Client({ name: 'kot-test-toolkit', version: '3.2.0' }, {
-            versionNegotiation: { mode: 'legacy' }, listMaxPages: 64
+            versionNegotiation: { mode: 'legacy' }, listMaxPages: 64,
+            listChanged: onToolsChanged ? { tools: { autoRefresh: false, onChanged: error => {
+                if (!error && this.connection?.client === client) { onToolsChanged(); }
+            } } } : undefined
         });
         const connection: Connection = { client, lifetime: new AbortController(), ready: false };
         this.connection = connection;
@@ -97,12 +101,18 @@ export class VanessaControlHttpTransport implements VanessaControlTransport {
         const connection = this.requireConnection();
         const timeout = ['run_scenario', 'execute_feature_step'].includes(name) ? this.timeoutMs
             : ['manage_test_client', 'close_test_client', 'get_form_analysis', 'open_feature_file', 'load_features'].includes(name) ? Math.min(this.timeoutMs, 120_000) : Math.min(this.timeoutMs, 30_000);
-        return this.request(connection, signal, combined => connection.client.callTool({ name, arguments: args },
-            { signal: combined, timeout, onprogress: onProgress ? value => {
+        return this.request(connection, signal, async combined => {
+            const result = await connection.client.callTool({ name, arguments: args }, { signal: combined, timeout, onprogress: onProgress ? value => {
                 if (combined.aborted || this.connection !== connection || !Number.isFinite(value.progress) || value.progress < 0) { return; }
                 onProgress(Object.freeze({ completed: value.progress,
                     ...(typeof value.total === 'number' && Number.isFinite(value.total) && value.total >= value.progress ? { total: value.total } : {}) }));
-            } : undefined }), timeout);
+            } : undefined });
+            const block = result.content.length === 1 ? result.content[0] : undefined;
+            const fallback = block?.type === 'text' ? /^MCP-ERROR\|([A-Z][A-Z0-9_]{0,63})\|/u.exec(block.text) : undefined;
+            if (!fallback || block?.type !== 'text') { return result; }
+            const detail = redactVanessaDiagnosticText(block.text.slice(fallback[0].length, 8_000)).trim();
+            return { isError: true, content: [{ type: 'text', text: `${fallback[1]}: ${detail}` }] };
+        }, timeout);
     }
 
     async dispose(): Promise<void> {

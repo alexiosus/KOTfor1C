@@ -5,6 +5,10 @@ function functionBody(source: string, name: string): string {
     return new RegExp(`(?:^|\\n)\\s*Функция\\s+${name}\\([^]*?\\n([^]*?)\\n\\s*КонецФункции`, 'iu').exec(source)?.[1] ?? '';
 }
 
+export function parseVanessaParameterSourceVersion(source: string): string | undefined {
+    return /Функция\s+ПолучитьВерсиюОбработки\([^]*?\n\s*Версия\s*=\s*"([\d.]+)"/iu.exec(source)?.[1];
+}
+
 /** The release package ships these generated form tooltips even without the BSL sources. */
 export function parseVanessaParameterDocumentation(documentation: string): VanessaParameterDefinition[] {
     return [...documentation.matchAll(/\*\s+\*\*([^*{\r\n]+?)(?:\s*\{([^}\r\n]+)\})?\*\*:\s*\r?\n([^]*?)(?=\r?\n\s*(?:\*|#)|$)/gu)].map(match => {

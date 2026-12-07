@@ -52,14 +52,19 @@ export async function manageVanessaClients(ports: VanessaClientManagerPorts): Pr
         if (!client) { return; }
         if (!state.port && !await ports.ui.acknowledgePort(client.name, client.port)) { return; }
         current();
-        await ports.run(clients => clients.apply(client, true), state.generation);
-        await ports.ui.info(state.port ? 'Connection fields and port applied and verified.' : 'Supported connection fields applied and verified. The saved port was not applied.');
+        const result = await ports.run(clients => clients.apply(client, true), state.generation);
+        if (result?.passwordVerified === false) {
+            await ports.ui.info(state.port ? 'Vanessa verified the visible connection fields and port. The password is masked.'
+                : 'Vanessa verified the supported visible fields. The password is masked and the saved port was not applied.');
+        } else {
+            await ports.ui.info(state.port ? 'Connection fields and port applied and verified.' : 'Supported connection fields applied and verified. The saved port was not applied.');
+        }
     } else if (action === 'live' && state.read) {
         const profiles = await ports.run(clients => clients.list(), state.generation); current();
         if (!profiles.length) { await ports.ui.info('No client profiles in this Vanessa session.'); return; }
         const id = await ports.ui.pick('Live test clients', profiles.map((profile, index) => ({
             id: String(index), label: `${profile.connected ? '$(plug)' : '$(debug-disconnect)'} ${profile.name}`,
-            description: `${profile.clientType} • ${profile.computerName}`
+            description: [profile.synonym, profile.clientType, profile.computerName].filter(Boolean).join(' • ')
         })));
         if (id === undefined) { return; }
         const selected = profiles[Number(id)];

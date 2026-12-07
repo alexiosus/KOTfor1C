@@ -1,0 +1,1430 @@
+{
+  "tools": [
+    {
+      "name": "activate_process_os",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pid": {
+            "type": "number"
+          },
+          "window_title": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "check_syntax",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "details": {
+            "type": "boolean"
+          },
+          "filePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "filePath"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "close_test_client",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profileName": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "execute_feature_step",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "details": {
+            "type": "boolean"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "lineNumber": {
+            "type": "integer"
+          },
+          "reload": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lineNumber"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "execute_form_actions",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actions_file": {
+            "type": "string"
+          },
+          "actions_json": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_form_elements",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number"
+          },
+          "only_visible": {
+            "type": "boolean"
+          },
+          "search_by": {
+            "type": "string"
+          },
+          "search_string": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "search_string"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "frequently_used_steps",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "number"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_active_form_element",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_edit_text": {
+            "type": "boolean"
+          },
+          "include_row_values": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_active_window_data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_data_from_knowledge_base",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "question_number": {
+            "type": "string"
+          },
+          "search_string": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_editor_state",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeContent": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_environment_data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_event_log_manager",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "application": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "comment_match_type": {
+            "type": "string"
+          },
+          "computer": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "data_max_length": {
+            "type": "number"
+          },
+          "data_presentation": {
+            "type": "string"
+          },
+          "date_end": {
+            "type": "string"
+          },
+          "date_start": {
+            "type": "string"
+          },
+          "display_order": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "event_match_type": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "string"
+          },
+          "output_file": {
+            "type": "string"
+          },
+          "output_format": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "scan_limit": {
+            "type": "number"
+          },
+          "server": {
+            "type": "string"
+          },
+          "session": {
+            "type": "integer"
+          },
+          "sync_port": {
+            "type": "integer"
+          },
+          "transaction": {
+            "type": "string"
+          },
+          "transaction_status": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_event_log_test_client",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "application": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "comment_match_type": {
+            "type": "string"
+          },
+          "computer": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "data_max_length": {
+            "type": "number"
+          },
+          "data_presentation": {
+            "type": "string"
+          },
+          "date_end": {
+            "type": "string"
+          },
+          "date_start": {
+            "type": "string"
+          },
+          "display_order": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "event_match_type": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "string"
+          },
+          "output_file": {
+            "type": "string"
+          },
+          "output_format": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "scan_limit": {
+            "type": "number"
+          },
+          "server": {
+            "type": "string"
+          },
+          "session": {
+            "type": "integer"
+          },
+          "sync_port": {
+            "type": "integer"
+          },
+          "transaction": {
+            "type": "string"
+          },
+          "transaction_status": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_extension_list",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_form_analysis",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "boolean"
+          },
+          "format": {
+            "type": "string"
+          },
+          "gherkin": {
+            "type": "boolean"
+          },
+          "gherkin_mode": {
+            "type": "string"
+          },
+          "include_menus": {
+            "type": "boolean"
+          },
+          "legend": {
+            "type": "string"
+          },
+          "max_depth": {
+            "type": "number"
+          },
+          "only_group": {
+            "type": "string"
+          },
+          "only_table": {
+            "type": "string"
+          },
+          "only_visible": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_form_element_data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "element_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "element_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_form_element_steps",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "element_name": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_info_about_line_scenario",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lineNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lineNumber"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_object_attributes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "attribute_name": {
+            "type": "string"
+          },
+          "data_mode": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "navigationLink": {
+            "type": "string"
+          },
+          "only_filled": {
+            "type": "boolean"
+          },
+          "row_numbers": {
+            "type": "string"
+          },
+          "row_ranges": {
+            "type": "string"
+          },
+          "tabular_section_name": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_process_list_os",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "only_1c": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_table_data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "attribute_name": {
+            "type": "string"
+          },
+          "data_mode": {
+            "type": "string"
+          },
+          "date_end": {
+            "type": "string"
+          },
+          "date_start": {
+            "type": "string"
+          },
+          "end_number": {
+            "type": "number"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "name_filter": {
+            "type": "string"
+          },
+          "name_match_type": {
+            "type": "string"
+          },
+          "navigationLink": {
+            "type": "string"
+          },
+          "object_name": {
+            "type": "string"
+          },
+          "object_type": {
+            "type": "number"
+          },
+          "only_filled": {
+            "type": "boolean"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "start_number": {
+            "type": "number"
+          },
+          "tabular_section_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_test_results",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string"
+          },
+          "scenarioId": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_va_settings",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "available_only": {
+            "type": "boolean"
+          },
+          "format": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "include_allowed_values": {
+            "type": "boolean"
+          },
+          "include_defaults": {
+            "type": "boolean"
+          },
+          "include_ui_state": {
+            "type": "boolean"
+          },
+          "include_values": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "match": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_vanessa_automation_state",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_window_list_os",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_window_list_testclient",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_window_screenshot_os",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "color_mode": {
+            "type": "string"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "window_title": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "infobase_info",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "input_text_to_active_field",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "activate_window": {
+            "type": "boolean"
+          },
+          "delay": {
+            "type": "number"
+          },
+          "pid": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          },
+          "window_title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "load_features",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_app",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cancel": {
+            "type": "boolean"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "filter_index": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_breakpoints",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_clipboard",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_command_interface",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "panel": {
+            "type": "string"
+          },
+          "returnFunctionPanel": {
+            "type": "boolean"
+          },
+          "returnLinks": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_editor",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "allowDuringRun": {
+            "type": "boolean"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "includeContent": {
+            "type": "boolean"
+          },
+          "includeDocument": {
+            "type": "boolean"
+          },
+          "includeTabs": {
+            "type": "boolean"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "lineNumber": {
+            "type": "integer"
+          },
+          "maxLength": {
+            "type": "integer"
+          },
+          "saveChanges": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_form_elements",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "area": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "element_name": {
+            "type": "string"
+          },
+          "exact_match": {
+            "type": "boolean"
+          },
+          "expect_text": {
+            "type": "string"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "full_row": {
+            "type": "boolean"
+          },
+          "hyperlink_index": {
+            "type": "number"
+          },
+          "hyperlink_title": {
+            "type": "string"
+          },
+          "max_length": {
+            "type": "number"
+          },
+          "menu_path": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "order": {
+            "type": "string"
+          },
+          "percent": {
+            "type": "number"
+          },
+          "row_criteria": {
+            "type": "string"
+          },
+          "tab_direction": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_test_client",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "profileName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_test_client_profiles",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "additional_parameters": {
+            "type": "string"
+          },
+          "client_type": {
+            "type": "string"
+          },
+          "computer_name": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "infobase_path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "synonym": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_uiautomation",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "background": {
+            "type": "number"
+          },
+          "click_type": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "control_type": {
+            "type": "string"
+          },
+          "delay": {
+            "type": "number"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "effect_type": {
+            "type": "string"
+          },
+          "element_id": {
+            "type": "string"
+          },
+          "font_color": {
+            "type": "number"
+          },
+          "font_name": {
+            "type": "string"
+          },
+          "font_size": {
+            "type": "number"
+          },
+          "frame_delay": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "help_text": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "string"
+          },
+          "left": {
+            "type": "number"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "string"
+          },
+          "radius": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          },
+          "thickness": {
+            "type": "number"
+          },
+          "top": {
+            "type": "number"
+          },
+          "transparency": {
+            "type": "number"
+          },
+          "value": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number"
+          },
+          "window_title": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_va_settings",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "allow_ci_flags": {
+            "type": "boolean"
+          },
+          "base_path": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "expected_current_value": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "parameters_json": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "preserve_ci_flags": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "manage_variables",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "is_global": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "open_feature_file",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "run_scenario",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "type": "string"
+          },
+          "lineNumber": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "save_table_document_to_file",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file_name": {
+            "type": "string"
+          },
+          "form_element_name": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_name",
+          "form_element_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_for_steps_by_keywords",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "boolean"
+          },
+          "conditions_only": {
+            "type": "boolean"
+          },
+          "exclude_description": {
+            "type": "string"
+          },
+          "exclude_name": {
+            "type": "string"
+          },
+          "exclude_type": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "loops_only": {
+            "type": "boolean"
+          },
+          "search_description": {
+            "type": "string"
+          },
+          "search_name": {
+            "type": "string"
+          },
+          "search_type": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "select_scenario",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "select_step",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lineNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lineNumber"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "speak_text",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "no_play": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "array"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "stop_scenario",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "user_actions_recording",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "capture_id": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "voice_notification",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "notification_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "window_management",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "navigation_link": {
+            "type": "string"
+          },
+          "window_title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

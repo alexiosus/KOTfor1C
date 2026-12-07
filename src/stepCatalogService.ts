@@ -1,3 +1,4 @@
+import { kotWorkspace } from './kotInteraction';
 import * as path from 'node:path';
 import { localStepCatalogNeedsUpgrade, resolveLocalStepCatalog, type LocalStepCatalogProgress } from './localStepCatalog';
 import type * as vscode from 'vscode';
@@ -506,6 +507,8 @@ class VscodeStepCatalogStorage implements StepCatalogStorage {
 }
 
 export class StepCatalogService implements StepCatalogProvider, vscode.Disposable {
+    private readonly client: VersionedStepCatalogClient;
+    private readonly missingVersionChecks = new Map<string, number>();
     private readonly localCatalogs = new Map<string, { text: string; catalog: ResolvedStepCatalog }>();
     private readonly offlineJobs = new Map<string, Promise<string>>();
     private readonly offlineFiles = new Map<string, string>();
@@ -525,7 +528,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
         private readonly generateOfflineCatalog?: (resource: vscode.Uri, report?: (value: LocalStepCatalogProgress) => void) => Promise<string>
     ) {
         const storage = new VscodeStepCatalogStorage(vscodeApi, context.globalStorageUri);
-        const client = new VersionedStepCatalogClient(storage, { get: fetchHttpsBytes });
+        const client = this.client = new VersionedStepCatalogClient(storage, { get: fetchHttpsBytes });
         const decoder = new TextDecoder('utf-8', { fatal: true });
 
         this.emitter = new vscodeApi.EventEmitter<StepCatalogChangeEvent>();
@@ -551,7 +554,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
                 const scope = workspaceFolderUri
                     ? vscodeApi.Uri.parse(workspaceFolderUri)
                     : undefined;
-                const configuration = vscodeApi.workspace.getConfiguration('kotTestToolkit', scope);
+                const configuration = kotWorkspace(vscodeApi.workspace).getConfiguration('kotTestToolkit', scope);
                 return {
                     vanessaVersion: configuration.get<string>('steps.vanessaVersion', ''),
                     vanessaEpfPath: configuration.get<string>(
@@ -597,7 +600,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
                 newIdentity: event.newIdentity
             });
         }));
-        this.disposables.push(vscodeApi.workspace.onDidChangeConfiguration(event => {
+        this.disposables.push(kotWorkspace(vscodeApi.workspace).onDidChangeConfiguration(event => {
             if ([
                 'kotTestToolkit.steps.vanessaVersion',
                 'kotTestToolkit.steps.localCatalogPath',
@@ -624,7 +627,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
             this.coordinator.invalidateConfiguration();
         }));
         for (const folder of vscodeApi.workspace.workspaceFolders ?? []) {
-            if (vscodeApi.workspace.getConfiguration('kotTestToolkit', folder.uri).get<string>('steps.catalogMode', 'online') === 'offline') {
+            if (kotWorkspace(vscodeApi.workspace).getConfiguration('kotTestToolkit', folder.uri).get<string>('steps.catalogMode', 'online') === 'offline') {
                 void this.refresh(folder.uri).catch(error => console.warn('[StepCatalogService] Offline catalog startup failed.', error));
             }
         }
@@ -641,18 +644,24 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
     }
 
     private reportPreparation(folder: vscode.Uri, progress: LocalStepCatalogProgress): void {
-        if (this.vscodeApi.workspace.getConfiguration('kotTestToolkit', folder).get<string>('steps.catalogMode', 'online') !== 'offline') { return; }
+        if (kotWorkspace(this.vscodeApi.workspace).getConfiguration('kotTestToolkit', folder).get<string>('steps.catalogMode', 'online') !== 'offline') { return; }
         if (JSON.stringify(this.preparation.get(folder.toString())) === JSON.stringify(progress)) { return; }
         this.preparation.set(folder.toString(), progress);
         this.preparationEmitter.fire({ workspaceFolderUri: folder, progress });
     }
 
-    public async getCatalog(documentUri?: vscode.Uri): Promise<ResolvedStepCatalog> {
+    public async getCatalog(documentUri?: vscode.Uri, regenerate = false): Promise<ResolvedStepCatalog> {
         const resource = this.catalogResource(documentUri);
-        const configuration = this.vscodeApi.workspace.getConfiguration('kotTestToolkit', resource);
+        const configuration = kotWorkspace(this.vscodeApi.workspace).getConfiguration('kotTestToolkit', resource);
         const local = configuration.get<string>('steps.localCatalogPath', '').trim();
-        if (configuration.get<string>('steps.catalogMode', 'online') !== 'offline') { return this.coordinator.getCatalog(documentUri?.toString()); }
         const folder = resource ? this.vscodeApi.workspace.getWorkspaceFolder(resource) : undefined;
+        if (configuration.get<string>('steps.catalogMode', 'online') !== 'offline') {
+            const catalog = await this.coordinator.getCatalog(documentUri?.toString());
+            if (catalog.source === 'unavailable' && catalog.requestedVersion && folder) {
+                void this.offerOfflineCatalog(folder.uri, catalog.requestedVersion);
+            }
+            return catalog;
+        }
         if (!folder) { return resolveUnavailableCatalog(); }
         const generationKey = JSON.stringify([folder.uri.toString(), local, configuration.get('steps.vanessaVersion', ''), configuration.get('runVanessa.vanessaEpfPath', '')]);
         try {
@@ -660,7 +669,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
             let file = resolvedFile ? this.vscodeApi.Uri.file(resolvedFile) : undefined;
             let text = file && await this.vscodeApi.workspace.fs.stat(file).then(() => true, () => false)
                 ? new TextDecoder('utf-8', { fatal: true }).decode(await this.vscodeApi.workspace.fs.readFile(file)) : undefined;
-            if (text === undefined || localStepCatalogNeedsUpgrade(text)) {
+            if (regenerate || text === undefined || localStepCatalogNeedsUpgrade(text)) {
                 if (!this.generateOfflineCatalog || this.offlineFailures.has(generationKey)) { return resolveUnavailableCatalog(); }
                 let job = this.offlineJobs.get(generationKey);
                 if (!job) {
@@ -677,7 +686,7 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
                 this.offlineFiles.set(generationKey, file.fsPath);
                 text = undefined;
             }
-            if (this.vscodeApi.workspace.getConfiguration('kotTestToolkit', resource).get<string>('steps.catalogMode', 'online') !== 'offline') { return resolveUnavailableCatalog(); }
+            if (kotWorkspace(this.vscodeApi.workspace).getConfiguration('kotTestToolkit', resource).get<string>('steps.catalogMode', 'online') !== 'offline') { return resolveUnavailableCatalog(); }
             text ??= new TextDecoder('utf-8', { fatal: true }).decode(await this.vscodeApi.workspace.fs.readFile(file!));
             const version = normalizeVanessaVersion(configuration.get<string>('steps.vanessaVersion', '')) ?? undefined;
             const key = `${file!.toString()}\0${version ?? ''}`;
@@ -695,9 +704,37 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
         }
     }
 
+    private async offerOfflineCatalog(resource: vscode.Uri, version: string): Promise<void> {
+        const api = this.vscodeApi;
+        const configuration = kotWorkspace(api.workspace).getConfiguration('kotTestToolkit', resource);
+        const epf = configuration.get<string>('runVanessa.vanessaEpfPath', '').trim();
+        if (!this.generateOfflineCatalog || !api.workspace.isTrusted || !epf) { return; }
+        const override = configuration.get('steps.vanessaVersion', '');
+        const local = configuration.get('steps.localCatalogPath', '');
+        const index = configuration.get<string>('steps.catalogIndexUrl', '').trim() || DEFAULT_CATALOG_INDEX_URL;
+        const key = JSON.stringify([resource.toString(), epf, index, version]);
+        if ((this.missingVersionChecks.get(key) ?? 0) > Date.now()) { return; }
+        this.missingVersionChecks.set(key, Date.now() + 5 * 60 * 1000);
+        try {
+            if (!await this.client.isVersionMissingFromIndex(index, version)) { return; }
+            this.missingVersionChecks.set(key, Infinity);
+            const generate = api.l10n.t('Generate offline catalog');
+            const action = await api.window.showInformationMessage(api.l10n.t('Vanessa Automation {0} is missing from the online step catalog.', version), generate);
+            if (action !== generate) { return; }
+            const current = kotWorkspace(api.workspace).getConfiguration('kotTestToolkit', resource);
+            if (current.get<string>('runVanessa.vanessaEpfPath', '').trim() !== epf || current.get<string>('steps.catalogMode', 'online') !== 'online'
+                || current.get('steps.localCatalogPath', '') !== local || current.get('steps.vanessaVersion', '') !== override
+                || (current.get<string>('steps.catalogIndexUrl', '').trim() || DEFAULT_CATALOG_INDEX_URL) !== index) { return; }
+            await current.update('steps.catalogMode', 'offline', api.ConfigurationTarget.WorkspaceFolder);
+            await this.getCatalog(resource, true);
+        } catch (error) {
+            void api.window.showWarningMessage(api.l10n.t('Could not prepare the offline step catalog: {0}', error instanceof Error ? error.message : String(error)));
+        }
+    }
+
     public async refresh(documentUri?: vscode.Uri): Promise<readonly ResolvedStepCatalog[]> {
         const resource = this.catalogResource(documentUri);
-        if (this.vscodeApi.workspace.getConfiguration('kotTestToolkit', resource).get<string>('steps.catalogMode', 'online') === 'offline') {
+        if (kotWorkspace(this.vscodeApi.workspace).getConfiguration('kotTestToolkit', resource).get<string>('steps.catalogMode', 'online') === 'offline') {
             this.offlineFailures.clear();
             const catalog = await this.getCatalog(resource);
             this.emitter.fire({ workspaceFolderUri: resource ? this.vscodeApi.workspace.getWorkspaceFolder(resource)?.uri : undefined, newIdentity: catalog.identity });
