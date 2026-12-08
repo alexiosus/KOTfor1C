@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { version as kotVersion } from '../package.json';
 import { normalizeVanessaControlEndpoint } from './vanessaControlProtocol';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 
@@ -48,7 +49,7 @@ export class VanessaControlHttpTransport implements VanessaControlTransport {
         const generation = this.generation;
         await closing;
         if (this.generation !== generation) { throw new VanessaControlTransportError('disconnected'); }
-        const client = new Client({ name: 'kot-test-toolkit', version: '3.2.0' }, {
+        const client = new Client({ name: 'kot-test-toolkit', version: kotVersion }, {
             versionNegotiation: { mode: 'legacy' }, listMaxPages: 64,
             listChanged: onToolsChanged ? { tools: { autoRefresh: false, onChanged: error => {
                 if (!error && this.connection?.client === client) { onToolsChanged(); }

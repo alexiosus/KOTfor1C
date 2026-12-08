@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { version as kotVersion } from '../package.json';
 import { VanessaControlHttpTransport } from '../src/vanessaControlTransport';
 
 function server(options: { hang?: string; sse?: boolean; brokenSse?: boolean; fail?: boolean; pages?: boolean } = {}) {
@@ -39,6 +40,8 @@ test('the official SDK negotiates MCP, lists all pages, and calls a tool over HT
     const s = server({ pages: true });
     const transport = new VanessaControlHttpTransport({ fetch: s.fetcher }); t.after(() => transport.dispose());
     assert.deepEqual(await transport.initialize('http://localhost:9876/mcp'), { name: 'Fixture', version: '1' });
+    const initialization = s.requests.find(request => request.method === 'initialize');
+    assert.deepEqual(initialization?.params.clientInfo, { name: 'kot-test-toolkit', version: kotVersion });
     assert.deepEqual((await transport.listTools()).map(tool => tool.name), ['first', 'second']);
     const result = await transport.callTool('echo', { lineNumber: 12 });
     assert.equal((result.content[0] as any).text, '{"lineNumber":12}');

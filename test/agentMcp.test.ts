@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { version as kotVersion } from '../package.json';
 import { AgentMcpServer } from '../src/agentMcpServer';
 import { runAgentMcpBridge } from '../src/agentMcpBridge';
 import { AgentService, agentPublicRecord, compactAgentSteps, type AgentServicePorts } from '../src/agentService';
@@ -72,6 +73,7 @@ test('real MCP client discovers tools/workflows and receives structured results 
     const endpoint = await server.start(); const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
     try {
         await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { Authorization: 'Bearer ' + endpoint.token } } }));
+        assert.deepEqual(client.getServerVersion(), { name: 'kot-test-toolkit', version: kotVersion });
         const tools = await client.listTools(); assert.ok(tools.tools.some(tool => tool.name === 'kot_run_start'));
         assert.deepEqual((await client.callTool({ name: 'kot_runtime', arguments: {} })).structuredContent, { ready: true, args: {} });
         assert.equal((await client.callTool({ name: 'kot_project', arguments: {} })).isError, true);
