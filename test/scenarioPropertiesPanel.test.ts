@@ -90,7 +90,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
     const rootsChanged = new Emitter<any>(); const foldersChanged = new Emitter<any>(); const configuration = new Emitter<any>();
     let scenarioRoot = yamlRoot; const workspaceRoots = [root];
     let saveSucceeds = true; let applySucceeds = true;
-    let autoOpenProperties = true;
+    let autoOpenProperties = true; let canAutoRevealProperties = true;
     const makeDocument = (uri: Uri, text: string) => ({
         uri, fileName: uri.fsPath, text, version: 1, isDirty: false, isClosed: false, isUntitled: false, languageId: 'yaml',
         getText() { return this.text; }, positionAt(offset: number) { return { offset }; },
@@ -181,7 +181,6 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
         commands: { executeCommand: async (id: string, options?: any, value?: boolean) => {
             if (id === 'kotTestToolkit.refreshPhaseSwitcher') { return; }
             if (id === 'setContext') {
-                if (options === 'kotTestToolkit.vanessaVariablesVisible') { assert.equal(value, false); return; }
                 assert.equal(options, 'kotTestToolkit.testPropertiesHidden'); hiddenStates.push(!!value); return;
             }
             assert.equal(id, 'kotTestToolkit.scenarioProperties.focus');
@@ -206,7 +205,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
     const integration = load('projectLibraryIntegration.ts', { vscode: host, './scenarioDescriptor': descriptor,
         './projectEntityDisplayOrder': entityDisplayOrder, './projectFormat': projectFormatModule, './projectLegacyMetadata': projectLegacyModule, './projectLibraryMetadata': metadata, './projectLibraryStore': store, './scenarioScanRoot': scanRoot });
     const yamlValidator = load('yamlValidator.ts', { vscode: host, yaml: require(path.join(process.cwd(), 'node_modules/yaml')), './compilerFormatDiagnostics': compilerFormat });
-    const options = { translate, runAction: async (...args: any[]) => { actions.push(args); } };
+    const options = { translate, canAutoReveal: () => canAutoRevealProperties, runAction: async (...args: any[]) => { actions.push(args); } };
     const textEditor = { open: async (uri: Uri) => {
         textOpens.push(uri.toString());
         const document = await openDocument(uri);
@@ -242,6 +241,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
         async setActive(document: any) { host.window.tabGroups.activeTabGroup.activeTab.input = {}; const editor = document ? { document, viewColumn: 1 } : undefined; host.window.activeTextEditor = editor;
             if (editor) { host.window.visibleTextEditors = [editor]; } await active.fire(editor); },
         setAutoOpen(value: boolean) { autoOpenProperties = value; },
+        setCanAutoReveal(value: boolean) { canAutoRevealProperties = value; },
         async setActiveWebview(viewType: string, staleEditor = false) {
             host.window.tabGroups.activeTabGroup.activeTab.input = new TabInputWebview(viewType);
             if (!staleEditor) { host.window.activeTextEditor = undefined; }
@@ -365,6 +365,24 @@ test('default properties can be disabled and unrelated YAML never opens them aut
     const other = Uri.file(path.join(h.root, 'config.yaml')); await fsp.writeFile(other.fsPath, 'name: Other app\n');
     await h.setActive(await h.openDocument(other)); assert.equal(h.panels.length, 0);
     await h.setActive(await h.openDocument(h.sourceUri)); assert.equal(h.panels.length, 1);
+});
+
+test('properties remain available without replacing the active Vanessa variables tab', async t => {
+    const h = await harness(t); h.setCanAutoReveal(false);
+    await h.setActive(undefined);
+    const source = await h.openDocument(h.sourceUri);
+    await h.setActive(source);
+    assert.equal(h.hiddenStates.at(-1), false);
+    assert.deepEqual(h.viewCommands, []);
+    const view = await h.open();
+    assert.equal(view.state().source.uri, h.sourceUri.toString());
+    assert.deepEqual(view.reveals, [{ preserveFocus: true }]);
+    view.visible = false;
+    await h.setActive(source);
+    assert.equal(view.reveals.length, 1);
+    h.setCanAutoReveal(true);
+    await h.setActive(source);
+    assert.equal(view.reveals.length, 2);
 });
 
 test('closing properties suppresses automatic reopen, and closing the last tab hides unpinned properties', async t => {

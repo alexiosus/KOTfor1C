@@ -12,7 +12,7 @@ type VariableNode = { scope: VanessaVariableScope; variable?: VanessaRuntimeVari
 
 /** Runtime values live only in this visible view, never workspace settings, YAML, or session snapshots. */
 export function registerVanessaVariableCommands(context: vscode.ExtensionContext, session: VanessaControlSession,
-    t: Translator = (message, ...args) => vscode.l10n.t(message, ...args)): void {
+    t: Translator = (message, ...args) => vscode.l10n.t(message, ...args)): () => boolean {
     const events = new vscode.EventEmitter<VariableNode | undefined>();
     const model = new VanessaVariablesPanelModel({
         snapshot: () => ({ generation: session.snapshot.generation, ready: session.snapshot.status === 'ready', busy: session.busy,
@@ -95,9 +95,8 @@ export function registerVanessaVariableCommands(context: vscode.ExtensionContext
         }),
         view.onDidChangeVisibility(event => { model.setVisible(event.visible); if (event.visible) { void model.refresh(); } render(); }),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables', () => report(async () => {
-            await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', true);
             await vscode.commands.executeCommand(`${VIEW}.focus`);
-            model.setVisible(true); await model.refresh(); render();
+            model.setVisible(view.visible); await model.refresh(); render();
         })),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables.refresh', () => report(() => model.refresh())),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables.set', (node?: VariableNode) => report(() => write(node))),
@@ -109,4 +108,5 @@ export function registerVanessaVariableCommands(context: vscode.ExtensionContext
     model.setVisible(view.visible);
     if (view.visible) { void model.refresh(); }
     render();
+    return () => view.visible;
 }

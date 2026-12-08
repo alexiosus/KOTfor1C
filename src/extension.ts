@@ -1013,7 +1013,7 @@ export async function activate(context: vscode.ExtensionContext) {
     phaseSwitcherProvider.attachVanessaManagedRunner(request => vanessaControl.runFeature(request), vanessaControl.applyCompiledSettings);
     registerVanessaClientCommands(context, vanessaControlSession, () => phaseSwitcherProvider.configureVanessaDebugClients(),
         async path => { await (await loadInfobaseManagerPanel()).open(path, true); });
-    registerVanessaVariableCommands(context, vanessaControlSession, uiTranslator);
+    const isVanessaVariablesVisible = registerVanessaVariableCommands(context, vanessaControlSession, uiTranslator);
     registerVanessaFormToolCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     registerVanessaSettingsCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     YamlParametersManager.getInstance(context).bindVanessaParametersSession(
@@ -1075,7 +1075,11 @@ export async function activate(context: vscode.ExtensionContext) {
     );
     let batchProcessingInProgress = false;
     let scenarioRepairCancellationSource: vscode.CancellationTokenSource | null = null;
-    const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, { renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field), onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata() }, uiTranslator);
+    const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, {
+        renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field),
+        onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata(),
+        canAutoReveal: () => !isVanessaVariablesVisible()
+    }, uiTranslator);
     const updateActiveScenarioContext = async (editor?: vscode.TextEditor) => {
         const document = editor?.document;
         const isScenario = !!(document && isScenarioYamlFile(document));

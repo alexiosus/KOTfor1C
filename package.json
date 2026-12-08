@@ -3085,6 +3085,11 @@
           "id": "kotTestToolkitPropertiesContainer",
           "title": "%view.scenarioProperties.title%",
           "icon": "$(settings-gear)"
+        },
+        {
+          "id": "kotTestToolkitVanessaVariablesContainer",
+          "title": "%view.vanessaVariables.title%",
+          "icon": "$(symbol-variable)"
         }
       ]
     },
@@ -3273,13 +3278,12 @@
           "name": "%view.scenarioProperties.title%",
           "initialSize": 3,
           "when": "!kotTestToolkit.testPropertiesHidden"
-        },
+        }
+      ],
+      "kotTestToolkitVanessaVariablesContainer": [
         {
           "id": "kotTestToolkit.vanessaVariables",
-          "name": "%view.vanessaVariables.title%",
-          "when": "!kotTestToolkit.testPropertiesHidden || kotTestToolkit.vanessaVariablesVisible",
-          "visibility": "collapsed",
-          "initialSize": 1
+          "name": "%view.vanessaVariables.title%"
         }
       ]
     },

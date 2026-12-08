@@ -106,8 +106,12 @@ test('Vanessa F11 applies to ready feature and YAML steps, preserving other file
     }
 });
 
-test('runtime variables start collapsed in the properties sidebar', () => {
-    const view = manifest.contributes.views.kotTestToolkitPropertiesContainer.find((item: any) => item.id === 'kotTestToolkit.vanessaVariables');
-    assert.equal(view.visibility, 'collapsed');
-    assert.equal(view.when, '!kotTestToolkit.testPropertiesHidden || kotTestToolkit.vanessaVariablesVisible');
+test('runtime variables have their own always available tab in the secondary sidebar', () => {
+    const container = 'kotTestToolkitVanessaVariablesContainer';
+    assert.ok(manifest.contributes.viewsContainers.secondarySidebar.some((item: any) => item.id === container));
+    assert.deepEqual(manifest.contributes.views.kotTestToolkitPropertiesContainer.map((item: any) => item.id), ['kotTestToolkit.scenarioProperties']);
+    const [view] = manifest.contributes.views[container];
+    assert.equal(view.id, 'kotTestToolkit.vanessaVariables');
+    assert.equal(view.when, undefined);
+    assert.notEqual(view.visibility, 'collapsed');
 });

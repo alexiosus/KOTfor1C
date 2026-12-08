@@ -2,7 +2,7 @@ import { kotWorkspace, kotWindow } from './kotInteraction';
 import { editorActionsAreEnabled } from './editorActionControls';
 import * as vscode from 'vscode';
 import { ScenarioYamlEditor, ScenarioYamlFoldingProvider } from './scenarioYamlEditor';
-import { ScenarioPropertiesPanel } from './scenarioPropertiesPanel';
+import { ScenarioPropertiesPanel, type ScenarioPropertiesPanelOptions } from './scenarioPropertiesPanel';
 import { createScenarioPropertiesActions, type ScenarioPropertiesActionOptions } from './scenarioPropertiesActions';
 import { isScenarioYamlFile, isProcessYamlFile } from './yamlValidator';
 import type { Translator } from './localization';
@@ -14,11 +14,14 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 export const SCENARIO_PROPERTIES_EDITOR_COMMAND = 'kotTestToolkit.openScenarioEditor';
 
 export function registerScenarioPropertiesEditor(context: vscode.ExtensionContext,
-    options: ScenarioPropertiesActionOptions, translate?: Translator
+    options: ScenarioPropertiesActionOptions & Pick<ScenarioPropertiesPanelOptions, 'canAutoReveal'>, translate?: Translator
 ): { textEditor: ScenarioYamlEditor; panel: ScenarioPropertiesPanel } {
     const t: Translator = translate ?? ((message, ...args) => vscode.l10n.t(message, ...args));
     const textEditor = new ScenarioYamlEditor();
-    const panel = new ScenarioPropertiesPanel(context, textEditor, { translate: t, runAction: createScenarioPropertiesActions(context, textEditor, options), onDisplayOrderChanged: options.onDisplayOrderChanged });
+    const panel = new ScenarioPropertiesPanel(context, textEditor, {
+        translate: t, runAction: createScenarioPropertiesActions(context, textEditor, options),
+        onDisplayOrderChanged: options.onDisplayOrderChanged, canAutoReveal: options.canAutoReveal
+    });
     context.subscriptions.push(vscode.languages.registerFoldingRangeProvider([
         { pattern: '**/*.yaml', scheme: 'file' }, { pattern: '**/*.yml', scheme: 'file' }
     ], new ScenarioYamlFoldingProvider()));

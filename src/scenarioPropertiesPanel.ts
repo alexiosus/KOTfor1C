@@ -35,6 +35,7 @@ const protocol = require('../media/scenarioPropertiesProtocol.js') as {
 
 export interface ScenarioPropertiesPanelOptions {
     onDisplayOrderChanged?(): Promise<void>;
+    canAutoReveal?(): boolean;
     context?: vscode.ExtensionContext;
     translate?: Translator;
     runAction: ScenarioPropertiesHost['runAction'];
@@ -342,7 +343,8 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     private get currentSourceUri(): string | undefined { return this.feature?.currentSourceUri ?? this.session.currentSourceUri; }
     private get pinned(): boolean { return this.feature?.currentSourceUri ? this.feature.pinned : this.session.pinned; }
 
-    constructor(private readonly context: vscode.ExtensionContext, private readonly textEditor: ScenarioYamlEditor, options: ScenarioPropertiesPanelOptions) {
+    constructor(private readonly context: vscode.ExtensionContext, private readonly textEditor: ScenarioYamlEditor,
+        private readonly options: ScenarioPropertiesPanelOptions) {
         this.t = options.translate ?? ((message, ...args) => vscode.l10n.t(message, ...args));
         this.labels = Object.fromEntries(Object.entries(protocol.DEFAULT_LABELS).map(([key, value]) => [key, this.t(value)]));
         this.host = createScenarioPropertiesHost({ ...options, context });
@@ -555,6 +557,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
                 if (!this.currentSourceUri) { await this.hideUnbound(); return; }
                 if (this.panel?.visible && !this.viewHidden || !autoOpen) { return; }
                 await this.setViewHidden(false);
+                if (this.options.canAutoReveal?.() === false) { return; }
                 await this.ensurePanel();
                 if (!this.isActiveVisibleEditor(editor)) { return; }
                 this.panel?.show(true);
@@ -565,9 +568,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
 
     private async setViewHidden(hidden: boolean): Promise<void> {
         if (this.viewHidden === hidden) { return; }
-        if (hidden) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', false); }
         await vscode.commands.executeCommand('setContext', 'kotTestToolkit.testPropertiesHidden', hidden);
-        if (!hidden) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', false); }
         this.viewHidden = hidden;
     }
 
