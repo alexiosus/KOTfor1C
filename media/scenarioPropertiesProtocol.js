@@ -22,6 +22,7 @@
         openScenario: 'Open scenario', renameScenario: 'Rename scenario', noLaunchJson: 'No launch JSON selected.',
         compiledFeature: 'Compiled SPPR feature', spprMainScenario: 'SPPR main scenario', spprNestedScenario: 'SPPR nested scenario',
         standaloneFeature: 'Standalone feature', exportScenario: 'Exported scenario', spprSource: 'SPPR source', runScenario: 'Run scenario from the start',
+        applyCompiledSettings: 'Apply built test settings to Vanessa…',
         scenario: 'Scenario', process: 'Process', test: 'Run settings', processTest: 'Process settings',
         empty: 'Open a YAML scenario, process or feature to edit its properties.', noRecords: 'No records', noSettings: 'No linked run settings.',
         selectSettings: 'Run settings file', createSettings: 'Create run settings', save: 'Save test',

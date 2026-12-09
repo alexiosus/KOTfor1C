@@ -75,9 +75,10 @@ export function prepareVanessaYamlTrial(source: VanessaFeatureDocument, definiti
         throw new Error('This is not a uniquely resolved ordinary Vanessa step. Compile nested, exported or user-defined calls first.');
     }
     const argumentText = [...resolution.match.arguments.map(argument => argument.value), ...lines.slice(1).filter(text => !/^\s*(?:"""|```)/u.test(text))];
+    const numericDate = /^\s*\d{1,2}\s*\/\s*\d{1,2}\s*\/\s*\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[AP]M)?)?\s*$/iu;
     // A runtime fragment has a different directory. Never silently reinterpret a file reference.
     if (/(?:\b(?:files?|folder|directory|path|attachment|image|picture)\b|файл|каталог|путь|папк|вложени|картин|изображени)/iu.test(resolution.match.definition.template) ||
-        argumentText.some(value => /[/\\]|(?:^|[\s"'|])[^\s"'|]+\.[a-zа-я][a-zа-я0-9]{0,11}(?=$|[\s"'|])/iu.test(value))) {
+        argumentText.some(value => !numericDate.test(value) && /[/\\]|(?:^|[\s"'|])[^\s"'|]+\.[a-zа-я][a-zа-я0-9]{0,11}(?=$|[\s"'|])/iu.test(value))) {
         throw new Error('File and attachment arguments require a compiler build before a step trial.');
     }
     const indentation = indentationColumns(body.lines[line]);

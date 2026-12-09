@@ -153,12 +153,6 @@
             "description": "%config.autoCollapseOnOpen.description%",
             "order": 1
           },
-          "kotTestToolkit.editor.autoOpenTestProperties": {
-            "type": "boolean",
-            "default": true,
-            "description": "%config.editor.autoOpenTestProperties.description%",
-            "order": 1.5
-          },
           "kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml": {
             "type": "boolean",
             "default": true,
@@ -1635,6 +1629,13 @@
         "enablement": "resourceExtname == .feature && resourceScheme == file && !inDebugMode"
       },
       {
+        "command": "kotTestToolkit.vanessaControl.applyCompiledSettings",
+        "title": "%cmd.vanessaControl.applyCompiledSettings.title%",
+        "category": "%cmd.category%",
+        "icon": "$(settings-gear)",
+        "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
+      },
+      {
         "command": "kotTestToolkit.editorMenu.vanessaControl.oneStep",
         "title": "%cmd.vanessaControl.oneStep.title%",
         "enablement": "!inDebugMode"
@@ -1648,6 +1649,12 @@
         "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
         "title": "%cmd.vanessaControl.runScenario.title%",
         "enablement": "!inDebugMode"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
+        "title": "%cmd.vanessaControl.applyCompiledSettings.title%",
+        "icon": "$(settings-gear)",
+        "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
       },
       {
         "command": "kotTestToolkit.vanessaControl.toggleBreakpoint",
@@ -2392,12 +2399,8 @@
           "group": "1_agent@2"
         },
         {
-          "command": "kotTestToolkit.openConfigurationDiffReport",
-          "group": "2_saved@1"
-        },
-        {
-          "command": "kotTestToolkit.openTestReviewReport",
-          "group": "2_saved@2"
+          "command": "kotTestToolkit.agent.approveRepair",
+          "group": "1_agent@3"
         }
       ],
       "explorer/context": [
@@ -2831,6 +2834,10 @@
           "when": "false"
         },
         {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
+          "when": "false"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
           "when": "false"
         },
@@ -2951,6 +2958,11 @@
           "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
           "when": "resourceExtname == .feature && resourceScheme == file",
           "group": "01_execution@4"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
+          "when": "kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file",
+          "group": "01_execution@5"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.runSelection",
@@ -3276,8 +3288,7 @@
           "type": "webview",
           "id": "kotTestToolkit.scenarioProperties",
           "name": "%view.scenarioProperties.title%",
-          "initialSize": 3,
-          "when": "!kotTestToolkit.testPropertiesHidden"
+          "initialSize": 3
         }
       ],
       "kotTestToolkitVanessaVariablesContainer": [

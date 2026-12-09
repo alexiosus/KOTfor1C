@@ -38,20 +38,6 @@
 true
 ```
 
-### Открывать свойства выбранного теста
-
-`kotTestToolkit.editor.autoOpenTestProperties`
-
-Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT. Фокус остаётся в редакторе.
-
-Тип: `"boolean"`. Область: `window`.
-
-Значение по умолчанию:
-
-```json
-true
-```
-
 ### Редактировать текст YAML как Gherkin
 
 `kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml`

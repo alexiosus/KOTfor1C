@@ -19,7 +19,6 @@ import { parseProjectMetadataSidecar, projectEntityKey } from './projectLibraryS
 import { assertProjectMetadataSaved, persistProjectMetadata, projectLibraryEnvironment } from './projectLibraryIntegration';
 import type { ScenarioYamlEditor } from './scenarioYamlEditor';
 import { onDidChangeScenarioScanRoot } from './scenarioScanRoot';
-import { isCompilerYamlFile } from './yamlValidator';
 import { ScenarioPropertiesAttachments } from './scenarioPropertiesAttachments';
 import type { ScenarioFilesService } from './scenarioFilesService';
 import { onDidConvertScenarioFormat } from './spprScenarioFiles.js';
@@ -35,7 +34,6 @@ const protocol = require('../media/scenarioPropertiesProtocol.js') as {
 
 export interface ScenarioPropertiesPanelOptions {
     onDisplayOrderChanged?(): Promise<void>;
-    canAutoReveal?(): boolean;
     context?: vscode.ExtensionContext;
     translate?: Translator;
     runAction: ScenarioPropertiesHost['runAction'];
@@ -334,7 +332,6 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     private unavailable?: string;
     private disposed = false;
     private closedByUser = false;
-    private viewHidden = false;
     private followedEditorUri?: string;
     private library?: PropertiesLibrarySupport;
     private feature?: FeaturePropertiesController;
@@ -416,9 +413,6 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.rootsChanged()),
             workspaceSettings.onDidChangeConfiguration(event => {
                 if (event.affectsConfiguration('kotTestToolkit')) { this.rootsChanged(); }
-                if (event.affectsConfiguration('kotTestToolkit.editor.autoOpenTestProperties')) {
-                    void this.handleActiveEditor(vscode.window.activeTextEditor);
-                }
             })
         );
         if (vscode.window.tabGroups?.onDidChangeTabs) {
@@ -432,13 +426,11 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
             }));
         }
         context.subscriptions.push(this);
-        void this.handleActiveEditor(vscode.window.activeTextEditor);
     }
 
     open(source?: vscode.Uri): Promise<void> {
         return this.queue(async () => {
             this.closedByUser = false;
-            await this.setViewHidden(false);
             try {
                 const active = vscode.window.activeTextEditor?.document.uri;
                 const target = source ?? active ?? (this.currentSourceUri ? vscode.Uri.parse(this.currentSourceUri, true) : undefined);
@@ -463,7 +455,8 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     close(): Promise<void> {
         return this.queue(async () => {
             this.closedByUser = true;
-            await this.hideUnbound();
+            await this.clearUnbound();
+            if (this.panel?.visible) { await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar'); }
         });
     }
 
@@ -534,52 +527,30 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
 
     private handleActiveEditor(editor: vscode.TextEditor | undefined): Promise<void> {
         return this.queue(async () => {
-            if (this.closedByUser || this.pinned || editor !== vscode.window.activeTextEditor) { return; }
+            if (!this.panel || this.closedByUser || this.pinned || editor !== vscode.window.activeTextEditor) { return; }
             const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input;
             const webviewTab = typeof vscode.TabInputWebview === 'function' && input instanceof vscode.TabInputWebview;
             if (!editor || !this.isActiveVisibleEditor(editor) || webviewTab) {
                 if (editor?.document.isClosed || webviewTab ||
                     !vscode.window.visibleTextEditors.some(visible => !visible.document.isClosed && visible.document.uri.toString() === (this.followedEditorUri ?? this.currentSourceUri))) {
-                    await this.hideUnbound();
+                    await this.clearUnbound();
                 }
                 return;
             }
-            const document = editor.document;
-            const eligible = document.uri.scheme === 'file' && !document.isUntitled
-                && /\.(?:ya?ml|feature)$/iu.test(document.uri.fsPath)
-                && (/\.feature$/iu.test(document.uri.fsPath) || isCompilerYamlFile(document) || /\.ya?ml\.kot\.yml$/iu.test(document.uri.fsPath));
-            if (!eligible && !this.panel) { return; }
-            const autoOpen = workspaceSettings.getConfiguration('kotTestToolkit', document.uri).get<boolean>('editor.autoOpenTestProperties', true) !== false;
-            if (!this.panel && !autoOpen) { return; }
             try {
                 await this.follow(editor);
-                if (!this.isActiveVisibleEditor(editor)) { return; }
-                if (!this.currentSourceUri) { await this.hideUnbound(); return; }
-                if (this.panel?.visible && !this.viewHidden || !autoOpen) { return; }
-                await this.setViewHidden(false);
-                if (this.options.canAutoReveal?.() === false) { return; }
-                await this.ensurePanel();
-                if (!this.isActiveVisibleEditor(editor)) { return; }
-                this.panel?.show(true);
-                if (this.pendingMessages === 0) { await this.post(); }
-            } catch (reason) { console.error('[ScenarioProperties] Could not open the default properties view:', reason); }
+                if (this.isActiveVisibleEditor(editor) && !this.currentSourceUri) { await this.clearUnbound(); }
+            } catch (reason) { console.error('[ScenarioProperties] Could not follow the active editor:', reason); }
         });
     }
 
-    private async setViewHidden(hidden: boolean): Promise<void> {
-        if (this.viewHidden === hidden) { return; }
-        await vscode.commands.executeCommand('setContext', 'kotTestToolkit.testPropertiesHidden', hidden);
-        this.viewHidden = hidden;
-    }
-
-    private async hideUnbound(): Promise<void> {
+    private async clearUnbound(): Promise<void> {
         this.unavailable = undefined;
         this.followedEditorUri = undefined;
         this.clearWatchers();
         this.feature?.clear();
         await this.session.clear();
         await this.post();
-        await this.setViewHidden(true);
     }
 
     private async bind(source: vscode.Uri, openText: boolean, complete = false): Promise<void> {
@@ -697,7 +668,14 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
                 this.panelDisposables.splice(0).forEach(value => value.dispose());
             }),
             panel.onDidChangeVisibility(() => {
-                if (panel.visible) { void this.queue(async () => { await this.follow(vscode.window.activeTextEditor); await this.post(); }); }
+                if (panel.visible) {
+                    void this.queue(async () => {
+                        if (this.panel !== panel || !panel.visible) { return; }
+                        this.closedByUser = false;
+                        await this.follow(vscode.window.activeTextEditor);
+                        await this.post();
+                    });
+                }
             })
         );
         const nonce = randomBytes(16).toString('hex');

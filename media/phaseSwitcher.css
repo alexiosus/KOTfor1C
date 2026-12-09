@@ -1929,18 +1929,21 @@ label.checkbox-item {
     white-space: nowrap;
 }
 
-.scenario-resource-actions {
-    display: inline-flex;
+.kot-tree-row > .scenario-resource-actions {
+    display: none;
     flex: 0 0 auto;
     gap: 2px;
-    opacity: 0;
-    pointer-events: none;
 }
 
-.scenario-resource-row:hover .scenario-resource-actions,
-.scenario-resource-row:focus-within .scenario-resource-actions {
-    opacity: 1;
-    pointer-events: auto;
+.kot-tree-row:hover > .scenario-resource-actions:not(:empty),
+.kot-tree-row:focus-visible > .scenario-resource-actions:not(:empty),
+.kot-tree-row:has(:focus-visible) > .scenario-resource-actions:not(:empty),
+.kot-tree-row > .scenario-resource-actions:has(> .scenario-run-progress) {
+    display: inline-flex;
+}
+
+.kot-tree-row:not(:hover):not(:focus-visible):not(:has(:focus-visible)) > .scenario-resource-actions > button {
+    display: none;
 }
 
 .scenario-resource-reveal-btn {

@@ -9,16 +9,23 @@ import { VanessaManagedRun } from '../src/vanessaControlManagedRun';
 import { VanessaControlSession } from '../src/vanessaControlSession';
 import * as controlLease from '../src/vanessaControlLease';
 import * as runtimeSettings from '../src/vanessaControlSettings';
+import * as settingsImport from '../src/vanessaControlSettingsImport';
+import { VanessaRuntimeVariables } from '../src/vanessaControlVariables';
+import * as redaction from '../src/vanessaControlRedaction';
 
 function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAttach = true,
     startupOptions: { autoStart?: boolean; canAutoStart?: boolean; trusted?: boolean; recoveredLog?: string; useCurrent?: boolean;
-        useTestJson?: boolean; confirmSettings?: boolean; editAfterRun?: boolean;
+        useTestJson?: boolean; supportsTestJson?: boolean; confirmSettings?: boolean; editAfterRun?: boolean; skippedSetting?: string;
+        settingsSelection?: { settings: boolean; globals: boolean }; failVariable?: string; typedVariables?: boolean; changedCollection?: boolean;
         legacyRun?: { file: string; text: string; readClients(): Promise<void>; calls: Array<{ name: string; args: Record<string, unknown> }> } } = {}) {
     const legacy = startupOptions.legacyRun;
-    const liveVersion = legacy ? '1.2.043.45' : startupOptions.useTestJson ? '1.2.043.47' : undefined;
+    const liveVersion = legacy ? '1.2.043.45' : startupOptions.supportsTestJson || startupOptions.useTestJson ? '1.2.043.47' : undefined;
     const tools = liveVersion ? JSON.parse(fs.readFileSync(`test/fixtures/vanessa-control/${liveVersion}/tools.live.json`, 'utf8')).tools
         : [{ name: 'get_vanessa_automation_state', inputSchema: { type: 'object', properties: {} } },
         { name: 'get_editor_state', inputSchema: { type: 'object', properties: { includeContent: { type: 'boolean' } } } }];
+    if (startupOptions.typedVariables) {
+        tools.find((tool: { name: string }) => tool.name === 'manage_variables').inputSchema.properties.value.type = ['string', 'number', 'boolean'];
+    }
     const commands = new Map<string, () => Promise<unknown>>(); const inspected: string[] = []; const attached: string[] = [];
     const state = new Map<string, unknown>(); const prompts: unknown[][] = []; const errors: string[] = [];
     const contexts = new Map<string, unknown>();
@@ -29,8 +36,15 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
     const listeners: Array<(snapshot: unknown) => void> = [];
     const subscriptions: Array<{ dispose(): void }> = []; let launches = 0; let trusted = startupOptions.trusted !== false; let informationPrompts = 0;
     const settingsCalls: Record<string, unknown>[] = [];
+    const variableWrites: Record<string, unknown>[] = [];
+    const restoreWarnings: Array<{ message: string; detail?: string }> = [];
     const runEvents: string[] = [];
     const sessionChoices: string[][] = [];
+    const reportColumns: Array<number | undefined> = [];
+    const settingsReports: runtimeSettings.VanessaSettingsReply[] = [];
+    const globalsReports: Array<settingsImport.VanessaGlobalsReview | undefined> = [];
+    const globalValues = new Map<string, string>();
+    const globalsAtRun: Array<Record<string, string>> = [];
     const settingPath = 'RunningScripts.stoponerror';
     let settingValue = 'false'; let revision = 1;
     const restoreOffers: Array<{ message: string; choose(answer: string): void }> = [];
@@ -59,6 +73,7 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
         ownedBreakpointsForSource() { return []; }
         async run() {
             runEvents.push(`run with ${settingValue}`);
+            globalsAtRun.push(Object.fromEntries(globalValues));
             if (startupOptions.editAfterRun) { settingValue = 'newer value'; }
             this.snapshot.execution = { status: 'passed' };
         }
@@ -70,10 +85,31 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
                 if (action === 'set') { assert.equal(args.expected_current_value, settingValue); settingValue = String(args.value); revision++; }
                 if (action === 'apply' && !dryRun) { settingValue = 'true'; revision++; }
                 const changed = action === 'list' ? [] : [settingPath];
-                return { content: [{ type: 'text', text: JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [],
-                    out_of_scope: [], changed, applied: changed, dry_run: dryRun,
-                    items: [{ key: 'stoponerror', path: settingPath, current: settingValue, current_present: true, settable: true, type: 'boolean' }] }) }] };
+                if (action === 'apply' && startupOptions.changedCollection) { changed.push('Libraries'); }
+                const parameters = action === 'apply' ? JSON.parse(String(args.parameters_json)) : {};
+                const skipped = startupOptions.skippedSetting;
+                const ignored = skipped && Object.hasOwn(parameters, skipped) ? [{ key: skipped, message: 'Enabling setting is disabled.' }] : [];
+                return { content: [{ type: 'text', text: JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored,
+                    out_of_scope: Object.hasOwn(parameters, 'GlobalVars') ? ['GlobalVars'] : [], changed, applied: changed, dry_run: dryRun,
+                    items: [{ key: 'stoponerror', path: settingPath, synonym: 'Stop on error', current: settingValue, current_present: true, settable: true, type: 'boolean' },
+                        { key: 'Libraries', path: 'Libraries', synonym: 'Library directories', current: settingValue === 'true' ? 'new' : 'old',
+                            current_present: true, settable: true, type: 'array' }] }) }] };
             }));
+        }
+        async withVariableControl<T>(work: (variables: VanessaRuntimeVariables) => Promise<T>, current: () => boolean) {
+            return work(new VanessaRuntimeVariables({ isCurrent: current, valueTypes: this.snapshot.capabilities?.variablesWrite.valueTypes, request: async args => {
+                if (args.action === 'set') {
+                    assert.equal(args.is_global, true);
+                    if (args.name === startupOptions.failVariable) { throw new Error('Rejected variable'); }
+                    variableWrites.push({ ...args });
+                    const value = args.value === false ? 'Нет' : String(args.value);
+                    globalValues.set(String(args.name), value);
+                    return { content: [{ type: 'text', text: `# Переменная установлена\n\n- Имя: ${args.name}\n- Значение: ${value}` }] };
+                }
+                const rows = [...globalValues].map(([name, value]) => `- \`${name}\` = ${value}`);
+                const text = ['# Переменные контекста', '## Сохраняемый контекст ($$var$$)', ...(rows.length ? rows : ['Переменных нет.'])].join('\n');
+                return { content: [{ type: 'text', text }] };
+            } }));
         }
     }
     class Transport {
@@ -120,6 +156,7 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
             } }; }
             if (name === './kotInteraction') { return nativeInteraction; }
             if (name === 'vscode') { return { l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/gu, (_token, index) => String(args[Number(index)])) }, StatusBarAlignment: { Left: 1 }, ProgressLocation: { Notification: 1 }, TabInputText: TextTabInput,
+                ViewColumn: { One: 1, Two: 2 },
                 workspace: { get isTrusted() { return trusted; }, getConfiguration: () => ({ get: (key: string, fallback: unknown) => key === 'autoAttach' ? autoAttach : key === 'autoStart' ? startupOptions.autoStart ?? false : fallback }) },
                 env: { clipboard: { writeText: async (value: string) => { clipboard.push(value); } } },
                 window: { createStatusBarItem: () => status,
@@ -138,23 +175,38 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
                         }
                         if (typeof options === 'object') { sessionChoices.push(actions); }
                         if (startupOptions.useTestJson && actions.includes('Apply test JSON to this session…')) { return 'Apply test JSON to this session…'; }
-                        return startupOptions.useCurrent ? actions[0] : undefined;
+                        return startupOptions.useCurrent && actions.includes('Run with current session settings') ? 'Run with current session settings' : undefined;
                     },
-                    showWarningMessage: () => undefined,
+                    showWarningMessage: (message: string, options?: string | { detail: string }) => {
+                        if (options === 'Details') { restoreWarnings.push({ message }); return options; }
+                        if (typeof options === 'object') { restoreWarnings.push({ message, detail: options.detail }); }
+                        return undefined;
+                    },
                     withProgress: async (options: { title: string }, work: (progress: unknown, token: unknown) => Promise<unknown>) => { progressTitles.push(options.title); return work({}, { onCancellationRequested: noop, isCancellationRequested: false }); } },
                 commands: { registerCommand: (name: string, handler: () => Promise<unknown>) => { commands.set(name, handler); return noop(); },
                     executeCommand: async (command: string, key: string, value: unknown) => { if (command === 'setContext') { contexts.set(key, value); } } } }; }
             if (name === './vanessaControlSession') { return { VanessaControlSession: legacy ? VanessaControlSession : Session }; }
             if (name === './vanessaControlTransport') { return { VanessaControlHttpTransport: Transport }; }
             if (name === './vanessaControlProtocol') { return { assessVanessaControlCapabilities, normalizeVanessaControlEndpoint, sameVanessaFeaturePath }; }
+            if (name === './vanessaControlRedaction') { return redaction; }
             if (name === './vanessaControlReadiness') { return { awaitVanessaControlReady: async (attach: () => Promise<unknown>) => attach() }; }
             if (name === './vanessaControlLease') { return controlLease; }
             if (name === 'node:net') { return { createServer: () => ({ once() {}, listen(_port: number, _host: string, ready: () => void) { ready(); }, address: () => ({ port: 8888 }), close(done: () => void) { done(); } }) }; }
             if (name === './vanessaControlManagedRun') { return { VanessaManagedRun }; }
             if (name === './vanessaControlSettings') { return runtimeSettings; }
+            if (name === './vanessaControlSettingsImport') { return settingsImport; }
             if (name === './vanessaControlSettingsReport') { return { VanessaSettingsReport: class {
-                async confirm() { runEvents.push('confirm preview'); return startupOptions.confirmSettings !== false; }
-                show() {}
+                async select(preview: runtimeSettings.VanessaSettingsReply, _items: unknown, _current: unknown,
+                    options: { settings: boolean; globals?: settingsImport.VanessaGlobalsReview }, _label: unknown, column?: number) {
+                    settingsReports.push(preview); globalsReports.push(options.globals);
+                    reportColumns.push(column); runEvents.push('confirm preview');
+                    if (startupOptions.confirmSettings === false) { return; }
+                    return startupOptions.settingsSelection ?? { settings: options.settings, globals: !!options.globals?.changed.length };
+                }
+                show(result: runtimeSettings.VanessaSettingsReply, _items: unknown, _phase: unknown, _label: unknown, _column: unknown,
+                    options?: { globals?: settingsImport.VanessaGlobalsReview }) {
+                    settingsReports.push(result); globalsReports.push(options?.globals);
+                }
                 unconfirmed() { runEvents.push('unconfirmed'); }
                 dispose() {}
             } }; }
@@ -169,14 +221,16 @@ function harness(live: readonly string[], candidatePorts = [6000, 7000], autoAtt
     const register = module.exports.registerVanessaControl as (...args: unknown[]) => { ensureConnected(): Promise<boolean>; ensureAgentConnected(): Promise<boolean>;
         manager(action: 'list' | 'connect' | 'start', endpoint?: string): Promise<unknown>;
         runLogPath(): string | undefined; session: Session; runFeature(request: Parameters<VanessaManagedRun['run']>[0]): ReturnType<VanessaManagedRun['run']>;
-        applyCompiledSettings(source: { parameters: string; basePath: string }, isCurrent: () => boolean, filePath: string): Promise<void> };
+        applyCompiledSettings(source: { parameters: string; basePath: string }, isCurrent: () => boolean, filePath: string): Promise<void>;
+        prepareCompiledRunSettings(source: { parameters: string; basePath: string }, isCurrent: () => boolean, filePath: string, sourceColumn?: number):
+            Promise<{ proceed: boolean; applied?: boolean; offerRestore?: () => void }> };
     const control = register({ subscriptions, workspaceState: { get: (key: string, fallback: unknown) => state.get(key) ?? fallback,
         update: async (key: string, value: unknown) => { state.set(key, value); } }, secrets: { get: async () => undefined } },
     { managedRunLog: (port: number) => port === 8888 ? '/own/manager.log' : undefined,
         attachedRunLog: async () => startupOptions.recoveredLog, trackRun: (file: string, log?: string) => { tracked.push({ file, log }); return async () => {}; },
         launch: async () => { launches++; return true; }, canAutoStart: () => startupOptions.canAutoStart !== false });
     return { ...control, prompts, inspected, attached, errors, state, contexts, commands, status, tracked, progressTitles,
-        settingsCalls, runEvents, sessionChoices, restoreOffers, focused, clipboard,
+        settingsCalls, variableWrites, runEvents, sessionChoices, reportColumns, settingsReports, globalsReports, globalValues, globalsAtRun, restoreOffers, restoreWarnings, focused, clipboard,
         chooseRestore: () => restoreOffers.at(-1)!.choose('Restore previous settings'),
         closeTab: (closed: string, remaining: string[][] = []) => {
             openTabs = remaining.map(group => group.map(tab));
@@ -245,24 +299,134 @@ test('a compiled test applies its JSON in .47 and can restore confirmed values a
             await new Promise(resolve => setImmediate(resolve));
             assert.equal(h.setting(), editAfterRun ? 'newer value' : 'false');
             assert.equal(h.settingsCalls.some(call => call.action === 'set'), !editAfterRun);
+            if (editAfterRun) { assert.match(h.restoreWarnings[1].detail!, /Stop on error — The value changed after the test settings were applied/u); }
         } finally { h.dispose(); }
     }
 });
 
 test('compiled settings can be applied to the existing session without running a feature', async () => {
-    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true });
+    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true, skippedSetting: 'КаталогВыгрузкиСППР' });
     try {
-        const source = { parameters: '{"stoponerror":true,"ExecuteScenarios":true}', basePath: 'C:/Own' };
+        const vaParams = { stoponerror: true, ИмяСборки: 'Example', КаталогВыгрузкиСППР: './results',
+            СоздаватьПодкаталогВКаталогеAllureДляЭтойСборки: true,
+            КлиентыТестирования: [{ ПутьКИнфобазе: 'client base' }] };
+        const source = { parameters: JSON.stringify({ ...vaParams, СценарийНаименование: 'Scenario', кодпроцесса: '42',
+            НастройкиСценарияНаименование: 'Test settings', БазаID: 'base-id', Ответственный: 'Owner',
+            НесколькоСценариевВОдномФайле: true, ПутьКИнфобазе: 'manager base', ExecuteScenarios: true,
+            ВыполнятьШагиАсинхронно: 'Ложь', GlobalVars: { Ответственный: 'Variable', NumberValue: 5 } }), basePath: 'C:/Own' };
         await h.applyCompiledSettings(source, () => true, 'own.feature');
         assert.equal(h.settingsCalls.length, 0);
         assert.equal(await h.ensureConnected(), true);
         await h.applyCompiledSettings(source, () => true, 'own.feature');
         assert.deepEqual(h.runEvents, ['confirm preview']);
         const applies = h.settingsCalls.filter(call => call.action === 'apply');
-        assert.deepEqual(applies.map(call => [call.dry_run, call.preserve_ci_flags, call.parameters_json]),
-            [[true, true, '{"stoponerror":true}'], [false, true, '{"stoponerror":true}']]);
+        const expectedParameters = { ...vaParams, ВыполнятьШагиАсинхронно: 'Ложь' };
+        assert.deepEqual(applies.map(call => [call.dry_run, call.preserve_ci_flags, JSON.parse(String(call.parameters_json))]),
+            [[true, true, expectedParameters], [false, true, expectedParameters]]);
+        assert.equal(h.settingsReports.length, 2);
+        for (const report of h.settingsReports) {
+            assert.deepEqual(report.ignored, [{ key: 'КаталогВыгрузкиСППР', message: 'Enabling setting is disabled.' }]);
+            assert.deepEqual(Array.from(report.out_of_scope), ['ПутьКИнфобазе', 'ExecuteScenarios']);
+        }
+        assert.deepEqual(h.globalsReports.map(report => report?.changed), [['Ответственный'], ['Ответственный']]);
+        assert.deepEqual(h.globalsReports.map(report => report?.skipped), [['NumberValue'], ['NumberValue']]);
+        assert.deepEqual(Object.fromEntries(h.globalValues), { Ответственный: 'Variable' });
         assert.equal(h.setting(), 'true');
     } finally { h.dispose(); }
+});
+
+test('partial restoration names the setting skipped during snapshot capture', async () => {
+    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true, changedCollection: true });
+    try {
+        await h.ensureConnected();
+        assert.equal(await h.runFeature({ filePath: 'own.feature', sourceText: 'own', isCurrent: () => true,
+            settings: { parameters: '{"stoponerror":true,"Libraries":["test"]}', basePath: '/own' }, launch: async () => false }), 'passed');
+        h.chooseRestore();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.restoreWarnings[0].message, 'Restored 1 of 2 changed Vanessa settings.');
+        assert.match(h.restoreWarnings[1].detail!, /Library directories — KOT cannot restore this type of setting through MCP/u);
+        assert.doesNotMatch(h.restoreWarnings[1].detail!, /Stop on error|\bold\b|\bnew\b/u);
+    } finally { h.dispose(); }
+});
+
+test('compiled settings use the advertised typed variable schema and write matching display values with their JSON types', async () => {
+    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true, typedVariables: true });
+    try {
+        await h.ensureConnected();
+        h.globalValues.set('Count', '2');
+        h.globalValues.set('Text', '2');
+        await h.applyCompiledSettings({ parameters: '{"GlobalVars":{"Count":2,"Flag":false,"Text":"2","Unsafe":9007199254740993,"Array":[]}}', basePath: '/own' },
+            () => true, 'own.feature');
+        assert.deepEqual(h.variableWrites.map(row => [row.name, row.value]), [['Count', 2], ['Flag', false], ['Text', '2']]);
+        assert.deepEqual(h.globalsReports.map(report => report?.changed), [['Count', 'Flag', 'Text'], ['Count', 'Flag', 'Text']]);
+        assert.deepEqual(h.globalsReports.map(report => report?.skipped), [['Unsafe', 'Array'], ['Unsafe', 'Array']]);
+    } finally { h.dispose(); }
+});
+
+test('the selected groups control writes before starting the test', async () => {
+    for (const settingsSelection of [{ settings: false, globals: true }, { settings: true, globals: false }]) {
+        const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true, settingsSelection });
+        try {
+            await h.ensureConnected();
+            h.globalValues.set('Customer', 'previous');
+            const outcome = await h.runFeature({ filePath: 'own.feature', sourceText: 'own', isCurrent: () => true, configurationKey: 'own',
+                settings: { parameters: '{"stoponerror":true,"GlobalVars":{"Customer":"selected"}}', basePath: '/own' }, launch: async () => false });
+            assert.equal(outcome, 'passed');
+            assert.equal(h.settingsCalls.some(call => call.action === 'apply' && call.dry_run === false), settingsSelection.settings);
+            assert.deepEqual(h.globalsAtRun, [{ Customer: settingsSelection.globals ? 'selected' : 'previous' }]);
+        } finally { h.dispose(); }
+    }
+});
+
+test('a failed variable write stops the run and retains the report of confirmed changes', async () => {
+    const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, { useTestJson: true, failVariable: 'Second' });
+    try {
+        await h.ensureConnected();
+        const outcome = await h.runFeature({ filePath: 'own.feature', sourceText: 'own', isCurrent: () => true, configurationKey: 'own',
+            settings: { parameters: '{"stoponerror":true,"GlobalVars":{"First":"one","Second":"two","Third":"three"}}', basePath: '/own' },
+            launch: async () => false });
+        assert.equal(outcome, 'cancelled');
+        assert.deepEqual(h.globalsAtRun, []);
+        assert.deepEqual(Object.fromEntries(h.globalValues), { First: 'one' });
+        assert.deepEqual(h.globalsReports.at(-1)?.changed, ['First']);
+        assert.equal(h.settingsReports.at(-1)?.ok, false);
+        assert.equal(h.restoreOffers.length, 1);
+        h.chooseRestore();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(h.setting(), 'false');
+        assert.deepEqual(Object.fromEntries(h.globalValues), { First: 'one' });
+    } finally { h.dispose(); }
+});
+
+test('explicit Vanessa async settings take precedence over the legacy SPPR spelling', () => {
+    for (const vaParams of [{ makestepsasync: false }, { RunningScripts: { makestepsasync: false } },
+        { ВыполнениеСценариев: { ВыполнятьШагиАсинхронно: false } }]) {
+        const { parameters } = runtimeSettings.prepareVanessaRunSettings(JSON.stringify({ ВыполнятьШагиАссинхронно: 'Истина', ...vaParams }));
+        assert.deepEqual(JSON.parse(parameters), vaParams);
+    }
+});
+
+test('a partial compiled run can use, apply or cancel settings without starting a new session', async () => {
+    for (const mode of ['current', 'apply', 'cancelPreview', 'cancel', 'unsupported'] as const) {
+        const h = harness(['http://127.0.0.1:6000/mcp'], [6000], true, {
+            supportsTestJson: mode !== 'unsupported', useCurrent: mode === 'current',
+            useTestJson: mode === 'apply' || mode === 'cancelPreview', confirmSettings: mode !== 'cancelPreview'
+        });
+        try {
+            assert.equal(await h.ensureConnected(), true);
+            const source = { parameters: '{"stoponerror":true}', basePath: 'C:/Own' };
+            const prepared = await h.prepareCompiledRunSettings(source, () => true, 'own.feature', 1);
+            assert.equal(prepared.proceed, ['current', 'apply', 'unsupported'].includes(mode));
+            assert.deepEqual(h.sessionChoices, mode === 'unsupported' ? [] : [['Apply test JSON to this session…', 'Run with current session settings']]);
+            assert.equal(h.launches(), 0);
+            assert.deepEqual(h.reportColumns, mode === 'apply' || mode === 'cancelPreview' ? [2] : []);
+            assert.equal(h.setting(), mode === 'apply' ? 'true' : 'false');
+            assert.equal(h.runEvents.some(event => event.startsWith('run with')), false);
+            assert.equal(h.restoreOffers.length, 0);
+            prepared.offerRestore?.();
+            assert.equal(h.restoreOffers.length, mode === 'apply' ? 1 : 0);
+        } finally { h.dispose(); }
+    }
 });
 
 test('closing the last tab for the compiled feature reoffers restoration and the Vanessa menu can restore it', async () => {

@@ -5,18 +5,22 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { VanessaRuntimeSettings, type VanessaSetting } from '../src/vanessaControlSettings';
+import * as settingsImport from '../src/vanessaControlSettingsImport';
+import * as runtimeVariables from '../src/vanessaControlVariables';
+import type { VanessaRuntimeVariables, VanessaVariableValue, VanessaVariableValueType } from '../src/vanessaControlVariables';
 import type { VanessaSettingsProfileSource } from '../src/vanessaControlSettingsCommands';
 import { applyAdditionalVanessaParameters } from '../src/vanessaLaunchJson';
 import { VANESSA_PARAMETER_CATALOG } from '../src/vanessaParameterCatalog.generated';
 
 function harness(action: string, options: { cancel?: boolean; changeSession?: boolean; previewError?: boolean; legacy?: boolean; readOnly?: boolean;
-    items?: readonly VanessaSetting[] } = {}) {
+    items?: readonly VanessaSetting[]; fileText?: string; liveGlobals?: boolean; globalsOnly?: boolean; valueTypes?: readonly VanessaVariableValueType[] } = {}) {
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const reports: unknown[] = []; const errors: string[] = []; const commands: unknown[][] = []; const menus: any[][] = [];
+    const globalWrites: Array<[string, VanessaVariableValue, string | undefined]> = [];
     let confirms = 0; let fileDialogs = 0;
     const snapshot = { generation: 1, status: 'ready', capabilities: {
         settingsRead: { supported: !options.legacy }, settingsWrite: { supported: !options.readOnly },
-        variablesRead: { supported: false }, variablesWrite: { supported: false }
+        variablesRead: { supported: !!options.liveGlobals }, variablesWrite: { supported: !!options.liveGlobals, valueTypes: options.valueTypes }
     } };
     const settings = new VanessaRuntimeSettings(async (tool, args) => {
         calls.push({ tool, args });
@@ -33,7 +37,7 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
         l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/gu, (_, index) => String(args[Number(index)])) },
         workspace: {
             openTextDocument: async () => { assert.fail('Settings reports must not open JSON documents'); },
-            fs: { readFile: async () => Buffer.from('{"filtertags":["Smoke"]}') }
+            fs: { readFile: async () => Buffer.from(options.fileText ?? '{"filtertags":["Smoke"]}') }
         },
         window: {
             showTextDocument: async () => {},
@@ -57,6 +61,8 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
     }).outputText, { module, exports: module.exports, TextDecoder, require: (name: string) => {
             if (name === './kotInteraction') { return nativeInteraction; }
         if (name === 'vscode') { return vscode; }
+        if (name === './vanessaControlVariables') { return runtimeVariables; }
+        if (name === './vanessaControlSettingsImport') { return settingsImport; }
         if (name === './vanessaControlSettingsReport') { return { VanessaSettingsReport: class {
             show(report: any) { reports.push(report); }
             async confirm(report: any, _items: unknown, current: () => boolean) {
@@ -65,6 +71,10 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
                 confirms++; if (options.changeSession) { snapshot.generation++; }
                 return !options.cancel && current();
             }
+            async select(report: any, items: unknown, current: () => boolean, choices: { settings: boolean; globals?: settingsImport.VanessaGlobalsReview }) {
+                if (!await this.confirm(report, items, current)) { return; }
+                return { settings: choices.settings && !options.globalsOnly, globals: !!choices.globals?.changed.length };
+            }
             unconfirmed() {} dispose() {}
         } }; }
         return require(name);
@@ -72,10 +82,15 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
     const session = { snapshot,
         withSettingsControl: (work: (settings: VanessaRuntimeSettings) => Promise<unknown>, current: () => boolean) => {
             assert.ok(current()); return work(settings);
+        },
+        withVariableControl: (work: (variables: Pick<VanessaRuntimeVariables, 'list' | 'set'>) => Promise<unknown>, current: () => boolean) => {
+            assert.ok(current()); return work({ list: async () => [], set: async (scope, name, value, expected) => {
+                assert.equal(scope, 'global'); globalWrites.push([name, value, expected]);
+            } });
         } };
     module.exports.registerVanessaSettingsCommands({ subscriptions: [] }, session, async () => true);
     const inline = new module.exports.VanessaParametersSession({ subscriptions: [] }, session, async () => true);
-    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs, inline, snapshot };
+    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs, inline, snapshot, globalWrites };
 }
 
 test('inline settings write against the captured revision and copy only transferable values', async () => {
@@ -104,6 +119,17 @@ test('transferring one profile value keeps unrelated CI settings in the current 
     await h.inline.applyProfile('{"Logging":{"Enabled":false}}', path.resolve('project'), {}, () => true, true);
     const requests = h.calls.filter(call => call.args.action === 'apply');
     assert.deepEqual(requests.map(call => call.args.preserve_ci_flags), [true, true]);
+});
+
+test('profile transfer writes typed globals only when advertised by the session', async () => {
+    for (const valueTypes of [['string'], ['string', 'number', 'boolean']] as const) {
+        const h = harness('applyProfile', { liveGlobals: true, valueTypes });
+        const skipped = await h.inline.applyProfile('{"Logging":{"Enabled":false}}', path.resolve('project'),
+            { Count: 2, Flag: false, Text: '2' }, () => true);
+        assert.equal(skipped, valueTypes.length === 1 ? 2 : 0);
+        assert.deepEqual(h.globalWrites, valueTypes.length === 1 ? [['Text', '2', undefined]] :
+            [['Count', 2, undefined], ['Flag', false, undefined], ['Text', '2', undefined]]);
+    }
 });
 
 test('session settings explain fields using Vanessa classifications and preserve explicit hints', async () => {
@@ -197,6 +223,16 @@ test('VAParams file apply keeps the file directory as its relative path base', a
     assert.equal(writes.length, 2);
     assert.equal(writes[0].args.base_path, path.resolve('project/params'));
     assert.deepEqual(JSON.parse(String(writes[0].args.parameters_json)), { filtertags: ['Smoke'] });
+});
+
+test('VAParams file apply can write just the globals from the JSON without changing settings', async () => {
+    const h = harness('apply', { fileText: '{"filtertags":["Smoke"],"GlobalVars":{"Customer":"Test"}}', liveGlobals: true, globalsOnly: true });
+    await h.run();
+    const vaCalls = h.calls.filter(call => call.tool === 'manage_va_settings');
+    assert.equal(vaCalls.length, 1);
+    assert.equal(vaCalls[0].args.dry_run, true);
+    assert.deepEqual(JSON.parse(String(vaCalls[0].args.parameters_json)), { filtertags: ['Smoke'] });
+    assert.deepEqual(h.globalWrites, [['Customer', 'Test', undefined]]);
 });
 
 test('returning to launch parameters opens the Additional tab without reading or changing the session', async () => {

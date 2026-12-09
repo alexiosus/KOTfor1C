@@ -12,7 +12,7 @@ type VariableNode = { scope: VanessaVariableScope; variable?: VanessaRuntimeVari
 
 /** Runtime values live only in this visible view, never workspace settings, YAML, or session snapshots. */
 export function registerVanessaVariableCommands(context: vscode.ExtensionContext, session: VanessaControlSession,
-    t: Translator = (message, ...args) => vscode.l10n.t(message, ...args)): () => boolean {
+    t: Translator = (message, ...args) => vscode.l10n.t(message, ...args)): void {
     const events = new vscode.EventEmitter<VariableNode | undefined>();
     const model = new VanessaVariablesPanelModel({
         snapshot: () => ({ generation: session.snapshot.generation, ready: session.snapshot.status === 'ready', busy: session.busy,
@@ -108,5 +108,4 @@ export function registerVanessaVariableCommands(context: vscode.ExtensionContext
     model.setVisible(view.visible);
     if (view.visible) { void model.refresh(); }
     render();
-    return () => view.visible;
 }

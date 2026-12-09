@@ -78,7 +78,9 @@
             actions.append(pin); toolbar.append(heading, actions);
             const body = node('div', 'feature-properties-body');
             const paths = node('div', 'properties-actions'); paths.append(button('openSource', { title: label('openFeature'), icon: 'go-to-file' }));
-            paths.append(button('copyPath', { icon: 'copy' })); body.append(paths);
+            paths.append(button('copyPath', { icon: 'copy' }));
+            if (state.compiled) { paths.append(button('applyCompiledSettings', { icon: 'settings-gear' })); }
+            body.append(paths);
             if (state.error) { const error = node('div', 'properties-error', state.error); error.setAttribute('role', 'alert'); error.append(button('dismissError', { icon: 'close', iconOnly: true })); body.append(error); }
             const fields = node('div', 'properties-fields'); fields.append(field('title', state.model.title), field('description', state.model.description, true), field('tags', state.model.tags.join(' '))); body.append(fields);
             if (state.standalone) {

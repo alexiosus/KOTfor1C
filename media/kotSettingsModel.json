@@ -74,15 +74,6 @@
       "labelEn": "Collapse service blocks on open"
     },
     {
-      "key": "kotTestToolkit.editor.autoOpenTestProperties",
-      "label": "Открывать свойства выбранного теста",
-      "section": "editor",
-      "advanced": false,
-      "preferredScope": "user",
-      "hint": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT.",
-      "labelEn": "Open properties for the selected test"
-    },
-    {
       "key": "kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml",
       "label": "Редактировать текст YAML как Gherkin",
       "section": "editor",

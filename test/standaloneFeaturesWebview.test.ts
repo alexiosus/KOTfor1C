@@ -291,7 +291,7 @@ test('disabled manager keeps source navigation while suppressing run and organiz
     tree.dispose();
 });
 
-test('feature rows select on click and do not treat action-button keys as source activation', () => {
+test('a feature row selects and opens on one click without treating the run button as source activation', () => {
     const h = harness('manager');
     assert.ok(h.api, 'shared feature tree API is available');
     const tree = h.create();
@@ -300,8 +300,33 @@ test('feature rows select on click and do not treat action-button keys as source
     row.fire('click');
     assert.equal(row.attributes['aria-selected'], 'true');
     const run = descendants(row).find(value => value.dataset.action === 'run')!;
+    row.fire('click', { target: run });
+    row.fire('click', { detail: 2 });
+    row.fire('dblclick');
     row.fire('keydown', { key: 'Enter', target: run });
-    assert.equal(h.messages.length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.messages)), [
+        { command: 'standaloneFeatureAction', action: 'openFeature', featureId: 'file:///a/same.feature' }
+    ]);
+    tree.dispose();
+});
+
+test('a nested scenario opens on one click with the feature revision and exact line', () => {
+    const h = harness('manager');
+    const tree = h.create();
+    tree.setSnapshot(snapshot);
+    const featureId = 'file:///a/same.feature';
+    const feature = descendants(h.container).find(value => value.dataset.featureId === featureId)!;
+    feature.querySelector('.scenario-resource-toggle')!.fire('click');
+    h.window.fire('message', { data: { command: 'standaloneFeatureScenarios', featureId, revision: 'current',
+        scenarios: [{ title: 'Chosen scenario', line: 5 }] } });
+    const row = h.container.querySelector('.standalone-feature-scenario')!;
+    const title = row.querySelector('.kot-scroll-content')!;
+    row.fire('click', { target: title });
+    row.fire('click', { target: row.querySelector('.feature-scenario-run-btn') });
+    assert.deepEqual(JSON.parse(JSON.stringify(h.messages)), [
+        { command: 'standaloneFeatureContent', action: 'listFeatureScenarios', featureId },
+        { command: 'standaloneFeatureContent', action: 'openFeatureScenario', featureId, line: 5, featureRevision: 'current' }
+    ]);
     tree.dispose();
 });
 

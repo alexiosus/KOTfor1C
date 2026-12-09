@@ -24,6 +24,7 @@ import type {
 } from './projectDefinition';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import { validateGherkinSyntax } from './exportScenarioParser';
+import { AGENT_REPAIR_DIFF_SCHEME_PREFIX } from './agentRepair';
 
 const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
@@ -861,6 +862,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         context: vscode.CodeActionContext,
         token: vscode.CancellationToken
     ): Promise<vscode.CodeAction[]> {
+        if (document.uri.scheme.startsWith(AGENT_REPAIR_DIFF_SCHEME_PREFIX)) { return []; }
         const featureDocument = isGherkinFeatureDocument(document);
         const scenarioDocument = isScenarioYamlFile(document);
         if (!scenarioDocument && !isCompilerYamlFile(document) && !featureDocument) {
@@ -1561,7 +1563,8 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         shouldCancel: () => boolean = () => false,
         native?: { metadata: string; syntaxDiagnostics: readonly vscode.Diagnostic[] }
     ): Promise<void> {
-        if (shouldCancel()) {
+        // Review snapshots have no project metadata for a native scen.feature fragment.
+        if (shouldCancel() || document.uri.scheme.startsWith(AGENT_REPAIR_DIFF_SCHEME_PREFIX)) {
             return;
         }
         if (isGherkinFeatureDocument(document) && !native) {

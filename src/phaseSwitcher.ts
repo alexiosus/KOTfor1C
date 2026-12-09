@@ -6496,15 +6496,39 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async compiledFeatureSources(feature: vscode.Uri): Promise<Set<string>> {
+        return new Set((await this.compiledFeatureArtifacts(feature)).map(artifact => artifact.sourceUri?.toString())
+            .filter((uri): uri is string => !!uri));
+    }
+
+    private async compiledFeatureArtifacts(feature: vscode.Uri): Promise<ScenarioBuildArtifact[]> {
         const root = vscode.workspace.getWorkspaceFolder(feature)?.uri;
         if (root) {
             await this.ensureFreshScenarioCatalog();
             await this.restoreScenarioBuildArtifactsFromDiskIfNeeded(root);
         }
         const normalized = this.normalizeFilePathForComparison(feature.fsPath);
-        return new Set([...this._scenarioBuildArtifacts.values()]
-            .filter(artifact => artifact.featurePath && this.normalizeFilePathForComparison(artifact.featurePath) === normalized)
-            .map(artifact => artifact.sourceUri?.toString()).filter((uri): uri is string => !!uri));
+        return [...this._scenarioBuildArtifacts.values()]
+            .filter(artifact => artifact.featurePath && this.normalizeFilePathForComparison(artifact.featurePath) === normalized);
+    }
+
+    public async readCompiledVanessaSettings(feature: vscode.Uri, explicit = false) {
+        if (feature.scheme !== 'file' || !/\.feature$/iu.test(feature.fsPath)) { return undefined; }
+        const artifacts = (await this.compiledFeatureArtifacts(feature).catch(error => {
+            if (explicit) { throw error; }
+            return [];
+        })).filter(item => item.combinedJsonPath || item.jsonPath);
+        const paths = new Set(artifacts.map(item => this.normalizeFilePathForComparison((item.combinedJsonPath || item.jsonPath)!)));
+        if (paths.size > 1) {
+            if (explicit) { throw new Error(this.t('Multiple tests share this compiled feature. Apply the required test settings from the Test Manager.')); }
+            return undefined;
+        }
+        const artifact = artifacts[0];
+        if (!artifact) { return undefined; }
+        try { return await this.readBuiltVanessaSettings(artifact.scenarioName, artifact); }
+        catch (error) {
+            if (!explicit && (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') { return undefined; }
+            throw error;
+        }
     }
 
     public attachVanessaManagedRunner(runner: (request: VanessaManagedRunRequest) => Promise<VanessaManagedRunResult>,

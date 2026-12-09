@@ -183,31 +183,6 @@
 
 .standalone-leading-control[hidden] { display: none; }
 
-.standalone-features-manager label.standalone-feature-row .kot-row-actions {
-    max-width: 76px;
-}
-
-.standalone-features-manager label.standalone-feature-row:not(:hover, :focus-within) .run-scenario-btn {
-    opacity: 0;
-    pointer-events: none;
-}
-
-.standalone-features-manager label.standalone-feature-row .run-scenario-log-btn {
-    display: none;
-}
-
-.standalone-features-manager label.standalone-feature-row:hover .kot-row-actions,
-.standalone-features-manager label.standalone-feature-row:focus-visible .kot-row-actions,
-.standalone-features-manager label.standalone-feature-row:has(:focus-visible) .kot-row-actions {
-    max-width: 132px;
-}
-
-.standalone-features-manager label.standalone-feature-row:hover .run-scenario-log-btn,
-.standalone-features-manager label.standalone-feature-row:focus-visible .run-scenario-log-btn,
-.standalone-features-manager label.standalone-feature-row:has(:focus-visible) .run-scenario-log-btn {
-    display: inline-flex;
-}
-
 .standalone-features-manager .standalone-actions {
     width: 24px;
     max-width: none;

@@ -30,6 +30,11 @@ test('connection preferences are out of the Test Manager view title and automati
     assert.equal(properties['kotTestToolkit.vanessaControl.autoStart'].default, false);
     assert.equal(properties['kotTestToolkit.vanessaControl.formCompletions'].default, true);
 });
+test('the editor offers the settings action for compiled SPPR features', () => {
+    const alias = 'kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings';
+    const entry = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === alias);
+    assert.equal(entry.when, 'kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file');
+});
 test('editor context has a single KOT submenu with concise command aliases', () => {
     const menus = manifest.contributes.menus;
     const submenus = menus['editor/context'].filter((entry: any) => entry.submenu);
@@ -109,7 +114,9 @@ test('Vanessa F11 applies to ready feature and YAML steps, preserving other file
 test('runtime variables have their own always available tab in the secondary sidebar', () => {
     const container = 'kotTestToolkitVanessaVariablesContainer';
     assert.ok(manifest.contributes.viewsContainers.secondarySidebar.some((item: any) => item.id === container));
-    assert.deepEqual(manifest.contributes.views.kotTestToolkitPropertiesContainer.map((item: any) => item.id), ['kotTestToolkit.scenarioProperties']);
+    const [properties] = manifest.contributes.views.kotTestToolkitPropertiesContainer;
+    assert.equal(properties.id, 'kotTestToolkit.scenarioProperties');
+    assert.equal(properties.when, undefined, 'hiding Properties must not remove a sidebar tab');
     const [view] = manifest.contributes.views[container];
     assert.equal(view.id, 'kotTestToolkit.vanessaVariables');
     assert.equal(view.when, undefined);

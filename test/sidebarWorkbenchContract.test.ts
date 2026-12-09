@@ -632,6 +632,11 @@ test('the Test Manager settings icon groups secondary commands in the view toolb
         'kotTestToolkit.phaseSwitcher.maintenance',
         'kotTestToolkit.phaseSwitcher.ai'
     ]);
+    assert.deepEqual(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.ai'].map(item => item.command), [
+        'kotTestToolkit.agent.setup',
+        'kotTestToolkit.agent.report',
+        'kotTestToolkit.agent.approveRepair'
+    ]);
     assert.deepEqual(
         manifest.contributes.menus['kotTestToolkit.phaseSwitcher.create'].map(item => item.command),
         [

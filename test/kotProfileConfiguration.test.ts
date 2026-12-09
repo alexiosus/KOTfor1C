@@ -4,7 +4,7 @@ import { configureKotProfileSettings, kotWorkspace, normalizeKotProfileValues, p
 import { SettingsDraftSession, type ConfigurationLayers } from '../src/kotSettingsSession';
 
 test('the whole workspace reads one active profile and preserves native defaults', async () => {
-    const defaults: Record<string, unknown> = { 'runVanessa.vanessaEpfPath': 'common/vanessa.epf', 'editor.autoOpenTestProperties': true };
+    const defaults: Record<string, unknown> = { 'runVanessa.vanessaEpfPath': 'common/vanessa.epf', 'editor.showActionButtons': true };
     const nativeWrites: unknown[] = [];
     const profileWrites: unknown[] = [];
     const native = {
@@ -16,15 +16,15 @@ test('the whole workspace reads one active profile and preserves native defaults
         }),
         onDidChangeConfiguration: () => ({ dispose() {} })
     } as unknown as Parameters<typeof kotWorkspace>[0];
-    configureKotProfileSettings(['kotTestToolkit.runVanessa.vanessaEpfPath', 'kotTestToolkit.editor.autoOpenTestProperties'],
+    configureKotProfileSettings(['kotTestToolkit.runVanessa.vanessaEpfPath', 'kotTestToolkit.editor.showActionButtons'],
         async (...args) => { profileWrites.push(args); });
     const config = kotWorkspace(native);
     const seen: boolean[] = [];
     const watch = config.onDidChangeConfiguration(event => { seen.push(event.affectsConfiguration('kotTestToolkit.editor')); });
-    const values = normalizeKotProfileValues({ 'runVanessa.vanessaEpfPath': 'va52/vanessa.epf', 'editor.autoOpenTestProperties': false, token: 'ignore' });
+    const values = normalizeKotProfileValues({ 'runVanessa.vanessaEpfPath': 'va52/vanessa.epf', 'editor.showActionButtons': false, token: 'ignore' });
     assert.equal(Object.hasOwn(values, 'token'), false);
     publishKotProfileSettings('va52', values);
-    assert.equal(config.getConfiguration('kotTestToolkit.editor').get('autoOpenTestProperties'), false);
+    assert.equal(config.getConfiguration('kotTestToolkit.editor').get('showActionButtons'), false);
     const vanessa = config.getConfiguration('kotTestToolkit');
     assert.equal(vanessa.get('runVanessa.vanessaEpfPath'), 'va52/vanessa.epf');
     await vanessa.update('runVanessa.vanessaEpfPath', 'new.epf', 2);

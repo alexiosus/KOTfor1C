@@ -5,30 +5,40 @@ import { collectTreeWithConcurrencyLimit, yieldBackgroundWork } from './boundedC
 import type { StepLibrarySnapshotService } from './stepLibrarySnapshotService';
 import type { StepLibraryItem } from './stepLibraryModel';
 import type { ScenarioFilesService } from './scenarioFilesService';
-import { collectScenarioFileReferences, fileReferenceAliases, fileReferencesOnLine, matchesFileReference, normalizeFileReference, type ScenarioFileReference } from './scenarioFileReferences';
+import type { ProjectDefinitionView } from './projectDefinition';
+import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
+import { collectScenarioFileInvocations, collectScenarioFileReferences, fileReferenceAliases, fileReferencesOnLine, matchesFileReference, parseFileReference,
+    type ScenarioFilePath, type ScenarioFileReference } from './scenarioFileReferences';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
+type FileNavigationDefinitions = Pick<ProjectDefinitionResolver, 'getView' | 'resolve'>;
 
 interface Candidate { relativePath: string; label: string; owner: string; item?: StepLibraryItem; uri?: vscode.Uri }
 interface LinkRequest extends ScenarioFileReference { source: string }
 const supported = (uri: vscode.Uri) => uri.scheme === 'file' && /\.(?:ya?ml|feature)$/iu.test(uri.path);
 const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 const exclude = '**/{.git,.svn,node_modules}/**';
+const attachmentPath = (value: string) => value.replace(/^(?:files|Файлы)\//iu, '');
 
-/** Share the Library's attachment inventory and external opener; search globally only on explicit requests. */
+/** Share the Library's attachment inventory and run broad searches only on explicit requests. */
 export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vscode.Disposable {
     private workspaceFiles?: Promise<readonly Candidate[]>;
     private readonly localFiles = new Map<string, Promise<readonly Candidate[]>>();
+    private readonly projectAttachments = new Map<string, Promise<readonly vscode.Uri[]>>();
     private disposed = false;
     private readonly subscriptions: vscode.Disposable[] = [];
     constructor(private readonly snapshots: Pick<StepLibrarySnapshotService, 'ensureReady' | 'getCurrent' | 'onDidInvalidate'>,
-        private readonly files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>) {
+        private readonly files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>,
+        private readonly definitions: FileNavigationDefinitions) {
         const watcher = vscode.workspace.createFileSystemWatcher('**/{files,Файлы}/**/*', false, true, false);
-        const invalidate = () => { this.workspaceFiles = undefined; this.localFiles.clear(); };
+        const invalidate = () => { this.workspaceFiles = undefined; this.localFiles.clear(); this.projectAttachments.clear(); };
         this.subscriptions.push(watcher, watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate),
             vscode.workspace.onDidChangeWorkspaceFolders(invalidate), snapshots.onDidInvalidate(invalidate));
     }
-    dispose(): void { this.disposed = true; this.workspaceFiles = undefined; this.localFiles.clear(); this.subscriptions.forEach(item => item.dispose()); }
+    dispose(): void {
+        this.disposed = true; this.workspaceFiles = undefined; this.localFiles.clear(); this.projectAttachments.clear();
+        this.subscriptions.forEach(item => item.dispose());
+    }
     private localInventory(resource: vscode.Uri): Promise<readonly Candidate[]> {
         const directory = path.dirname(resource.fsPath);
         const root = vscode.Uri.file(path.join(directory, 'files'));
@@ -83,11 +93,15 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
         const uri = candidate.uri ?? (candidate.item?.capturedLocation?.uri ? vscode.Uri.parse(candidate.item.capturedLocation.uri) : undefined);
         return uri && vscode.workspace.getWorkspaceFolder(uri)?.uri.toString() === vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() ? 2 : 3;
     }
-    private async direct(document: vscode.TextDocument, reference: string): Promise<Candidate[]> {
-        const value = normalizeFileReference(reference); if (!value) { return []; }
-        const directory = path.dirname(document.uri.fsPath);
-        const paths = path.isAbsolute(value) ? [value] : [path.resolve(directory, 'files', value), path.resolve(directory, value),
-            ...(vscode.workspace.getWorkspaceFolder(document.uri) ? [path.resolve(vscode.workspace.getWorkspaceFolder(document.uri)!.uri.fsPath, value)] : [])];
+    private async direct(resource: vscode.Uri, reference: ScenarioFilePath): Promise<Candidate[]> {
+        const { path: value, projectRelative } = reference;
+        const directory = path.dirname(resource.fsPath);
+        const folder = vscode.workspace.getWorkspaceFolder(resource);
+        const workspacePaths = folder ? [path.resolve(folder.uri.fsPath, value)] : [];
+        const attachment = attachmentPath(value);
+        const paths = projectRelative ? [path.resolve(directory, value), path.resolve(directory, 'files', attachment),
+            path.resolve(directory, 'Файлы', attachment)]
+            : path.isAbsolute(value) ? [value] : [path.resolve(directory, 'files', value), path.resolve(directory, value), ...workspacePaths];
         const result: Candidate[] = [];
         for (const file of new Set(paths)) {
             const uri = vscode.Uri.file(file);
@@ -98,24 +112,75 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
         }
         return result;
     }
+    private findProjectAttachments(resource: vscode.Uri, value: string): Promise<readonly vscode.Uri[]> {
+        const folder = vscode.workspace.getWorkspaceFolder(resource);
+        const relative = attachmentPath(value);
+        if (!folder || !relative || /[?*\[\]{}]/u.test(relative)) { return Promise.resolve([]); }
+        const key = folder.uri.toString() + '\0' + relative;
+        const cached = this.projectAttachments.get(key);
+        if (cached) { return cached; }
+        const pattern = new vscode.RelativePattern(folder, `**/{files,Файлы}/${relative}`);
+        const load = Promise.resolve(vscode.workspace.findFiles(pattern, exclude)).catch(() => {
+            if (this.projectAttachments.get(key) === load) { this.projectAttachments.delete(key); }
+            return [];
+        });
+        this.projectAttachments.set(key, load);
+        return load;
+    }
+    private async projectCandidates(resource: vscode.Uri, reference: ScenarioFilePath, invocation?: string,
+        getView?: () => Promise<ProjectDefinitionView>): Promise<Candidate[]> {
+        const local = await this.direct(resource, reference);
+        if (local.length) { return local; }
+        if (invocation) {
+            const resolution = await (getView?.() ?? Promise.resolve(undefined))
+                .then(view => this.definitions.resolve(resource, invocation, view, { compilerScenario: true })).catch(() => undefined);
+            const matches = !resolution || resolution.kind === 'missing' ? []
+                : resolution.kind === 'unique' ? [resolution.match] : resolution.matches;
+            const sources = new Set(matches.flatMap(({ definition }) =>
+                (definition.kind === 'nestedScenario' || definition.kind === 'exportScenario') && definition.definitionLocation?.uri.startsWith('file:')
+                    ? [definition.definitionLocation.uri] : []));
+            const called = (await Promise.all([...sources].map(uri => this.direct(vscode.Uri.parse(uri), reference)))).flat();
+            if (called.length) { return called; }
+        }
+        const candidate = (uri: vscode.Uri): Candidate => ({ uri, relativePath: reference.path, label: uri.fsPath, owner: '' });
+        const folder = vscode.workspace.getWorkspaceFolder(resource);
+        if (folder) {
+            const exact = candidate(vscode.Uri.file(path.resolve(folder.uri.fsPath, reference.path)));
+            if (await this.resolve(exact)) { return [exact]; }
+        }
+        return (await this.findProjectAttachments(resource, reference.path)).map(candidate);
+    }
     async provideDocumentLinks(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.DocumentLink[]> {
         if (!supported(document.uri) || document.getText().length > 2_000_000) { return []; }
         const version = document.version;
-        const references = collectScenarioFileReferences(document.getText(), /\.ya?ml$/iu.test(document.uri.path));
+        const sourceText = document.getText();
+        const yaml = /\.ya?ml$/iu.test(document.uri.path);
+        const references = collectScenarioFileReferences(sourceText, yaml);
         if (!references.length || token.isCancellationRequested) { return []; }
         const inventory = await this.inventory(document.uri, false);
         const knownNames = new Set(inventory.flatMap(candidate => fileReferenceAliases(candidate.relativePath)));
         const links: vscode.DocumentLink[] = [];
         const matches = new Map<string, boolean>();
+        let invocations: ReadonlyMap<number, string> | undefined;
+        let view: Promise<ProjectDefinitionView> | undefined;
+        const getView = () => view ??= this.definitions.getView(document.uri);
         for (const ref of references) {
             if (token.isCancellationRequested || this.disposed || document.version !== version) { return []; }
-            let exists = matches.get(ref.text);
+            const parsed = parseFileReference(ref.text)!;
+            const invocation = parsed.projectRelative ? (invocations ??= collectScenarioFileInvocations(sourceText, yaml)).get(ref.line) : undefined;
+            const cacheKey = invocation ? invocation + '\0' + ref.text : ref.text;
+            let exists = matches.get(cacheKey);
             if (exists === undefined) {
-                const normalized = normalizeFileReference(ref.text)!;
-                const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-                exists = knownNames.has(key) || key.startsWith('files/') && knownNames.has(key.slice(6));
-                if (!exists && /\.[\p{L}][\p{L}\d_-]{0,15}$/u.test(ref.text)) { exists = (await this.direct(document, ref.text)).length > 0; }
-                matches.set(ref.text, exists);
+                if (parsed.projectRelative) {
+                    exists = (await this.projectCandidates(document.uri, parsed, invocation, getView)).length > 0;
+                } else {
+                    const key = process.platform === 'win32' ? parsed.path.toLowerCase() : parsed.path;
+                    exists = knownNames.has(key) || key.startsWith('files/') && knownNames.has(key.slice(6));
+                    if (!exists && /\.[\p{L}][\p{L}\d_-]{0,15}$/u.test(ref.text)) {
+                        exists = (await this.direct(document.uri, parsed)).length > 0;
+                    }
+                }
+                matches.set(cacheKey, exists);
             }
             if (!exists) { continue; }
             const request: LinkRequest = { ...ref, source: document.uri.toString() };
@@ -129,12 +194,22 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
         const uri = candidate.uri ?? (candidate.item ? await this.files.resolveAttachmentUri(candidate.item, candidate.relativePath) as vscode.Uri | undefined : undefined);
         return uri?.scheme === 'file' && await vscode.workspace.fs.stat(uri).then(stat => (stat.type & vscode.FileType.File) !== 0, () => false) ? uri : undefined;
     }
-    async find(document: vscode.TextDocument, references: readonly string[]): Promise<vscode.Uri | undefined> {
-        const inventory = await this.inventory(document.uri);
+    async find(document: vscode.TextDocument, references: readonly string[], line?: number): Promise<vscode.Uri | undefined> {
+        const requests = [...new Set(references)].map(text => ({ text, parsed: parseFileReference(text) }));
+        const inventory = requests.some(({ parsed }) => parsed && !parsed.projectRelative) ? await this.inventory(document.uri) : [];
         const known: Array<{ candidate: Candidate; rank: number }> = [];
-        for (const reference of [...new Set(references)]) {
-            const direct = await this.direct(document, reference);
-            known.push(...direct.map(candidate => ({ candidate, rank: -1 })), ...inventory.filter(candidate => matchesFileReference(reference, candidate.relativePath)).map(candidate => ({ candidate, rank: this.rank(candidate, document) })));
+        for (const { text, parsed } of requests) {
+            if (!parsed) { continue; }
+            if (parsed.projectRelative) {
+                const invocation = line === undefined ? undefined
+                    : collectScenarioFileInvocations(document.getText(), /\.ya?ml$/iu.test(document.uri.path)).get(line);
+                const candidates = await this.projectCandidates(document.uri, parsed, invocation);
+                known.push(...candidates.map(candidate => ({ candidate, rank: 2 })));
+                continue;
+            }
+            const direct = await this.direct(document.uri, parsed);
+            known.push(...direct.map(candidate => ({ candidate, rank: -1 })));
+            known.push(...inventory.filter(candidate => matchesFileReference(text, candidate.relativePath)).map(candidate => ({ candidate, rank: this.rank(candidate, document) })));
         }
         const resolved = new Map<string, { uri: vscode.Uri; label: string; rank: number }>();
         for (const { candidate, rank } of known) {
@@ -143,8 +218,9 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
             if (!resolved.has(key) || rank < resolved.get(key)!.rank) { resolved.set(key, { uri, label: candidate.label, rank }); }
         }
         if (!resolved.size) {
-            for (const reference of [...new Set(references)]) {
-                const value = normalizeFileReference(reference); if (!value || /[?*\[\]{}]/u.test(value)) { continue; }
+            for (const { parsed } of requests) {
+                if (!parsed || parsed.projectRelative || /[?*\[\]{}]/u.test(parsed.path)) { continue; }
+                const value = parsed.path;
                 const name = path.posix.basename(value);
                 const pattern = `**/${name}${path.posix.extname(name) ? '' : '.*'}`;
                 const folder = vscode.workspace.getWorkspaceFolder(document.uri);
@@ -168,21 +244,22 @@ export class ScenarioFileNavigation implements vscode.DocumentLinkProvider, vsco
             const uri = vscode.Uri.parse(ref.source); if (!supported(uri)) { return; }
             const document = await vscode.workspace.openTextDocument(uri);
             if (ref.line >= document.lineCount || document.lineAt(ref.line).text.slice(ref.start, ref.end) !== ref.text) { return; }
-            return this.find(document, [ref.text]);
+            return this.find(document, [ref.text], ref.line);
         }
         const editor = vscode.window.activeTextEditor;
         if (!editor || !supported(editor.document.uri)) { return; }
-        if (!editor.selection.isEmpty) { return this.find(editor.document, [editor.document.getText(editor.selection)]); }
+        if (!editor.selection.isEmpty) { return this.find(editor.document, [editor.document.getText(editor.selection)], editor.selection.start.line); }
         const line = editor.selection.active.line; const character = editor.selection.active.character;
         const references = fileReferencesOnLine(editor.document.lineAt(line).text, line);
         const selected = references.find(ref => character >= ref.start && character <= ref.end);
-        return selected ? this.find(editor.document, [selected.text]) : undefined;
+        return selected ? this.find(editor.document, [selected.text], line) : undefined;
     }
 }
 
 export function registerScenarioFileNavigation(context: vscode.ExtensionContext, snapshots: Pick<StepLibrarySnapshotService, 'ensureReady' | 'getCurrent' | 'onDidInvalidate'>, files: Pick<ScenarioFilesService, 'resolveAttachmentUri'>,
+    definitions: FileNavigationDefinitions,
     openExternal: (uri: vscode.Uri) => PromiseLike<boolean> = uri => vscode.env.openExternal(uri)): void {
-    const navigation = new ScenarioFileNavigation(snapshots, files);
+    const navigation = new ScenarioFileNavigation(snapshots, files, definitions);
     const run = (action: 'open' | 'reveal' | 'os', argument?: unknown) => Promise.resolve().then(async () => {
         const uri = await navigation.fromEditor(argument); if (!uri) { return; }
         await assertKotPath(uri.fsPath);

@@ -181,7 +181,8 @@ test('assertion and table edits require user review even under automatic configu
     const repairs = new AgentRepairs(store, workspace, { policy: () => 'all', classify: async () => 'test', assertEditable() {}, changed: async () => {}, busy: () => false });
     const repair = await repairs.propose({ changes: [{ path: file, expectedSha256: agentHash(before), text: before.replace('10', '20') }], reason: 'The table expectation needs investigation.', evidence: ['run:failure'] });
     assert.equal(repair.status, 'awaiting_approval'); await assert.rejects(repairs.apply(repair.id), /requires approval/);
-    await repairs.approve(repair.id, false); assert.equal((await store.get(repair.id)).status, 'cancelled');
+    await repairs.decide(repair.id, []); assert.equal((await store.get(repair.id)).status, 'cancelled');
+    assert.equal(await fs.readFile(file, 'utf8'), before);
 });
 
 test('a permitted action repair preserves before/after evidence and remains unverified', async t => {

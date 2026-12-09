@@ -11,7 +11,7 @@ import * as featureActions from '../src/featureEditorActions';
 import * as exportParser from '../src/exportScenarioParser';
 import { StepLibraryFavoritesService } from '../src/stepLibraryFavorites';
 
-function harness(exported = false) {
+function harness(exported = false, compiled = false) {
     const uri = pathToFileURL('/tests/demo.feature').toString();
     let document = { uri, text: (exported ? '@ExportScenarios\n' : '') + 'Feature: Demo\nScenario: Ready\n', version: 1 };
     let answer: string | undefined; let loads = 0; let changed: () => void = () => undefined;
@@ -36,7 +36,7 @@ function harness(exported = false) {
             createGroupForFeature: async (id: string, name: string) => { moves.push(['create', id, name]); return { id: 'new', name }; },
             moveFeature: async (...args: any[]) => { moves.push(['move', ...args]); },
             onDidChange: () => ({ dispose() {} }), onDidRefresh: () => ({ dispose() {} }) } as any,
-        isCompiledFeature: async () => false, renameExport: async (...args: any[]) => { renames.push(args); return true; }
+        isCompiledFeature: async () => compiled, renameExport: async (...args: any[]) => { renames.push(args); return true; }
     });
     const controller = support.createFeatureController({ readDocument: async () => ({ ...document }), saveDocument: async () => true,
         replaceDocument: async (_before, text) => { document = { ...document, text, version: document.version + 1 }; return true; } });
@@ -59,6 +59,17 @@ test('feature actions carry the native URI/version and create groups in the sele
     assert.deepEqual(JSON.parse(JSON.stringify(h.commands.at(-1))), ['kotTestToolkit.editFeatureStructure', { uri: h.uri, version: 1, line: 0, kind: 'background' }]);
     h.answer('New'); await h.request('group', { value: '__new__' });
     assert.deepEqual(h.moves, [['create', h.uri, 'New'], ['move', h.uri, 'new']]);
+});
+test('compiled Properties sends its captured feature and version to the settings command', async () => {
+    const compiled = harness(false, true); await compiled.controller.open(compiled.uri);
+    await compiled.request('applyCompiledSettings');
+    const [command, target, version] = compiled.commands.at(-1);
+    assert.equal(command, 'kotTestToolkit.vanessaControl.applyCompiledSettings');
+    assert.equal(target.toString(), compiled.uri);
+    assert.equal(version, 1);
+    const standalone = harness(); await standalone.controller.open(standalone.uri);
+    await assert.rejects(standalone.request('applyCompiledSettings'), /no Vanessa launch JSON/u);
+    assert.deepEqual(standalone.commands, []);
 });
 test('renaming an exported scenario delegates to the reference-aware command; ordinary names edit the native document', async () => {
     const exported = harness(true); await exported.controller.open(exported.uri); await exported.request('renameScenario', { line: 2 });

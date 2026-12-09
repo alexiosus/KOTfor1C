@@ -19,7 +19,7 @@ export interface VanessaManagedRunPorts {
     canApplySettings?(): boolean;
     chooseSession?(canApply: boolean): Promise<'current' | 'apply' | 'configured' | 'cancelled'>;
     applySettings?(settings: VanessaManagedRunSettings, generation: number, isCurrent: () => boolean, filePath: string):
-        Promise<{ applied: boolean; offerRestore?: () => void }>;
+        Promise<{ applied: boolean; settingsApplied?: boolean; offerRestore?: () => void }>;
     start(launch: VanessaManagedRunRequest['launch']): Promise<boolean>;
     beforeRun?(request: VanessaManagedRunRequest, configured?: VanessaManagedRunSettings): Promise<boolean>;
     run(filePath: string, sourceText: string, isCurrent: () => boolean, breakpointLines?: readonly number[]): Promise<Exclude<VanessaManagedRunResult, 'cancelled'>>;
@@ -42,6 +42,7 @@ export class VanessaManagedRun {
             let reuse = generation !== undefined && request.configurationKey !== undefined
                 && this.accepted?.generation === generation && this.accepted.configurationKey === request.configurationKey;
             let applied = false;
+            let settingsApplied = false;
             if (generation !== undefined && !reuse && this.ports.chooseSession) {
                 const canApply = !!(request.settings && this.ports.applySettings && this.ports.canApplySettings?.());
                 const choice = await this.ports.chooseSession(canApply);
@@ -56,12 +57,13 @@ export class VanessaManagedRun {
                     if (!result.applied) { return 'cancelled'; }
                     if (this.ports.currentGeneration?.() !== generation) { throw new Error('The Vanessa connection changed. Run the test again.'); }
                     applied = true;
+                    settingsApplied = result.settingsApplied ?? true;
                 }
                 reuse = choice === 'current' || applied;
             }
             if (!reuse && !await this.ports.start(async port => { check(); return request.launch(port); })) { return 'cancelled'; }
             check();
-            if (reuse && this.ports.beforeRun && !await this.ports.beforeRun(request, applied ? request.settings : undefined)) { return 'cancelled'; }
+            if (reuse && this.ports.beforeRun && !await this.ports.beforeRun(request, settingsApplied ? request.settings : undefined)) { return 'cancelled'; }
             check();
             const activeGeneration = this.ports.currentGeneration?.();
             if (!applied && activeGeneration !== undefined && request.configurationKey !== undefined) {

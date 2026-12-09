@@ -3,7 +3,9 @@ import * as vscode from 'vscode';
 import path from 'node:path';
 import type { VanessaControlSession } from './vanessaControlSession';
 import { VanessaSettingsReport } from './vanessaControlSettingsReport';
+import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport } from './vanessaControlSettingsImport';
 import type { VanessaSetting } from './vanessaControlSettings';
+import { supportsVanessaVariableValue, type VanessaVariableValue } from './vanessaControlVariables';
 import type { VanessaParameterDefinition } from './vanessaParameterParser';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
@@ -189,7 +191,7 @@ export class VanessaParametersSession {
         const current = () => this.session.snapshot.generation === generation && isCurrent();
         const globalEntries = Object.entries(globals);
         const writableGlobals = capabilities?.variablesRead.supported && capabilities?.variablesWrite.supported
-            ? globalEntries.filter((entry): entry is [string, string] => typeof entry[1] === 'string' && !/[\r\n\0]/u.test(entry[1])) : [];
+            ? globalEntries.filter((entry): entry is [string, VanessaVariableValue] => supportsVanessaVariableValue(entry[1], capabilities.variablesWrite.valueTypes)) : [];
         const skipped = globalEntries.length - writableGlobals.length;
         if (Object.keys(JSON.parse(parameters)).length) {
             const list = await this.session.withSettingsControl(settings => settings.list(), current);
@@ -255,10 +257,22 @@ export function registerVanessaSettingsCommands(context: vscode.ExtensionContext
                     parameters = new TextDecoder('utf-8', { fatal: true }).decode(await vscode.workspace.fs.readFile(files[0])).replace(/^\uFEFF/u, '');
                     base = path.dirname(files[0].fsPath);
                 }
-                const preview = await session.withSettingsControl(settings => settings.apply(parameters, base, list.revision, true), current);
-                if (!await reportView.confirm(preview, list.items ?? [], current) || !current()) { return; }
-                const report = await session.withSettingsControl(settings => settings.apply(parameters, base, preview.revision, false), current);
-                reportView.show(report, list.items, 'result'); return;
+                const input = splitVanessaSettingsImport(parameters);
+                const hasSettings = input.parameters !== '{}';
+                const empty = emptyVanessaSettingsReply(list.revision);
+                const preview = hasSettings
+                    ? await session.withSettingsControl(settings => settings.apply(input.parameters, base, list.revision, true), current) : empty;
+                const globalsPlan = await previewVanessaGlobals(session, input.globals, current);
+                const selection = await reportView.select(preview, list.items ?? [], current, { settings: hasSettings, globals: globalsPlan?.review });
+                if (!selection || !current()) { return; }
+                const report = selection.settings
+                    ? await session.withSettingsControl(settings => settings.apply(input.parameters, base, preview.revision, false), current) : empty;
+                const settingsOk = report.ok && !report.errors.length;
+                const globals = selection.globals && globalsPlan && settingsOk && current()
+                    ? await applyVanessaGlobals(session, globalsPlan, current) : undefined;
+                const outcome = selection.globals && settingsOk && !globals?.ok ? { ...report, ok: false, errors: [...report.errors,
+                    vscode.l10n.t('Could not confirm applying the selected global variables.')] } : report;
+                reportView.show(outcome, list.items, 'result', undefined, undefined, { globals: globals?.review }); return;
             }
             const selected = await kotUi.showQuickPick((list.items ?? []).filter(row => typeof row.key === 'string').map(row => ({
                 label: row.synonym || row.key, description: row.password_mode ? '••••' : row.current,

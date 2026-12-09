@@ -2,7 +2,7 @@ import { kotWorkspace, kotWindow } from './kotInteraction';
 import { editorActionsAreEnabled } from './editorActionControls';
 import * as vscode from 'vscode';
 import { ScenarioYamlEditor, ScenarioYamlFoldingProvider } from './scenarioYamlEditor';
-import { ScenarioPropertiesPanel, type ScenarioPropertiesPanelOptions } from './scenarioPropertiesPanel';
+import { ScenarioPropertiesPanel } from './scenarioPropertiesPanel';
 import { createScenarioPropertiesActions, type ScenarioPropertiesActionOptions } from './scenarioPropertiesActions';
 import { isScenarioYamlFile, isProcessYamlFile } from './yamlValidator';
 import type { Translator } from './localization';
@@ -14,13 +14,13 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 export const SCENARIO_PROPERTIES_EDITOR_COMMAND = 'kotTestToolkit.openScenarioEditor';
 
 export function registerScenarioPropertiesEditor(context: vscode.ExtensionContext,
-    options: ScenarioPropertiesActionOptions & Pick<ScenarioPropertiesPanelOptions, 'canAutoReveal'>, translate?: Translator
+    options: ScenarioPropertiesActionOptions, translate?: Translator
 ): { textEditor: ScenarioYamlEditor; panel: ScenarioPropertiesPanel } {
     const t: Translator = translate ?? ((message, ...args) => vscode.l10n.t(message, ...args));
     const textEditor = new ScenarioYamlEditor();
     const panel = new ScenarioPropertiesPanel(context, textEditor, {
         translate: t, runAction: createScenarioPropertiesActions(context, textEditor, options),
-        onDisplayOrderChanged: options.onDisplayOrderChanged, canAutoReveal: options.canAutoReveal
+        onDisplayOrderChanged: options.onDisplayOrderChanged
     });
     context.subscriptions.push(vscode.languages.registerFoldingRangeProvider([
         { pattern: '**/*.yaml', scheme: 'file' }, { pattern: '**/*.yml', scheme: 'file' }

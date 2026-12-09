@@ -3759,7 +3759,8 @@
         });
     }
 
-    if (phaseTreeContainer) {
+    for (const tree of [phaseTreeContainer, standaloneFeatureContainer]) {
+        if (!tree) { continue; }
         const refreshHoveredScenarioOverflow = event => {
             const row = event.target instanceof Element ? event.target.closest('.kot-tree-row') : null;
             requestAnimationFrame(() => {
@@ -3768,10 +3769,10 @@
                 }
             });
         };
-        phaseTreeContainer.addEventListener('mouseover', refreshHoveredScenarioOverflow);
-        phaseTreeContainer.addEventListener('mouseout', refreshHoveredScenarioOverflow);
-        phaseTreeContainer.addEventListener('focusin', refreshHoveredScenarioOverflow);
-        phaseTreeContainer.addEventListener('focusout', refreshHoveredScenarioOverflow);
+        tree.addEventListener('mouseover', refreshHoveredScenarioOverflow);
+        tree.addEventListener('mouseout', refreshHoveredScenarioOverflow);
+        tree.addEventListener('focusin', refreshHoveredScenarioOverflow);
+        tree.addEventListener('focusout', refreshHoveredScenarioOverflow);
     }
 
     if (openVanessaBtn instanceof HTMLButtonElement) {

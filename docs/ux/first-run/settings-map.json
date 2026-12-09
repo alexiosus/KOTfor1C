@@ -78,17 +78,6 @@
       "hint": "Автоматически сворачивать секции 'ВложенныеСценарии' и 'ПараметрыСценария' при открытии файла."
     },
     {
-      "key": "kotTestToolkit.editor.autoOpenTestProperties",
-      "label": "Открывать свойства выбранного теста",
-      "section": "editor",
-      "advanced": false,
-      "type": "boolean",
-      "default": true,
-      "description": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT. Фокус остаётся в редакторе.",
-      "preferredScope": "user",
-      "hint": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT."
-    },
-    {
       "key": "kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml",
       "label": "Редактировать текст YAML как Gherkin",
       "section": "editor",

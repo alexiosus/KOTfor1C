@@ -81,6 +81,10 @@ export function createPropertiesLibrarySupport(options: Options): PropertiesLibr
                     await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.runScenario', uri, { line, version: document.version });
                     return;
                 }
+                if (action === 'applyCompiledSettings') {
+                    await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.applyCompiledSettings', uri, document.version);
+                    return;
+                }
                 if (action === 'structure') {
                     await vscode.commands.executeCommand(FEATURE_EDITOR_COMMAND, { uri: document.uri, version: document.version, line, kind: value as FeatureEditorActionKind }); return;
                 }

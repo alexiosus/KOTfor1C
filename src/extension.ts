@@ -68,6 +68,7 @@ import {
     handleCreateFirstLaunchZip,
     clearAndFillNestedScenarios,
     clearAndFillScenarioParameters,
+    nativeSpprSyncOptions,
     clearScenarioParameterSessionCache,
     alignNestedScenarioCallParameters,
     alignGherkinTables,
@@ -1013,7 +1014,7 @@ export async function activate(context: vscode.ExtensionContext) {
     phaseSwitcherProvider.attachVanessaManagedRunner(request => vanessaControl.runFeature(request), vanessaControl.applyCompiledSettings);
     registerVanessaClientCommands(context, vanessaControlSession, () => phaseSwitcherProvider.configureVanessaDebugClients(),
         async path => { await (await loadInfobaseManagerPanel()).open(path, true); });
-    const isVanessaVariablesVisible = registerVanessaVariableCommands(context, vanessaControlSession, uiTranslator);
+    registerVanessaVariableCommands(context, vanessaControlSession, uiTranslator);
     registerVanessaFormToolCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     registerVanessaSettingsCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     YamlParametersManager.getInstance(context).bindVanessaParametersSession(
@@ -1040,10 +1041,27 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vanessaFormSource, registerFormExplorerMcpSource(vanessaFormSource),
         vanessaControlSession.onDidChange(() => vanessaFormSource.sessionChanged()));
     const vanessaBreakpointMarkers = new VanessaBreakpointMarkers();
-    const vanessaYamlControl = createVanessaYamlControl(context, vanessaControlSession, () => phaseSwitcherProvider.loadVanessaYamlControlBuild(), vanessaBreakpointMarkers);
+    const compiledVanessaSettings = {
+        read: (uri: vscode.Uri, explicit?: boolean) => phaseSwitcherProvider.readCompiledVanessaSettings(uri, explicit),
+        applyCompiledSettings: vanessaControl.applyCompiledSettings,
+        prepareCompiledRunSettings: vanessaControl.prepareCompiledRunSettings
+    };
+    const vanessaYamlControl = createVanessaYamlControl(context, vanessaControlSession, () => phaseSwitcherProvider.loadVanessaYamlControlBuild(),
+        vanessaBreakpointMarkers, compiledVanessaSettings);
     registerVanessaControlCommands(context, vanessaControlSession, vanessaYamlControl, vanessaControl.ensureConnected,
         file => phaseSwitcherProvider.trackVanessaFeatureRun(file, vanessaControl.runLogPath()),
-        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries);
+        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries, compiledVanessaSettings);
+    let compiledEditorRevision = 0;
+    const updateCompiledEditorContext = async () => {
+        const revision = ++compiledEditorRevision;
+        const uri = vscode.window.activeTextEditor?.document.uri;
+        const compiled = !!uri && uri.scheme === 'file' && /\.feature$/iu.test(uri.fsPath) &&
+            await phaseSwitcherProvider.isCompiledFeature(uri).catch(() => false);
+        if (revision === compiledEditorRevision) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.compiledSpprFeature', compiled); }
+    };
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(updateCompiledEditorContext),
+        phaseSwitcherProvider.onDidChangeScenarioArtifacts(updateCompiledEditorContext));
+    void updateCompiledEditorContext();
     registerVanessaBreakpointCommands(context, vanessaControlSession, vanessaYamlControl, vanessaBreakpointMarkers);
     const standaloneFeatureService = StandaloneFeatureService.getInstance(context);
     let bindBranchRefresh!: (refresh: () => Promise<void>) => void;
@@ -1077,8 +1095,7 @@ export async function activate(context: vscode.ExtensionContext) {
     let scenarioRepairCancellationSource: vscode.CancellationTokenSource | null = null;
     const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, {
         renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field),
-        onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata(),
-        canAutoReveal: () => !isVanessaVariablesVisible()
+        onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata()
     }, uiTranslator);
     const updateActiveScenarioContext = async (editor?: vscode.TextEditor) => {
         const document = editor?.document;
@@ -1563,7 +1580,7 @@ export async function activate(context: vscode.ExtensionContext) {
             uiState: () => ({ statusFilter: testManagerStatusFilter.getMode(), relationships: relationshipService.getState(),
                 presentation: { testManager: relationshipPresentation.getMode('testManager'), stepLibrary: relationshipPresentation.getMode('stepLibrary') },
                 repair: { running: batchProcessingInProgress, cancellationRequested: scenarioRepairCancellationSource?.token.isCancellationRequested ?? false } }) }) });
-    registerScenarioFileNavigation(context, snapshotService, scenarioFilesService, openScenarioFile);
+    registerScenarioFileNavigation(context, snapshotService, scenarioFilesService, projectDefinitionResolver, openScenarioFile);
     const stepLibrarySidebarProvider = new StepLibrarySidebarProvider({
         translate: uiTranslator,
         extensionUri: context.extensionUri,
@@ -3514,9 +3531,7 @@ export async function activate(context: vscode.ExtensionContext) {
             return source?.format === 'native' ? vscode.workspace.openTextDocument(source.metadataUri) : undefined;
         },
         read: async document => (await import('./spprScenarioFiles.js')).readScenarioSource(document.uri),
-        enabled: () => { const config = workspaceSettings.getConfiguration('kotTestToolkit'); return {
-            nested: config.get<boolean>('editor.autoFillNestedScenariosOnSave', true),
-            parameters: config.get<boolean>('editor.autoFillScenarioParametersOnSave', true) }; },
+        enabled: nativeSpprSyncOptions,
         needsNested: shouldRefillNestedScenariosSection, needsParameters: shouldRefillScenarioParametersSection,
         fillNested: async document => clearAndFillNestedScenarios(document, true, phaseSwitcherProvider.getScenarioCatalog() || await phaseSwitcherProvider.ensureFreshScenarioCatalog()),
         fillParameters: document => clearAndFillScenarioParameters(document, true),

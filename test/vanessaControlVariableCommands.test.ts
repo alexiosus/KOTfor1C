@@ -25,7 +25,7 @@ test('an already visible variables view loads when attach becomes ready and has 
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/vanessaControlVariableCommands.ts', 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
     { module, exports: module.exports, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name.endsWith('VariablesPanel') ? panels : variables) });
-    const isVisible = module.exports.registerVanessaVariableCommands({ subscriptions: [] }, { get snapshot() { return snapshot; }, busy: false,
+    module.exports.registerVanessaVariableCommands({ subscriptions: [] }, { get snapshot() { return snapshot; }, busy: false,
         onDidChange: (callback: () => void) => { listeners.push(callback); return { dispose() {} }; },
         withVariableControl: async (work: (runtime: variables.VanessaRuntimeVariables) => Promise<unknown>) => { reads++; return work(new variables.VanessaRuntimeVariables({ request: async () => ({ content: [{ type: 'text', text: '# Переменные контекста\n\n## Контекст ($var$)\n- `Own` = Value\n\n## Сохраняемый контекст ($$var$$)' }] }) })); } }, await translatorFor('Русский'));
     assert.equal(view.title, 'Переменные Vanessa');
@@ -37,10 +37,10 @@ test('an already visible variables view loads when attach becomes ready and has 
     const deadline = Date.now() + 1000;
     while (!provider.getChildren({ scope: 'local' }).length && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 5)); }
     assert.equal(reads, 1); assert.equal(provider.getChildren({ scope: 'local' }).length, 1); assert.equal(view.message, undefined);
-    view.visible = false; assert.equal(isVisible(), false);
+    view.visible = false;
     await commands.get('kotTestToolkit.vanessaControl.variables')!();
     assert.deepEqual(executed, ['kotTestToolkit.vanessaVariables.focus']);
-    assert.equal(isVisible(), true);
+    assert.equal(view.visible, true);
     const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
     assert.equal(manifest.contributes.commands.find((command: any) => command.command === 'kotTestToolkit.vanessaControl.variables.set').icon, '$(edit)');
 });

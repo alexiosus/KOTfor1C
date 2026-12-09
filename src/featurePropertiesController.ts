@@ -15,8 +15,8 @@ export interface FeaturePropertiesHost {
     action(action: string, document: FeaturePropertiesDocument, value?: string, line?: number): Promise<void>;
 }
 const actions = new Set(['edit', 'save', 'pin', 'favorite', 'openSource', 'copyPath', 'structure', 'openScenario', 'renameScenario',
-    'group', 'chooseJson', 'generateJson', 'openJson', 'run', 'runScenario', 'dismissError', 'convertExport']);
-const compiledActions = new Set(['openSource', 'copyPath', 'openScenario', 'runScenario', 'dismissError']);
+    'group', 'chooseJson', 'generateJson', 'openJson', 'run', 'runScenario', 'applyCompiledSettings', 'dismissError', 'convertExport']);
+const compiledActions = new Set(['openSource', 'copyPath', 'openScenario', 'runScenario', 'applyCompiledSettings', 'dismissError']);
 const fields = new Set(['title', 'description', 'tags']);
 /** Owns no files: every operation reads and changes the native source document. The panel serializes requests. */
 export class FeaturePropertiesController {
@@ -64,6 +64,7 @@ export class FeaturePropertiesController {
             if (this.state?.compiled && !compiledActions.has(action)) {
                 throw new Error('Compiled feature properties are read-only. Change its source and rebuild the test.');
             }
+            if (action === 'applyCompiledSettings' && !this.state?.compiled) { throw new Error('The test has no Vanessa launch JSON. Build it or choose launch settings first.'); }
             if (action === 'edit') {
                 if (typeof message.field !== 'string' || !fields.has(message.field) || typeof message.value !== 'string' || typeof message.baseValue !== 'string') { throw new Error('Invalid feature field.'); }
                 const previous = message.field === 'tags' ? model.tags.join(' ') : model[message.field as 'title' | 'description'];

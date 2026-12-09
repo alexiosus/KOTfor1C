@@ -122,6 +122,7 @@ test('variables capabilities gate read and string writes independently using the
     let capabilities = assessVanessaControlCapabilities(captured);
     assert.equal(capabilities.variablesRead.supported, true);
     assert.equal(capabilities.variablesWrite.supported, true);
+    assert.deepEqual(capabilities.variablesWrite.valueTypes, ['string']);
     const variable = captured.find((tool: any) => tool.name === 'manage_variables');
     variable.inputSchema.properties.action.enum = ['get'];
     capabilities = assessVanessaControlCapabilities(captured);
@@ -130,6 +131,12 @@ test('variables capabilities gate read and string writes independently using the
     variable.inputSchema.properties.action.enum = ['get', 'set', 'delete'];
     variable.inputSchema.properties.value.type = 'number';
     assert.equal(assessVanessaControlCapabilities(captured).variablesWrite.supported, false);
+    const branches = [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }];
+    for (const schema of [{ type: ['string', 'number', 'boolean'] }, { anyOf: branches }, { oneOf: branches }]) {
+        variable.inputSchema.properties.value = schema;
+        assert.deepEqual(assessVanessaControlCapabilities(captured).variablesWrite,
+            { supported: true, valueTypes: ['string', 'number', 'boolean'] });
+    }
 });
 
 test('client capabilities distinguish read, write, connection and close schemas; unsupported required port disables writes', () => {

@@ -281,6 +281,7 @@ export class VanessaControlSession {
         let result!: T;
         await this.mutate(async generation => {
             const variables = new VanessaRuntimeVariables({
+                valueTypes: this.value.capabilities?.variablesWrite.valueTypes,
                 isCurrent: () => this.value.generation === generation && (!isCurrent || isCurrent()),
                 request: async args => {
                     this.require(args.action === 'get' ? 'variablesRead' : 'variablesWrite');

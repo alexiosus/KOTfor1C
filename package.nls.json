@@ -1,6 +1,6 @@
 {
   "ext.displayName": "KOT for 1C",
-  "ext.description": "Keep On Testing: YAML scenario toolkit for 1C projects",
+  "ext.description": "Keep On Testing: a QA workspace for 1C projects",
   "config.generalTitle": "General settings",
   "config.phaseSwitcherSettings.title": "Test Manager and UI",
   "config.editorSettings.title": "Editor Settings",
@@ -197,7 +197,6 @@
   "cmd.closeScenarioProperties.title": "Close test properties",
   "cmd.changeScenarioGroup.title": "Change scenario group",
   "view.scenarioProperties.title": "Test properties",
-  "config.editor.autoOpenTestProperties.description": "Automatically show test properties in the Secondary Side Bar when opening scenario, process, run settings or adjacent KOT metadata YAML. Keeps focus in the editor.",
   "config.projectCatalogs.title": "Project catalogs and numbering",
   "config.catalogs.projects.markdownDescription": "Projects. Edit in **Workspace** or **Folder** settings. Changes are synchronized with `.kot/property-catalogs.yml` (`projects`) and shared through Git.",
   "config.catalogs.responsibles.markdownDescription": "Responsible people. Edit in **Workspace** or **Folder** settings. Shared storage: `.kot/property-catalogs.yml` (`responsibles`). This is a names catalog, without test-client credentials.",
@@ -254,6 +253,7 @@
   "cmd.vanessaControl.oneStep.title": "Vanessa: Execute one step",
   "cmd.vanessaControl.runFromLine.title": "Vanessa: Run from this step",
   "cmd.vanessaControl.runScenario.title": "Vanessa: Run scenario from the start",
+  "cmd.vanessaControl.applyCompiledSettings.title": "Apply built test settings to Vanessa…",
   "cmd.vanessaControl.toggleBreakpoint.title": "Toggle KOT breakpoint",
   "cmd.vanessaControl.listBreakpoints.title": "Vanessa breakpoints",
   "cmd.vanessaControl.tryYamlStep.title": "Vanessa: Try YAML step without compilation",

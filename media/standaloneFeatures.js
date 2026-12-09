@@ -554,7 +554,7 @@
             else { name.append(text('standalone-feature-title', feature.title || feature.name), text('standalone-feature-path', feature.relativePath || feature.name)); }
             node.append(name);
             const actions = document.createElement('span');
-            actions.className = mode === 'manager' ? 'kot-row-actions' : 'standalone-actions';
+            actions.className = mode === 'manager' ? 'kot-row-actions scenario-resource-actions' : 'standalone-actions';
             if (mode !== 'manager') {
                 actions.append(actionButton('openFeature', 'go-to-file', { featureId: feature.id }));
                 actions.append(menuButton(node, () => featureMenuItems(feature)));
@@ -564,16 +564,17 @@
             node.addEventListener('click', event => {
                 if (event.target.closest?.('button')) { return; }
                 node.focus({ preventScroll: true });
+                if (mode !== 'manager' || event.detail > 1) { return; }
+                event.preventDefault();
                 const status = artifacts[feature.id]?.runStatus;
-                if (mode === 'manager' && (status === 'running' || status === 'failed')) {
-                    event.preventDefault();
-                    send('openRunStep', { featureId: feature.id });
-                }
+                send(status === 'running' || status === 'failed' ? 'openRunStep' : 'openFeature', { featureId: feature.id });
             });
-            node.addEventListener('dblclick', event => {
-                if (event.target.closest?.('button')) { return; }
-                event.stopPropagation(); send('openFeature', { featureId: feature.id });
-            });
+            if (mode !== 'manager') {
+                node.addEventListener('dblclick', event => {
+                    if (event.target.closest?.('button')) { return; }
+                    event.stopPropagation(); send('openFeature', { featureId: feature.id });
+                });
+            }
             node.addEventListener('keydown', event => {
                 if (event.target !== node) { return; }
                 if (event.key === 'Enter') {
@@ -610,9 +611,10 @@
                 branch.append(empty);
             }
             for (const scenario of content?.scenarios || []) {
-                const row = document.createElement('div'); row.className = 'scenario-resource-row kot-tree-row standalone-feature-scenario';
+                const row = document.createElement('div'); row.className = 'scenario-resource-row kot-tree-row standalone-feature-scenario is-openable';
                 const fields = { featureId: feature.id, line: scenario.line, featureRevision: content.revision };
-                const caption = text('scenario-resource-label kot-tree-label', scenario.title);
+                const caption = text('scenario-resource-label kot-tree-label', '');
+                caption.append(text('kot-scroll-content', scenario.title));
                 const open = actionButton('openFeatureScenario', 'symbol-method', fields);
                 open.classList.add('scenario-resource-file-icon');
                 open.children[0].classList.add('open-scenario-icon-idle');
@@ -622,6 +624,10 @@
                 run.className = 'feature-scenario-run-btn kot-icon-button';
                 const actions = document.createElement('span'); actions.className = 'scenario-resource-actions'; actions.append(run);
                 const menu = () => [{ action: 'openFeatureScenario', fields }, { action: 'runFeatureScenario', fields, disabled: runBlocked(feature) }];
+                row.addEventListener('click', event => {
+                    if (event.target.closest?.('button') || event.detail > 1) { return; }
+                    send('openFeatureScenario', fields);
+                });
                 row.addEventListener('contextmenu', event => showMenu(event, row, menu));
                 row.addEventListener('keydown', event => {
                     if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { showMenu(event, row, menu); }

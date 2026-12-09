@@ -13,6 +13,7 @@ import { normalizeScenarioParameterName, parseScenarioParameterDefinitions, rend
 import { collectCompilerParameterReferences, getCompilerScenarioBody, parseCompilerParameterBinding, scanCompilerLines } from './scenarioCompilerSyntax';
 import { getFeatureNestedScenarioContextAtPosition } from './featureNestedScenarioUtils';
 import { alignGherkinTablesInText } from './gherkinTableUtils';
+import { joinNativeSpprScenario } from './spprScenarioFormat';
 import {
     getSectionBodyReplacement,
     getSectionInsertion,
@@ -847,13 +848,22 @@ export async function handleCreateFirstLaunchZip(context: vscode.ExtensionContex
     }
 }
 
-/**
- * Clears and refills the NestedScenarios section with scenarios in order of their appearance in the script body.
- * @param document The text document to modify
- * @param silent If true, don't show progress notifications
- * @param scenarioCatalog Catalog used to resolve called scenario names safely
- * @returns Promise<boolean> true if changes were made
- */
+function renderNestedScenarioEntries(names: readonly string[], catalog: ScenarioCatalog): { body: string; ambiguous: string[]; count: number } {
+    const items: string[] = [];
+    const ambiguous: string[] = [];
+    for (const name of names) {
+        const resolution = resolveScenarioByName(catalog, name);
+        if (resolution.kind === 'ambiguous') {
+            ambiguous.push(`${name}: ${resolution.scenarios.map(item => item.relativePath || item.yamlFileUri.fsPath).join(', ')}`);
+        } else if (resolution.kind === 'unique') {
+            const uid = resolution.scenario.uid || uuidv4();
+            items.push(`- ВложенныеСценарии${items.length + 1}:\n    UIDВложенныйСценарий: "${uid.replace(/"/g, '\\"')}"\n    ИмяСценария: "${name.replace(/"/g, '\\"')}"`);
+        }
+    }
+    return { body: items.join('\n'), ambiguous, count: items.length };
+}
+
+/** Clears and refills the nested scenario section in script order. */
 export async function clearAndFillNestedScenarios(
     document: vscode.TextDocument,
     silent: boolean = false,
@@ -880,53 +890,27 @@ export async function clearAndFillNestedScenarios(
             progress.report({ increment: 40, message: t('Processing scenario files...') });
         }
 
-        const scenariosToAdd: { name: string; uid: string }[] = [];
-        const ambiguousCalls: string[] = [];
         if (!scenarioCatalog) {
             kotUi.showErrorMessage(t('Nested scenarios were not updated because the scenario catalog is unavailable.'));
             return false;
         }
-        for (const calledName of calledScenariosInOrder) {
-            const resolution = resolveScenarioByName(scenarioCatalog, calledName);
-            if (resolution.kind === 'ambiguous') {
-                ambiguousCalls.push(
-                    `${calledName}: ${resolution.scenarios.map(item => item.relativePath || item.yamlFileUri.fsPath).join(', ')}`
-                );
-                continue;
-            }
-            if (resolution.kind === 'unique') {
-                const uid = resolution.scenario.uid || uuidv4();
-                scenariosToAdd.push({ name: calledName, uid });
-            }
-        }
-
-        if (ambiguousCalls.length > 0) {
+        const nested = renderNestedScenarioEntries(calledScenariosInOrder, scenarioCatalog);
+        if (nested.ambiguous.length > 0) {
             kotUi.showErrorMessage(
-                `${t('Nested scenarios were not updated because some names resolve to multiple files:')}\n${ambiguousCalls.join('\n')}`
+                `${t('Nested scenarios were not updated because some names resolve to multiple files:')}\n${nested.ambiguous.join('\n')}`
             );
             return false;
         }
 
-        console.log(`[clearAndFillNestedScenarios] Found ${scenariosToAdd.length} valid scenarios to add.`);
+        console.log(`[clearAndFillNestedScenarios] Found ${nested.count} valid scenarios to add.`);
 
         if (!silent) {
             progress.report({ increment: 60, message: t('Clearing and refilling section...') });
         }
 
-        let itemsToInsertString = "";
-        
-        scenariosToAdd.forEach((scenario, index) => {
-            if (index > 0) {
-                itemsToInsertString += "\n";
-            }
-            itemsToInsertString += `- ВложенныеСценарии${index + 1}:\n`;
-            itemsToInsertString += `    UIDВложенныйСценарий: "${scenario.uid.replace(/"/g, '\\"')}"\n`;
-            itemsToInsertString += `    ИмяСценария: "${scenario.name.replace(/"/g, '\\"')}"`;
-        });
-
         let sectionEdit;
         try {
-            sectionEdit = getSectionBodyReplacement(fullText, 'ВложенныеСценарии', itemsToInsertString);
+            sectionEdit = getSectionBodyReplacement(fullText, 'ВложенныеСценарии', nested.body);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             kotUi.showErrorMessage(t('Could not edit scenario YAML because its structure is invalid: {0}', message));
@@ -954,7 +938,7 @@ export async function clearAndFillNestedScenarios(
         edit.replace(document.uri, rangeToReplace, sectionEdit.text);
         await vscode.workspace.applyEdit(edit);
 
-        console.log(`[clearAndFillNestedScenarios] Cleared and refilled with ${scenariosToAdd.length} scenarios.`);
+        console.log(`[clearAndFillNestedScenarios] Cleared and refilled with ${nested.count} scenarios.`);
         return true;
     };
 
@@ -1088,6 +1072,49 @@ function parseExistingParameterData(documentText: string): Map<string, ExistingS
     return existingData;
 }
 
+function renderScenarioParameterEntries(names: readonly string[], known: Map<string, ExistingScenarioParameterData>): string {
+    return names.map((name, index) => {
+        const parameter = known.get(name);
+        const type = parameter?.type ?? 'Строка';
+        const outgoing = parameter?.outgoing ?? 'Нет';
+        const value = parameter?.defaultSource ?? renderScenarioParameterDefault(parameter?.value ?? name, type);
+        return [`- ПараметрыСценария${index + 1}:`, `    НомерСтроки: "${index + 1}"`, `    Имя: "${name.replace(/"/g, '\\"')}"`,
+            `    Значение: ${value}`, `    ТипПараметра: "${type.replace(/"/g, '\\"')}"`, `    ИсходящийПараметр: "${outgoing.replace(/"/g, '\\"')}"`].join('\n');
+    }).join('\n');
+}
+
+export function nativeSpprSyncOptions(): { nested: boolean; parameters: boolean } {
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
+    return { nested: config.get<boolean>('editor.autoFillNestedScenariosOnSave', true),
+        parameters: config.get<boolean>('editor.autoFillScenarioParametersOnSave', true) };
+}
+
+/** Prepare the same derived sections without editing a document or its paired script. */
+export async function prepareNativeSpprMetadataForRepair(metadata: string, script: string, enabled: ReturnType<typeof nativeSpprSyncOptions>,
+    loadCatalog: () => Promise<ScenarioCatalog>): Promise<string> {
+    const original = metadata.endsWith('\n') ? metadata : metadata + '\n';
+    let text = original;
+    let joined = joinNativeSpprScenario(text, script);
+    const replaceSection = (section: string, body: string) => {
+        const edit = getSectionBodyReplacement(joined, section, body);
+        if (!edit) { return; }
+        if (edit.range.end > text.length) { throw new Error('SPPR metadata section overlaps the scenario script.'); }
+        text = text.slice(0, edit.range.start) + edit.text + text.slice(edit.range.end);
+        joined = joinNativeSpprScenario(text, script);
+    };
+    if (enabled.nested && shouldRefillNestedScenariosSection(joined)) {
+        const nested = renderNestedScenarioEntries(parseCalledScenariosFromScriptBody(joined), await loadCatalog());
+        if (nested.ambiguous.length) {
+            throw new Error(vscode.l10n.t('Nested scenarios were not updated because some names resolve to multiple files:') + '\n' + nested.ambiguous.join('\n'));
+        }
+        replaceSection('ВложенныеСценарии', nested.body);
+    }
+    if (enabled.parameters && shouldRefillScenarioParametersSection(joined)) {
+        replaceSection('ПараметрыСценария', renderScenarioParameterEntries(parseUsedParametersFromScriptBody(joined), parseExistingParameterData(joined)));
+    }
+    return text === original ? metadata : text;
+}
+
 /**
  * Clears and refills the ScenarioParameters section with parameters in order of their appearance in the script body.
  * Preserves existing custom parameter values.
@@ -1123,30 +1150,9 @@ export async function clearAndFillScenarioParameters(document: vscode.TextDocume
             progress.report({ increment: 60, message: t('Clearing and refilling section...') });
         }
 
-        const PARAM_SECTION_KEY = "ПараметрыСценария";
-        let itemsToInsertString = "";
-
-        usedParametersInOrder.forEach((paramName, index) => {
-            if (index > 0) {
-                itemsToInsertString += "\n";
-            }
-            itemsToInsertString += `- ${PARAM_SECTION_KEY}${index + 1}:\n`;
-            itemsToInsertString += `    НомерСтроки: "${index + 1}"\n`;
-            itemsToInsertString += `    Имя: "${paramName.replace(/"/g, '\\"')}"\n`;
-            
-            const existingParamData = mergedData.get(paramName);
-            const paramValue = existingParamData?.value ?? paramName;
-            const paramType = existingParamData?.type ?? "Строка";
-            const paramOutgoing = existingParamData?.outgoing ?? "Нет";
-            itemsToInsertString += `    Значение: ${existingParamData?.defaultSource ?? renderScenarioParameterDefault(paramValue, paramType)}\n`;
-
-            itemsToInsertString += `    ТипПараметра: "${paramType.replace(/"/g, '\\"')}"\n`;
-            itemsToInsertString += `    ИсходящийПараметр: "${paramOutgoing.replace(/"/g, '\\"')}"`;
-        });
-
         let sectionEdit;
         try {
-            sectionEdit = getSectionBodyReplacement(fullText, PARAM_SECTION_KEY, itemsToInsertString);
+            sectionEdit = getSectionBodyReplacement(fullText, 'ПараметрыСценария', renderScenarioParameterEntries(usedParametersInOrder, mergedData));
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             kotUi.showErrorMessage(t('Could not edit scenario YAML because its structure is invalid: {0}', message));

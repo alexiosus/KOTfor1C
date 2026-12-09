@@ -1745,7 +1745,7 @@ export class YamlParametersManager {
                                 const { GlobalVars } = applyGlobalVanessaVariables({ GlobalVars: {} }, globals).value as { GlobalVars: Record<string, unknown> };
                                 const singleSetting = message.singleSetting === true && parameters.length + globals.length === 1;
                                 const skipped = await runtime.applyProfile(JSON.stringify(payload), base, GlobalVars, available, singleSetting);
-                                if (skipped) { status = this.t('Global variables skipped: {0}. The current session only supports writing strings.', String(skipped)); }
+                                if (skipped) { status = this.t('Skipped global variables with values unsupported by this session: {0}.', String(skipped)); }
                             } else if (message.action !== 'read') { break; }
                             const profile = this.getActiveProfileFromState(await this.loadParametersState());
                             const { loadVanessaParameterCatalogSnapshot } = await import('./vanessaParameterCatalog.js');

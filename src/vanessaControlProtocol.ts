@@ -1,10 +1,14 @@
+import type { VanessaVariableValueType } from './vanessaControlVariables';
+
 export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
     | 'clientProfilesRead' | 'clientProfilesWrite' | 'clientProfileGet' | 'clientProfileDelete' | 'clientConnect' | 'clientDisconnect' | 'clientClose'
     | 'variablesRead' | 'variablesWrite' | 'formTree' | 'formWindow' | 'formElement' | 'formWindows' | 'formActivateWindow' | 'recording' | 'formChecks' | 'formSuggestions'
     | 'environment' | 'runtimeSyntax' | 'runtimeSearch' | 'managerLog' | 'mcpTrace' | 'clientLog' | 'screenshotWindows' | 'screenshot' | 'screenshotDesktop'
     | 'stateJson' | 'resultsJson' | 'runAsync' | 'elementSteps' | 'activeFormElement' | 'recordingResult' | 'clientProfilePort' | 'settingsRead' | 'settingsWrite' | 'settingsPreserveCi' | 'mxlOpen';
 export interface VanessaControlCapabilityStatus { readonly supported: boolean; readonly reason?: 'missingTool' | 'incompatibleSchema' }
-export type VanessaControlCapabilities = Readonly<Record<VanessaControlCapability, VanessaControlCapabilityStatus>>;
+export type VanessaControlCapabilities = Readonly<Record<VanessaControlCapability, VanessaControlCapabilityStatus>> & {
+    readonly variablesWrite: VanessaControlCapabilityStatus & { readonly valueTypes?: readonly VanessaVariableValueType[] };
+};
 export type VanessaControlReply =
     | { readonly kind: 'state'; readonly state: 'running' | 'idle'; readonly recording?: boolean; readonly featurePath?: string; readonly lineNumber?: number; readonly stepStatus?: VanessaStepStatus }
     | { readonly kind: 'stepResult'; readonly status: 'passed' }
@@ -74,6 +78,25 @@ function parseVanessaStructuredReply(tool: string, text: string): VanessaControl
     return { kind: 'unknown' };
 }
 
+const schemaCombinators = ['allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else'];
+const hasSchemaCombinator = (schema: Record<string, unknown>) => schemaCombinators.some(key => Object.hasOwn(schema, key));
+
+function variableValueTypes(field: Record<string, unknown>): readonly VanessaVariableValueType[] {
+    const alternatives = field.anyOf ?? field.oneOf;
+    let types: unknown[];
+    if (hasSchemaCombinator(field)) {
+        if (field.type !== undefined || !Array.isArray(alternatives) || schemaCombinators.filter(key => Object.hasOwn(field, key)).length !== 1) { return []; }
+        const branches = alternatives.map(object);
+        if (branches.some(branch => !branch || Object.keys(branch).some(key => !['type', 'title', 'description'].includes(key)))) { return []; }
+        types = branches.map(branch => branch?.type);
+        if (field.oneOf && (new Set(types).size !== types.length || types.includes('number') && types.includes('integer'))) { return []; }
+    } else {
+        types = Array.isArray(field.type) ? field.type : [field.type];
+    }
+    return Object.freeze(types.filter((type): type is VanessaVariableValueType =>
+        type === 'string' || type === 'number' || type === 'integer' || type === 'boolean'));
+}
+
 /** Validate the actual tools/list contract, including new mandatory arguments we cannot supply. */
 export function assessVanessaControlCapabilities(tools: readonly unknown[]): VanessaControlCapabilities {
     const contracts: Record<VanessaControlCapability, { tool: string; fields: Record<string, string>; literals?: Record<string, readonly unknown[]>; requireAdvertised?: string }> = {
@@ -140,19 +163,23 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         const schema = matches.length === 1 ? object(matches[0]?.inputSchema) : undefined;
         const properties = object(schema?.properties) ?? {};
         const required = schema?.required ?? [];
-        const unsupported = (value: Record<string, unknown>) => ['allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else'].some(key => Object.hasOwn(value, key));
-        const compatible = schema?.type === 'object' && !unsupported(schema) && !Object.hasOwn(schema, 'const') && !Object.hasOwn(schema, 'enum') && Array.isArray(required)
+        const variableValue = capability === 'variablesWrite' ? object(properties.value) : undefined;
+        const valueTypes = variableValue ? variableValueTypes(variableValue) : undefined;
+        const compatible = schema?.type === 'object' && !hasSchemaCombinator(schema) && !Object.hasOwn(schema, 'const') && !Object.hasOwn(schema, 'enum') && Array.isArray(required)
             && (!contract.requireAdvertised || object(properties[contract.requireAdvertised])?.type === 'boolean')
             && required.every(name => typeof name === 'string' && Object.hasOwn(contract.fields, name))
             && Object.entries(contract.fields).every(([name, expected]) => {
                 const field = object(properties[name]);
-                if (!field || unsupported(field) || !(field.type === expected || expected === 'number' && field.type === 'integer')) { return false; }
+                if (!field) { return false; }
+                const acceptsType = capability === 'variablesWrite' && name === 'value' ? valueTypes?.includes('string')
+                    : !hasSchemaCombinator(field) && (field.type === expected || expected === 'number' && field.type === 'integer');
+                if (!acceptsType) { return false; }
                 const literals = contract.literals?.[name];
                 if (Object.hasOwn(field, 'const') && (!literals || !literals.every(value => value === field.const))) { return false; }
                 if (Object.hasOwn(field, 'enum') && (!Array.isArray(field.enum) || !literals || !literals.every(value => (field.enum as unknown[]).includes(value)))) { return false; }
                 return true;
             });
-        return [capability, Object.freeze(compatible ? { supported: true } : { supported: false, reason: 'incompatibleSchema' })];
+        return [capability, Object.freeze(compatible ? { supported: true, ...(valueTypes && { valueTypes }) } : { supported: false, reason: 'incompatibleSchema' })];
     })) as unknown as VanessaControlCapabilities);
 }
 

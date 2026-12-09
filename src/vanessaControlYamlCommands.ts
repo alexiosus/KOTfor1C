@@ -8,12 +8,14 @@ import { sameVanessaFeaturePath, type VanessaControlSession } from './vanessaCon
 import type { VanessaFeatureDocument } from './vanessaControlFeature';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
 import type { VanessaBreakpointMarkers, VanessaGutterLocation } from './vanessaControlBreakpointMarkers';
+import type { CompiledSettingsCommands } from './vanessaControlCommands';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 /** Uses the existing session and compiler output. The native YAML editor remains the source of truth. */
 export function createVanessaYamlControl(context: vscode.ExtensionContext, session: VanessaControlSession,
-    loadBuild: () => Promise<VanessaYamlBuild | undefined>, nativeMarkers?: VanessaBreakpointMarkers): VanessaYamlControl {
+    loadBuild: () => Promise<VanessaYamlBuild | undefined>, nativeMarkers?: VanessaBreakpointMarkers,
+    compiledSettings?: Pick<CompiledSettingsCommands, 'read' | 'prepareCompiledRunSettings'>): VanessaYamlControl {
     const status = new VanessaExecutionHighlighter();
     const points = vscode.window.createTextEditorDecorationType({ gutterIconPath: context.asAbsolutePath('res/icons/VanessaBreakpoint.svg'), gutterIconSize: 'contain',
         rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed, overviewRulerColor: new vscode.ThemeColor('debugIcon.breakpointForeground'), overviewRulerLane: vscode.OverviewRulerLane.Left });
@@ -28,8 +30,8 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
         if (value?.version !== document.version) { value = { version: document.version, text: document.getText() }; texts.set(document, value); }
         return value.text;
     };
-    const current = (): VanessaFeatureDocument | undefined => {
-        const editor = vscode.window.activeTextEditor;
+    const current = (fallback?: vscode.TextEditor): VanessaFeatureDocument | undefined => {
+        const editor = vscode.window.activeTextEditor ?? (fallback && vscode.window.visibleTextEditors.includes(fallback) ? fallback : undefined);
         return editor ? { uri: editor.document.uri.toString(), filePath: editor.document.uri.fsPath, text: textOf(editor.document),
             version: editor.document.version, dirty: editor.document.isDirty, line: editor.selection.active.line } : undefined;
     };
@@ -87,8 +89,19 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
         },
         perform: async (mode, target) => {
             if (vscode.debug.activeDebugSession) { throw new Error('Stop the active debugger before controlling Vanessa manually.'); }
-            const isCurrent = () => { const source = current(); return source?.uri === target.source.uri && source.text === target.source.text && !source.dirty && source.line === target.source.line; };
-            selected = { target, generation: session.snapshot.generation }; mappedKey = ''; render();
+            const editor = vscode.window.activeTextEditor;
+            const generation = session.snapshot.generation;
+            let offerRestore: (() => void) | undefined;
+            const compiled = mode === 'runFromLine' && compiledSettings ? await compiledSettings.read(vscode.Uri.file(target.filePath)) : undefined;
+            const sameArtifact = !compiled || nativeDocumentTextMatchesFileText(target.featureText, compiled.sourceText);
+            const isCurrent = () => {
+                const source = current(compiled ? editor : undefined);
+                return sameArtifact && !vscode.debug.activeDebugSession && session.snapshot.generation === generation &&
+                    source?.uri === target.source.uri && source.text === target.source.text && !source.dirty &&
+                    source.line === target.source.line && (!compiled || compiled.isCurrent());
+            };
+            if (!isCurrent()) { throw new Error('The active YAML source or selection changed. Run the command again.'); }
+            selected = { target, generation }; mappedKey = ''; render();
             try {
                 if (mode === 'toggleBreakpoint') {
                     const lines = await session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText);
@@ -101,6 +114,10 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
                     }
                     return { passed: false };
                 }
+                const preparation = compiled && await compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, target.filePath, editor?.viewColumn);
+                offerRestore = preparation?.offerRestore;
+                if (preparation?.proceed === false) { return { passed: false }; }
+                if (!isCurrent()) { throw new Error('The test artifact or Vanessa settings changed.'); }
                 if (!context.workspaceState.get('kotTestToolkit.vanessaControl.preparationNotice', false)) {
                     void kotUi.showInformationMessage(vscode.l10n.t('Manual execution skips preceding steps and preparation. Existing Vanessa variables and test clients are reused.'));
                     void context.workspaceState.update('kotTestToolkit.vanessaControl.preparationNotice', true);
@@ -114,7 +131,7 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
                     await session.run(mode, target.filePath, target.location.lineNumber, target.featureText, isCurrent);
                 });
                 return { passed: session.snapshot.execution?.status === 'passed', nextLineNumber: session.snapshot.execution?.nextLineNumber };
-            } finally { render(); }
+            } finally { offerRestore?.(); render(); }
         }
     });
     context.subscriptions.push(status, points, session.onDidChange(render), vscode.window.onDidChangeVisibleTextEditors(render), vscode.workspace.onDidChangeTextDocument(render));

@@ -85,21 +85,25 @@ test('real MCP client discovers tools/workflows and receives structured results 
     } finally { await client.close(); await server.close(); }
 });
 
-test('MCP repair review opens the selected proposal without approving or changing sources', async t => {
+test('MCP review opens the proposal and KOT applies only the files selected by the user', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-repair-review-'));
     const store = new AgentStore(path.join(root, 'operations'));
     const source = path.join(root, 'test.feature'); const before = 'Then the total is 10';
+    const excluded = path.join(root, 'config.bsl');
     await fs.writeFile(source, before);
-    const opened: string[] = []; let trusted = true;
+    await fs.writeFile(excluded, 'Return 1;');
+    const opened: string[] = []; let trusted = true; let canExecute = false; let busy = false;
+    const refreshed: string[][] = [];
     const ports: AgentServicePorts = {
-        trusted: () => trusted, canExecute: () => false, tests: async () => [], run: async () => ({ status: 'passed' }),
+        trusted: () => trusted, canExecute: () => canExecute, tests: async () => [], run: async () => ({ status: 'passed' }),
         cancel: async () => {}, evidence: async () => ({}), revision: async () => ({}), definitions: async () => [],
         runtime: () => ({}), client: async () => [], form: async () => ({}), screenshot: async () => Buffer.alloc(0),
         variables: async () => [], build: async () => ({}),
-        repair: { policy: () => 'read-only', classify: async () => 'test', assertEditable() {}, changed: async () => {}, busy: () => false },
+        repair: { policy: () => 'read-only', classify: async file => file.endsWith('.bsl') ? 'configuration' : 'test', assertEditable() {},
+            changed: async files => { refreshed.push([...files]); }, busy: () => busy },
         infobases: { register: async () => ({ status: 'added', registeredName: 'KOT test', sourceFilePath: 'ibases.v8i' }),
             execute: async () => {}, idle: () => true, provenance: async () => ({}) },
-        reviewRepair: async record => { opened.push(record.id); assert.equal(record.artifacts.length, 2); }
+        reviewRepair: async record => { opened.push(record.id); assert.equal(record.artifacts.length, 4); }
     };
     const service = new AgentService(new AgentWorkspace(root), store, ports);
     const server = new AgentMcpServer({ trusted: () => trusted, call: (name, args) => service.call(name, args) });
@@ -108,7 +112,10 @@ test('MCP repair review opens the selected proposal without approving or changin
         await client.close(); await server.close(); await service.dispose();
         assert.ok(agentContains(os.tmpdir(), root)); await fs.rm(root, { recursive: true, force: true });
     });
-    const proposal = await service.call('kot_repair_propose', { changes: [{ path: source, expectedSha256: agentHash(before), text: 'Then the total is 20' }],
+    const proposal = await service.call('kot_repair_propose', { changes: [
+        { path: source, expectedSha256: agentHash(before), text: 'Then the total is 20' },
+        { path: excluded, expectedSha256: agentHash('Return 1;'), text: 'Return 2;' }
+    ],
         reason: 'Review a confirmed change to the expected total', evidence: ['story:expected-total'] });
     const id = proposal.structuredContent!.id as string;
     const endpoint = await server.start();
@@ -127,11 +134,36 @@ test('MCP repair review opens the selected proposal without approving or changin
     const review = ports.reviewRepair; delete ports.reviewRepair;
     await assert.rejects(service.call('kot_repair_review', { id }), /not available/);
     ports.reviewRepair = review; trusted = false;
-    await assert.rejects(service.call('kot_repair_review', { id }), /Trust/); trusted = true;
-    await service.repairs.approve(id, true);
-    assert.equal((await service.call('kot_operation', { id })).structuredContent!.status, 'awaiting_agent');
+    await assert.rejects(service.call('kot_repair_review', { id }), /Trust/);
+    await assert.rejects(service.decideRepair(id, [0]), /Trust/); trusted = true;
+    await assert.rejects(service.decideRepair(id, [0]), /Execution is disabled/); canExecute = true;
+    busy = true;
+    await assert.rejects(service.decideRepair(id, [0]), /Wait for the active operation/); busy = false;
+    await assert.rejects(service.call('kot_repair_apply', { id }), /requires approval/);
+    await assert.rejects(service.decideRepair(id, [2]), /Invalid repair file selection/);
+    await fs.writeFile(source, 'User modified the source');
+    await assert.rejects(service.decideRepair(id, [0]), /Source changed/);
+    assert.equal(await fs.readFile(source, 'utf8'), 'User modified the source');
+    assert.equal((await store.get(id)).status, 'awaiting_approval');
+    assert.deepEqual(refreshed, []);
+    await fs.writeFile(source, before);
+    await fs.writeFile(excluded, 'Return 3;');
+    const applying = service.decideRepair(id, [0]);
+    await assert.rejects(service.decideRepair(id, []), /Wait for the active operation/);
+    await applying;
+    const applied = (await client.callTool({ name: 'kot_operation', arguments: { id } })).structuredContent!;
+    assert.equal(applied.status, 'completed');
+    assert.deepEqual(applied.result, { applied: [{ path: await fs.realpath(source), before: agentHash(before), after: agentHash('Then the total is 20') }],
+        rejected: [await fs.realpath(excluded)], configuration: false, verified: false });
+    assert.equal((applied.request as { changes: unknown[] }).changes.length, 2);
+    assert.deepEqual((await store.get(id)).events.filter(event => event.kind === 'user_decision').map(event => event.data), [{ approved: true }]);
     await assert.rejects(service.call('kot_repair_review', { id }), /not awaiting/);
-    assert.deepEqual(opened, [id]); assert.equal(await fs.readFile(source, 'utf8'), before);
+    assert.deepEqual(opened, [id]); assert.equal(await fs.readFile(source, 'utf8'), 'Then the total is 20');
+    assert.equal(await fs.readFile(excluded, 'utf8'), 'Return 3;');
+    await assert.rejects(service.call('kot_environment', { action: 'update', repairId: id, source: root, sourceKind: 'sources', requestKey: 'rejected-config' }),
+        /approved, applied repair/);
+    await assert.rejects(service.call('kot_repair_verify', { id, tests: ['unknown-test'], requestKey: 'selected-verification' }), /Unknown test ID/);
+    assert.deepEqual(refreshed, [[await fs.realpath(source)]]);
 });
 
 test('MCP endpoint rejects missing credentials, foreign origins and untrusted workspaces', async () => {

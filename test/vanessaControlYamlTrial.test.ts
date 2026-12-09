@@ -95,6 +95,25 @@ test('decimal numeric arguments remain literal numbers rather than being mistake
     assert.match(prepareVanessaYamlTrial(source('    And Delay 1.5'), definitions()).featureText, /And Delay 1\.5\n$/u);
 });
 
+test('dates with slashes stay literal in both step trial modes', () => {
+    const step = definitions('builtInStep', 'And I input "%1 Text" text in the field named "%2 FieldName"').all[0];
+    const view = createProjectDefinitionView('input-date', [{ ...step, parameters: [
+        { name: 'Text', index: 0, source: 'quoted' }, { name: 'FieldName', index: 1, source: 'quoted' }
+    ] }]);
+    for (const value of [' 1/ 1/2025 12:11:11 AM', '12/31/2025']) {
+        const text = `And I input "${value}" text in the field named "Date"`;
+        const yaml = source(`    ${text}`);
+        const native = { ...yaml, uri: 'file:///KOT/scen.feature', filePath: '/KOT/scen.feature', text, line: 0 };
+        for (const doc of [yaml, native]) {
+            assert.equal(prepareVanessaYamlTrial(doc, view).featureText.split('\n')[3], `    ${text}`);
+            const preview = prepareVanessaScenarioTrial(doc, view, 'en');
+            assert.equal(preview.featureText.split('\n')[preview.lineNumber - 1], `\t${text}`);
+        }
+    }
+    const file = source('    And I input "1/1/2025/report.xlsx" text in the field named "Date"');
+    assert.throws(() => prepareVanessaYamlTrial(file, view), /File and attachment/u);
+});
+
 test('a missing Vanessa catalog explains the prerequisite instead of misclassifying a known step', () => {
     const view = createProjectDefinitionView('unavailable', definitions('nestedScenario').all);
     assert.throws(() => prepareVanessaYamlTrial(source('    And Delay 1'), view), /Vanessa step catalog is unavailable/u);
@@ -146,7 +165,10 @@ test('compiler substitutions, outline values, file arguments and enclosing compi
 });
 
 test('file-oriented steps with extensionless paths are rejected before relocating the runtime fragment', () => {
-    assert.throws(() => prepareVanessaYamlTrial(source('    And file exists "README"'), definitions('builtInStep', 'And file exists "%1 file"')), /File and attachment/u);
+    const view = definitions('builtInStep', 'And file exists "%1 file"');
+    for (const file of ['README', '1/1/2025']) {
+        assert.throws(() => prepareVanessaYamlTrial(source(`    And file exists "${file}"`), view), /File and attachment/u);
+    }
 });
 
 test('headers, payload rows, unclosed docstrings and folded YAML scalars are not trial steps', () => {

@@ -171,6 +171,33 @@ test('managed Test Manager run keeps authored settings and reports the confirmed
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('the compiled editor finds the matching combined JSON and rejects stale or ambiguous settings', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-compiled-settings-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const featurePath = path.join(root, 'built.feature'); const jsonPath = path.join(root, 'built.json');
+    const combinedJsonPath = path.join(root, 'built.combined.json');
+    const uri = { scheme: 'file', fsPath: featurePath };
+    fs.writeFileSync(featurePath, 'Feature: Own\nScenario: Own\n    And Delay 1\n');
+    fs.writeFileSync(jsonPath, '{"old":true}');
+    fs.writeFileSync(combinedJsonPath, '\uFEFF{"stoponerror":true}');
+    const Provider = loadPhaseSwitcherProvider({ fsPath: root });
+    const provider = Object.create(Provider.prototype) as Record<string, any>;
+    const artifact = { scenarioKey: 'own', scenarioName: 'Own', featurePath, jsonPath, combinedJsonPath };
+    Object.assign(provider, { t: (text: string) => text, _scenarioBuildArtifacts: new Map([['own', artifact]]),
+        ensureFreshScenarioCatalog: async () => {}, restoreScenarioBuildArtifactsFromDiskIfNeeded: async () => {},
+        normalizeFilePathForComparison: (file: string) => file.toLowerCase(),
+        getScenarioBuildArtifact: (_name: string, key: string) => provider._scenarioBuildArtifacts.get(key) });
+    const captured = await provider.readCompiledVanessaSettings(uri);
+    assert.equal(captured.settings.parameters, '{"stoponerror":true}');
+    assert.equal(captured.isCurrent(), true);
+    fs.writeFileSync(combinedJsonPath, '{"stoponerror":false}');
+    assert.equal(captured.isCurrent(), false);
+    provider._scenarioBuildArtifacts.set('other', { ...artifact, scenarioKey: 'other', combinedJsonPath: undefined });
+    assert.equal(await provider.readCompiledVanessaSettings(uri), undefined);
+    await assert.rejects(provider.readCompiledVanessaSettings(uri, true), /Multiple tests share/u);
+    assert.equal(await provider.readCompiledVanessaSettings({ ...uri, fsPath: path.join(root, 'standalone.feature') }), undefined);
+});
+
 test('Test Manager uses MCP by default while an explicit process setting keeps the compatibility launch', async () => {
     for (const configured of [undefined, 'process']) {
         let managed = 0; let processLaunch = 0;

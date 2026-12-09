@@ -15,7 +15,7 @@ import * as descriptions from '../src/agentScenarioDescription';
 import * as nativeSnapshot from '../src/scenarioNativeDocumentSnapshot';
 
 async function fixture(t: test.TestContext, choices: Array<number | undefined>, trusted = true, probeFails = false, nextAction: string | null = 'Copy first request') {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-ai-wizard-'));
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kot-ai-wizard-')));
     const extensionPath = path.join(root, 'extension'); const subscriptions: Array<{ dispose(): unknown }> = [];
     t.after(async () => { subscriptions.forEach(item => item.dispose()); await new Promise(resolve => setImmediate(resolve)); await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
     await fs.mkdir(path.join(extensionPath, 'out'), { recursive: true });
@@ -28,8 +28,9 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
     let infobases: AgentInfobasePorts | undefined;
     let scenarioDescription: import('../src/agentService').AgentServicePorts['scenarioDescription'];
     let reviewRepair: import('../src/agentService').AgentServicePorts['reviewRepair'];
-    const repairReviews: Array<{ record: store.AgentRecord; decide: (approved: boolean) => Promise<unknown> }> = [];
-    const repairDecisions: Array<{ id: string; approved: boolean }> = [];
+    const repairReviews: Array<{ record: store.AgentRecord; decide: (selected: readonly number[]) => Promise<unknown> }> = [];
+    const repairDecisions: Array<{ id: string; selected: readonly number[] }> = [];
+    let operations: store.AgentStore | undefined;
     let agentWorkspace: workspace.AgentWorkspace | undefined; let allowAccess = false;
     const accessPrompts: Array<{ message: string; modal: boolean; detail: string }> = [];
     const refreshed: string[][] = []; let standaloneRefreshes = 0;
@@ -77,7 +78,7 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
         vscode: host, 'node:fs/promises': fs, 'node:fs': { readFileSync }, 'node:path': path,
         './agentStore': store, './agentWorkspace': workspace,
         './agentScenarioDescription': descriptions,
-        './agentRepairReview.js': { showAgentRepairReview: (record: store.AgentRecord, decide: (approved: boolean) => Promise<unknown>) => {
+        './agentRepairReview.js': { showAgentRepairReview: (record: store.AgentRecord, decide: (selected: readonly number[]) => Promise<unknown>) => {
             repairReviews.push({ record, decide }); return { dispose() {} };
         } },
         './scenarioNativeDocumentSnapshot': nativeSnapshot,
@@ -98,10 +99,10 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
         } },
         './agentMcpServer': { AgentMcpServer: class { start() { return startServer(); } close() { return closeServer(); } } },
         './agentService': { AgentService: class {
-            readonly repairs = { approve: async (id: string, approved: boolean) => { repairDecisions.push({ id, approved }); } };
-            constructor(readonly workspace: workspace.AgentWorkspace, readonly store: unknown, ports: {
+            async decideRepair(id: string, selected: readonly number[]) { repairDecisions.push({ id, selected }); return { events: [] }; }
+            constructor(readonly workspace: workspace.AgentWorkspace, readonly store: store.AgentStore, ports: {
                 infobases: AgentInfobasePorts; scenarioDescription: typeof scenarioDescription; reviewRepair: typeof reviewRepair
-            }) { agentWorkspace = workspace; infobases = ports.infobases; scenarioDescription = ports.scenarioDescription; reviewRepair = ports.reviewRepair; }
+            }) { operations = store; agentWorkspace = workspace; infobases = ports.infobases; scenarioDescription = ports.scenarioDescription; reviewRepair = ports.reviewRepair; }
             async dispose() {}
         } }
     };
@@ -115,21 +116,24 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
     return { root, errors, copied, updates, registrations, executedCommands, commandArguments, notifications, get infobases() { return infobases!; },
         status, host, commands, startServer: (value: typeof startServer) => { startServer = value; }, closeServer: (value: typeof closeServer) => { closeServer = value; },
         descriptions: () => scenarioDescription!, refreshed, documents, standaloneRefreshes: () => standaloneRefreshes,
-        reviewRepair: (record: store.AgentRecord) => reviewRepair!(record), repairReviews, repairDecisions,
+        reviewRepair: (record: store.AgentRecord) => reviewRepair!(record), operations: () => operations!, repairReviews, repairDecisions,
         workspace: () => agentWorkspace!, accessPrompts, allowAccess: (value: boolean) => { allowAccess = value; }, stop: commands.get('kotTestToolkit.agent.stop')!,
         probes: () => probes, picks: () => picks, run: commands.get('kotTestToolkit.agent.setup')! };
 }
 
-test('the agent opens a repair panel directly and keeps approval in its native callback', async t => {
-    const h = await fixture(t, []);
+test('the agent opens a repair directly and the native review command selects the same pending repair', async t => {
+    const h = await fixture(t, [0]);
     await h.commands.get('kotTestToolkit.agent.start')!();
-    const record: store.AgentRecord = { schemaVersion: 1, id: 'selected-repair', kind: 'repair', status: 'awaiting_approval',
-        createdAt: '', updatedAt: '', request: { reason: 'Review the proposed change', changes: [] }, events: [], artifacts: [] };
+    const { record: proposal } = await h.operations().create('repair', { reason: 'Review the proposed change', changes: [] });
+    const record = await h.operations().update(proposal.id, pending => { pending.status = 'awaiting_approval'; });
     await h.reviewRepair(record);
     assert.equal(h.picks(), 0); assert.equal(h.repairReviews.length, 1);
     assert.equal(h.repairReviews[0].record, record); assert.deepEqual(h.repairDecisions, []);
-    await h.repairReviews[0].decide(false);
-    assert.deepEqual(h.repairDecisions, [{ id: record.id, approved: false }]); assert.deepEqual(h.errors, []);
+    await h.commands.get('kotTestToolkit.agent.approveRepair')!();
+    assert.equal(h.picks(), 1); assert.equal(h.repairReviews.length, 2);
+    assert.equal(h.repairReviews[1].record.id, record.id); assert.deepEqual(h.repairDecisions, []);
+    await h.repairReviews[1].decide([]);
+    assert.deepEqual(h.repairDecisions, [{ id: record.id, selected: [] }]); assert.deepEqual(h.errors, []);
 });
 
 test('the status bar reflects actual startup and serialized shutdown before a restart', async t => {

@@ -82,11 +82,20 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
     const control = <T>(acquire: (entered: () => void) => Promise<T>) => acquireVanessaControl(acquire,
         () => !!session.snapshot.runActive || ['running', 'stopping'].includes(session.snapshot.status));
     const editable = (files: readonly string[]) => {
-        if (vscode.workspace.textDocuments.some(document => document.isDirty && files.some(file => document.uri.fsPath === file))) { throw new Error('Save affected sources before an agent operation.'); }
+        if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === 'file' &&
+            files.some(file => path.relative(file, document.uri.fsPath) === ''))) { throw new Error('Save affected sources before an agent operation.'); }
     };
     const reviewRepair = async (record: AgentRecord, active: AgentService) => {
         const { showAgentRepairReview } = await import('./agentRepairReview.js');
-        context.subscriptions.push(showAgentRepairReview(record, decision => active.repairs.approve(record.id, decision)));
+        context.subscriptions.push(showAgentRepairReview(record, async selected => {
+            const result = await active.decideRepair(record.id, selected);
+            if (!selected.length) { return; }
+            if (result.events.some(event => event.kind === 'source_refresh_failed')) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('Repair applied. Refresh Test Manager to see the changes.'));
+            } else {
+                void vscode.window.showInformationMessage(vscode.l10n.t('Repair applied to source files.'));
+            }
+        }));
     };
     const savedClient = async (): Promise<VanessaDebugClient | undefined> => {
         const clients = await new VanessaDebugClientStore(context.workspaceState, context.secrets).loadCatalog();
@@ -424,6 +433,8 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                         if (agentContains(path.resolve(root, getScenarioScanRootPath()), file) || (await tests()).some(test => agentContains(path.dirname(test.source), file))) { return 'test'; }
                         return 'unknown';
                     },
+                    prepareCompanionChanges: async (selected, proposed) => (await import('./agentSpprMetadata.js')).prepareAgentSpprMetadata(
+                        workspace, selected, proposed, () => provider.ensureFreshScenarioCatalog()),
                     assertEditable: editable,
                     changed: async files => { await provider.refreshFromExternalStateChange({ refreshCache: true, changedSourceUris: files.map(file => vscode.Uri.file(file)) }); await standalone.refresh(); },
                     busy: () => session.busy || provider.agentBuildBusy

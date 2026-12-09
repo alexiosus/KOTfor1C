@@ -1,6 +1,6 @@
 {
   "ext.displayName": "KOT for 1C",
-  "ext.description": "Keep On Testing: набор инструментов для YAML-сценариев тестов 1С",
+  "ext.description": "Keep On Testing: рабочее место тестировщика 1С",
   "config.generalTitle": "Общие настройки",
   "config.phaseSwitcherSettings.title": "Менеджер тестов и UI",
   "config.editorSettings.title": "Настройки редактора",
@@ -197,7 +197,6 @@
   "cmd.closeScenarioProperties.title": "Закрыть свойства теста",
   "cmd.changeScenarioGroup.title": "Изменить группу сценария",
   "view.scenarioProperties.title": "Свойства теста",
-  "config.editor.autoOpenTestProperties.description": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT. Фокус остаётся в редакторе.",
   "config.projectCatalogs.title": "Каталоги проекта и нумерация",
   "config.catalogs.projects.markdownDescription": "Проекты. Заполняйте на вкладке **Рабочая область (Workspace)** или **Папка (Folder)**. Изменения синхронизируются с `.kot/property-catalogs.yml` (`projects`) и передаются через Git.",
   "config.catalogs.responsibles.markdownDescription": "Ответственные. Заполняйте на вкладке **Рабочая область (Workspace)** или **Папка (Folder)**. Общий файл: `.kot/property-catalogs.yml` (`responsibles`). Здесь имена ответственных, без учётных данных клиентов тестирования.",
@@ -254,6 +253,7 @@
   "cmd.vanessaControl.oneStep.title": "Vanessa: Выполнить один шаг",
   "cmd.vanessaControl.runFromLine.title": "Vanessa: Запустить с этого шага",
   "cmd.vanessaControl.runScenario.title": "Vanessa: Выполнить сценарий с начала",
+  "cmd.vanessaControl.applyCompiledSettings.title": "Применить настройки собранного теста в Vanessa…",
   "cmd.vanessaControl.toggleBreakpoint.title": "Переключить точку останова KOT",
   "cmd.vanessaControl.listBreakpoints.title": "Точки останова Vanessa",
   "cmd.vanessaControl.tryYamlStep.title": "Vanessa: Попробовать шаг YAML без сборки",
