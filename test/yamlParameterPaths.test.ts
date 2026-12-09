@@ -17,8 +17,26 @@ test('compiler pickers preserve portable project paths, parents and cross-drive 
     assert.equal(paths.formatPickedParameterPath('/repo', '/Repo', folder), '../repo');
     assert.equal(paths.getBuildParameterPathField('ModelDBSettings')?.kind, 'file');
     assert.equal(paths.getBuildParameterPathField('CompileFile')?.save, true);
-    assert.equal(paths.getBuildParameterPathField('LaunchDBFolder', 'File="C:\\base";'), undefined);
     assert.equal(paths.getBuildParameterPathField('RepoPath'), undefined, 'a repository URL is not a local path');
+});
+
+test('managed infobases use the format required by each launch parameter', () => {
+    const root = 'C:\\repo';
+    const folder = 'C:\\repo\\QA Bases\\Demo';
+    const server = 'Srvr="test server";Ref="QA Demo";';
+    for (const key of ['LaunchDBFolder', 'TestClientDBPath']) {
+        const field = paths.getBuildParameterPathField(key)!;
+        assert.equal(field.kind, 'infobase');
+        assert.equal(paths.formatPickedParameterPath(folder, root, field), 'QA Bases/Demo');
+        assert.equal(paths.formatPickedParameterPath('D:\\QA Bases\\Demo', root, field), 'D:\\QA Bases\\Demo');
+        assert.equal(paths.formatPickedParameterPath(server, root, field), server);
+    }
+    for (const key of ['InfobasePath', 'TestClientDB']) {
+        const field = paths.getBuildParameterPathField(key)!;
+        assert.equal(field.kind, 'infobase');
+        assert.equal(paths.formatPickedParameterPath(folder, root, field), 'File="C:\\repo\\QA Bases\\Demo";');
+        assert.equal(paths.formatPickedParameterPath(server, root, field), server);
+    }
 });
 
 test('VA path metadata works with aliases and excludes flags and cloud identifiers', () => {
@@ -26,13 +44,13 @@ test('VA path metadata works with aliases and excludes flags and cloud identifie
     for (const key of ['allurepath', 'librarycatalogs', 'PathToadb', 'textlogname']) {
         const field = definitions.find(item => item.keys.includes(key))?.pathField;
         assert.ok(field, key);
-        assert.deepEqual(paths.getParameterPathField('additional', key, ''), field);
+        assert.deepEqual(paths.getParameterPathField('additional', key), field);
         assert.equal(paths.formatPickedParameterPath('C:\\data', 'C:\\repo', field!), 'C:\\data');
     }
-    assert.equal(paths.getParameterPathField('additional', 'useaddin', 'true'), undefined);
-    assert.equal(paths.getParameterPathField('additional', 'ЗаписьВидео.ЗаписьВидеоYandexTTSИдентификаторКаталога', ''), undefined);
-    assert.equal(paths.getParameterPathField('additional', '/ОтчетAllure/КаталогВыгрузкиAllure', '')?.kind, 'folder');
-    assert.equal(paths.getParameterPathField('globalVars', 'Data', '')?.kind, 'choice');
+    assert.equal(paths.getParameterPathField('additional', 'useaddin'), undefined);
+    assert.equal(paths.getParameterPathField('additional', 'ЗаписьВидео.ЗаписьВидеоYandexTTSИдентификаторКаталога'), undefined);
+    assert.equal(paths.getParameterPathField('additional', '/ОтчетAllure/КаталогВыгрузкиAllure')?.kind, 'folder');
+    assert.equal(paths.getParameterPathField('globalVars', 'Data')?.kind, 'choice');
 });
 
 test('choosing multiple library paths retains existing entries and refuses malformed arrays', () => {
@@ -45,6 +63,8 @@ test('choosing multiple library paths retains existing entries and refuses malfo
 test('path dialogs use the right field type and keep cancellation without changing a value', async () => {
     const ts = require('typescript') as typeof import('typescript'); const module = { exports: {} as any };
     const dialogs: any[] = []; let selection: any = [{ fsPath: 'C:\\repo\\features' }];
+    const infobasePickers: any[] = [];
+    let managedInfobase: string | undefined = 'C:\\repo\\QA Bases\\Demo';
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/yamlParametersManager.ts', 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
     }).outputText, { module, exports: module.exports, require: (name: string) => {
@@ -55,6 +75,14 @@ test('path dialogs use the right field type and keep cancellation without changi
             showSaveDialog: async (options: any) => { dialogs.push(options); return selection?.[0]; }
         } }; }
         if (name === './yamlParameterPaths') { return paths; }
+        if (name === './infobaseManager.js') {
+            return {
+                pickManagedInfobasePath: async (_context: unknown, _translate: unknown, options: unknown) => {
+                    infobasePickers.push(options);
+                    return managedInfobase;
+                }
+            };
+        }
         if (['path', 'fs', 'node:crypto'].includes(name)) { return require(name); }
         return {};
     } });
@@ -72,6 +100,12 @@ test('path dialogs use the right field type and keep cancellation without changi
     assert.equal(dialogs.at(-1).saveLabel, 'Select');
     const count = dialogs.length;
     await assert.rejects(pick('additional', 'librarycatalogs', 'broken'));
+    assert.equal(await pick('build', 'TestClientDB', 'Srvr="old";Ref="demo";'), 'File="C:\\repo\\QA Bases\\Demo";');
+    assert.equal(infobasePickers[0]?.allowBuildOnly, false);
+    assert.deepEqual(Array.from(infobasePickers[0].allowedKinds), ['file', 'server']);
+    managedInfobase = undefined;
+    assert.equal(await pick('build', 'LaunchDBFolder', 'bases/demo'), undefined);
+    assert.equal(infobasePickers.length, 2);
     assert.equal(dialogs.length, count);
 });
 

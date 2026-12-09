@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { AgentWorkspace, agentContains } from '../src/agentWorkspace';
+import { AgentWorkspace, agentContains, agentFileHash } from '../src/agentWorkspace';
 import * as definitionQueries from '../src/agentDefinitionQueries';
 import * as uiCommands from '../src/agentUiCommands';
 import * as featureEditorActions from '../src/featureEditorActions';
@@ -16,12 +16,13 @@ import { AgentStore } from '../src/agentStore';
 import { agentString, validateAgentArguments } from '../src/agentTools';
 import { VanessaDebugClientStore } from '../src/vanessaDebugClients';
 import { ScenarioPropertiesSession } from '../src/scenarioPropertiesSession';
-import { kotWindow } from '../src/kotInteraction';
+import { kotCancellationToken, kotWindow, withKotInteraction } from '../src/kotInteraction';
 import * as filesModel from '../src/scenarioFilesModel';
 
 async function harness(t: test.TestContext) {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-native-actions-'));
-    t.after(async () => { assert.ok(agentContains(os.tmpdir(), root)); await fs.rm(root, { recursive: true, force: true }); });
+    const temporary = await fs.realpath(os.tmpdir());
+    const root = await fs.mkdtemp(path.join(temporary, 'kot-native-actions-'));
+    t.after(async () => { assert.ok(agentContains(temporary, root)); await fs.rm(root, { recursive: true, force: true }); });
     const uri = (file: string) => ({ fsPath: file, scheme: 'file', toString: () => pathToFileURL(file).href });
     const values = new Map<string, unknown>(); const secrets = new Map<string, string>(); const calls: unknown[][] = [];
     const context = { extensionPath: process.cwd(), workspaceState: { get: (key: string) => values.get(key), update: async (key: string, value: unknown) => { values.set(key, value); } },
@@ -33,12 +34,12 @@ async function harness(t: test.TestContext) {
     const base = { id: 'existing', infobaseKind: 'file', infobasePath: root, displayName: 'Before', state: 'ready', roles: [], sources: [] };
     const module = { exports: {} as any }; const ts = require('typescript') as typeof import('typescript');
     const dependencies: Record<string, unknown> = {
-        vscode: { window: nativeWindow, workspace: { textDocuments: documents, openTextDocument: async (target: { fsPath: string }) => documents.find(value => value.uri.fsPath === target.fsPath) },
+        vscode: { window: nativeWindow, l10n: { t: (message: string) => message }, workspace: { textDocuments: documents, openTextDocument: async (target: { fsPath: string }) => documents.find(value => value.uri.fsPath === target.fsPath) },
             Uri: { file: uri, parse: (value: string) => uri(fileURLToPath(value)) }, Selection: class {},
             commands: { getCommands: async () => ['kotTestToolkit.fixScenarioIssues'], executeCommand: async (...args: unknown[]) => { calls.push(args); } },
-            CancellationTokenSource: class { token = {}; cancel() {} } },
-        './agentWorkspace': { AgentWorkspace, agentHash: (value: string) => require('crypto').createHash('sha256').update(value).digest('hex') },
-        './agentTools': { agentString }, './vanessaDebugClients': { VanessaDebugClientStore },
+            CancellationTokenSource: class { token = { onCancellationRequested: () => ({ dispose() {} }) }; cancel() {} } },
+        './agentWorkspace': { AgentWorkspace, agentFileHash, agentHash: (value: string) => require('crypto').createHash('sha256').update(value).digest('hex') },
+        './agentTools': { agentString }, './vanessaDebugClients': { VanessaDebugClientStore }, './kotInteraction': { kotCancellationToken },
         './agentDefinitionQueries': definitionQueries, './agentUiCommands': uiCommands,
         './featureEditorActions': featureEditorActions, './exportScenarioMetadata': exportScenarioMetadata, './standaloneFeatureModel': standaloneFeatureModel,
         './infobaseManager': { renameInfobaseInteractive: async (_context: unknown, target: any) => { target.displayName = await window.showInputBox({ title: 'Launcher name' }); return target.displayName; },
@@ -51,7 +52,7 @@ async function harness(t: test.TestContext) {
     };
     vm.runInNewContext(ts.transpileModule(await fs.readFile('src/agentNativeActions.ts', 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-    }).outputText, { exports: module.exports, module, process, Buffer, console, require: (name: string) => name in dependencies ? dependencies[name] : require(name) });
+    }).outputText, { exports: module.exports, module, process, Buffer, console, AbortController, require: (name: string) => name in dependencies ? dependencies[name] : require(name) });
     const ports: any = { context, workspace: new AgentWorkspace(root), provider: { refreshFromExternalStateChange: async () => {} }, standalone: { refresh: async () => {} }, session: {},
         infobases: { refresh: async () => ({ infobases: [base] }) }, snapshots: { invalidate() {}, ensureReady: async () => ({ items, viewIdentity: 'empty' }) }, library: {}, favorites: {}, files,
         infobasePreferences: async () => ({}), properties: () => ({ session: propertySession }) };
@@ -59,6 +60,28 @@ async function harness(t: test.TestContext) {
     return { root, adapter, calls, documents, context, base, uri, dependencies, files, ports, items: (value: any[]) => { items = value; },
         properties: (host: ConstructorParameters<typeof ScenarioPropertiesSession>[0]) => { propertySession = new ScenarioPropertiesSession(host); }, nativeWindow };
 }
+
+test('user questions go directly to VS Code and return the answer or dismissal', async t => {
+    const h = await harness(t);
+    const token = {};
+    let shown = 0;
+    Object.assign(h.nativeWindow, {
+        showQuickPick: async (choices: string[], options: { placeHolder: string }, pendingToken: unknown) => {
+            assert.equal(pendingToken, token);
+            assert.equal(options.placeHolder, 'Which persona should run this test?');
+            shown++;
+            return choices[1];
+        }
+    });
+    const answer = await withKotInteraction({
+        ask: async () => assert.fail('A user question must not be routed back to the agent'),
+        notify() {}, progress() {}, token, resolvePath: async () => undefined
+    }, () => h.adapter.invoke('user.ask', { question: 'Which persona should run this test?', choices: ['Clerk', 'Manager'] }));
+    assert.equal((answer as { answer: string }).answer, 'Manager');
+    assert.equal(shown, 1);
+    assert.equal((await h.adapter.invoke('user.ask', { question: 'Which base?' }) as { dismissed: boolean }).dismissed, true);
+    await assert.rejects(h.adapter.invoke('user.ask', { question: 'Which base?', choices: ['A', ' A '] }), /distinct/u);
+});
 
 test('every contributed command and menu alias has an API route or an explicit native-user control', async t => {
     const h = await harness(t);
@@ -77,7 +100,8 @@ test('every contributed command and menu alias has an API route or an explicit n
     for (const row of coverage) {
         if (row.action && !row.action.startsWith('kot_')) { assert.ok(actions.has(row.action), row.command); }
     }
-    assert.equal(coverage.find(row => row.command === 'kotTestToolkit.agent.approveRepair').status, 'user_control');
+    const repairReview = coverage.find(row => row.command === 'kotTestToolkit.agent.approveRepair');
+    assert.equal(repairReview.status, 'available'); assert.equal(repairReview.action, 'kot_repair_review');
     assert.ok(!actions.has('ui.agent.approveRepair')); assert.ok(!actions.has('ui.agent.stop'));
 });
 
@@ -152,6 +176,35 @@ test('native catalog is unique, schema guarded and invokes a named launcher wiza
     assert.equal((await store.get(operation.id)).status, 'completed'); assert.equal(h.base.displayName, 'KOT-test-ib');
     await h.adapter.invoke('infobase.dump_dt', { infobaseId: 'existing' }); assert.deepEqual(h.calls[0], ['dump', h.root]);
     await assert.rejects(h.adapter.invoke('infobase.rename', { infobaseId: 'stale' }), /infobase changed/);
+});
+
+test('runtime syntax returns Vanessa diagnostics for the requested saved feature without switching editors', async t => {
+    const h = await harness(t);
+    const file = path.join(h.root, 'example.feature');
+    await fs.writeFile(file, 'Feature: Test');
+    let changeDuringCheck = false;
+    const diagnostic = 'Unknown step at line 3';
+    h.ports.session.withDiagnosticControl = async (check: (diagnostics: { checkSyntax(source: string): Promise<string> }) => Promise<unknown>) => check({
+        checkSyntax: async source => {
+            assert.equal(source, file);
+            if (changeDuringCheck) { await fs.appendFile(file, '\nScenario: Changed'); }
+            return diagnostic;
+        }
+    });
+    const store = new AgentStore(path.join(h.root, 'operations'));
+    const actions = new AgentActions(store, h.adapter);
+    t.after(() => actions.dispose());
+    const operation = await actions.start('debug.runtime_syntax', { source: 'example.feature' }, 'syntax');
+    for (let i = 0; actions.busy && i < 200; i++) { await new Promise(resolve => setTimeout(resolve, 5)); }
+    const result = await store.get(operation.id);
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.result, { actionId: 'debug.runtime_syntax', result: { source: file, sha256: await agentFileHash(file), diagnostic }, notifications: [] });
+    assert.equal(h.nativeWindow.activeTextEditor, undefined);
+    h.documents.push({ uri: h.uri(file), isDirty: true });
+    await assert.rejects(h.adapter.invoke('debug.runtime_syntax', { source: file }), /Save the source/);
+    h.documents.length = 0;
+    changeDuringCheck = true;
+    await assert.rejects(h.adapter.invoke('debug.runtime_syntax', { source: file }), /source changed/);
 });
 
 test('attachments select source files by default, require explicit compiled resources and cancel changed uploads', async t => {

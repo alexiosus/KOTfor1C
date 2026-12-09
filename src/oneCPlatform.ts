@@ -1,8 +1,10 @@
-import { kotWindow, hasKotInteraction } from './kotInteraction';
+import { kotWorkspace, kotWindow, hasKotInteraction } from './kotInteraction';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { getTranslator, type Translator } from './localization';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -423,7 +425,7 @@ export async function detectInstalledOneCClientExePath(): Promise<string | null>
 }
 
 export function getConfiguredOneCPlatforms(
-    config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('kotTestToolkit')
+    config: vscode.WorkspaceConfiguration = workspaceSettings.getConfiguration('kotTestToolkit')
 ): ConfiguredOneCPlatform[] {
     return getConfiguredOneCPlatformsFromCatalog(config);
 }
@@ -431,7 +433,7 @@ export function getConfiguredOneCPlatforms(
 export async function saveConfiguredOneCPlatforms(
     platforms: ConfiguredOneCPlatform[]
 ): Promise<ConfiguredOneCPlatform[]> {
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const target = getConfigurationTarget();
     const normalizedPlatforms = dedupePlatforms(platforms);
     const currentCatalogPlatforms = getConfiguredOneCPlatformsFromCatalog(config);
@@ -451,7 +453,7 @@ export async function saveConfiguredOneCPlatforms(
 }
 
 export async function ensureOneCPlatformsCatalogInitialized(): Promise<ConfiguredOneCPlatform[]> {
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const catalogPlatforms = getConfiguredOneCPlatformsFromCatalog(config);
 
     if (catalogPlatforms.length > 0) {
@@ -470,7 +472,7 @@ export async function resolveOneCPlatformForLaunch(
     t: Translator,
     options?: ResolveOneCPlatformForLaunchOptions
 ): Promise<ConfiguredOneCPlatform | null> {
-    const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    const config = workspaceSettings.getConfiguration('kotTestToolkit');
     const configuredPlatforms = await ensureOneCPlatformsCatalogInitialized();
     if (configuredPlatforms.length === 0) {
         showPlatformConfigurationError(

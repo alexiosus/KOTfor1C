@@ -1,7 +1,10 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
 import { parseBlockKeyword } from './blockKeywordParser';
 import { isScenarioYamlFile } from './yamlValidator';
 import { getCompilerScenarioBody, scanCompilerLines } from './scenarioCompilerSyntax';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const semanticTokenTypes = [
     'gherkinComment',
@@ -46,7 +49,7 @@ interface LineSpan {
 interface TokenSink { push(line: number, char: number, length: number, type: number, modifiers: number): void }
 
 function isScenarioHighlightingEnabled(document: vscode.TextDocument): boolean {
-    return vscode.workspace
+    return workspaceSettings
         .getConfiguration('kotTestToolkit', document.uri)
         .get<boolean>('editor.useFeatureLanguageModeForScenarioYaml', true);
 }

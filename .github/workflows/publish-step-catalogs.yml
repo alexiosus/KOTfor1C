@@ -42,7 +42,8 @@ jobs:
             out/test/bslStepSourceParser.test.js \
             out/test/stepCatalog.test.js \
             out/test/stepCatalogCategories.test.js \
-            out/test/stepCatalogGenerator.test.js
+            out/test/stepCatalogGenerator.test.js \
+            out/test/vanessaParameterCatalog.test.js
 
       - name: Resolve and download the Vanessa release
         id: source
@@ -161,6 +162,12 @@ jobs:
             throw new Error('Generated catalog category coverage does not match its contents.');
           }
           NODE
+
+          node tools/updateVanessaParameterCatalog.cjs \
+            "$SOURCE_ROOT/VanessaAutomation/Ext/ObjectModule.bsl" \
+            "$SOURCE_ROOT/VanessaAutomation/Forms/УправляемаяФорма/Ext/Form/Module.bsl" \
+            "$SOURCE_ROOT/docs/JsonParams/JsonParamsRU.md" \
+            "$PUBLICATION_ROOT/$VERSION/parameters.json" "$VERSION"
 
           git -C "$PUBLICATION_ROOT" config user.name "Alexey Eremeev"
           git -C "$PUBLICATION_ROOT" config user.email "48015759+alexiosus@users.noreply.github.com"

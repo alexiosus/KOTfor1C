@@ -2,7 +2,7 @@ import { getGherkinStepAnnotationTarget } from './gherkinAnnotations';
 import { collectGherkinSyntaxErrors } from './gherkinSyntaxValidator.js';
 import { parseStandaloneFeatureSource } from './standaloneFeatureModel';
 import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnapshot';
-import { parseCompilerParameterBinding, scanCompilerLines } from './scenarioCompilerSyntax';
+import { compilerBlock, parseCompilerParameterBinding, scanCompilerLines } from './scenarioCompilerSyntax';
 import { getFeatureEditorSteps, scanFeatureStructure } from './featureEditorActions';
 
 export type VanessaFeatureRunMode = 'oneStep' | 'runFromLine' | 'runScenario';
@@ -33,9 +33,13 @@ export async function prepareSavedVanessaFeature(source: VanessaFeatureDocument,
     return current;
 }
 
-export function isExecutableFeatureLine(source: VanessaFeatureDocument, line: number): boolean {
+export function isExecutableFeatureLine(source: VanessaFeatureDocument, line: number, exact = false): boolean {
     if (!source.uri.startsWith('file:') || !/\.feature$/iu.test(source.uri) || !Number.isSafeInteger(line) || line < 0) { return false; }
-    return !!getGherkinStepAnnotationTarget({ ...source, language: parseStandaloneFeatureSource(source.text, '').language }, line);
+    const target = getGherkinStepAnnotationTarget({ ...source, language: parseStandaloneFeatureSource(source.text, '').language }, line);
+    if (!target || !exact) { return !!target; }
+    const block = compilerBlock(source.text.split(/\r\n|\r|\n/u)[line]);
+    if (block && (block.phase !== 'open' || block.family === 'try' || block.dialect === 'preprocessor')) { return false; }
+    try { resolveVanessaStepLine(source, line, 'oneStep', true); return true; } catch { return false; }
 }
 
 /** Syntactic F11 availability; the trial command also confirms adjacent SPPR metadata. */
@@ -46,16 +50,27 @@ export function isExecutableVanessaFragmentLine(source: VanessaFeatureDocument):
     return !!line?.trim() && scanCompilerLines(lines)[source.line].kind === 'code' && !parseCompilerParameterBinding(line);
 }
 
-/** Vanessa runFromLine accepts a step inside a tree group, not its heading. */
-export function resolveVanessaStepLine(source: VanessaFeatureDocument, line: number, mode: 'oneStep' | 'runFromLine'): number {
+function isOutlineExample(source: VanessaFeatureDocument, line: number): boolean {
+    const document = { ...source, language: parseStandaloneFeatureSource(source.text, '').language };
+    const { lines, sections } = scanFeatureStructure(document);
+    const row = lines[line];
+    if (!row || row.inDocString || !/^\s*\|/u.test(row.text)) { return false; }
+    const example = sections.filter(section => section.line.number < line).at(-1);
+    const owner = example && sections.filter(section => section.line.number < example.line.number && section.kind !== 'examples').at(-1);
+    if (example?.kind !== 'examples' || owner?.kind !== 'outline') { return false; }
+    const preceding = lines.slice(example.line.number + 1, line).filter(entry => !/^\s*(?:#.*|\/\/.*)?$/u.test(entry.text));
+    return preceding.length > 0 && preceding.every(entry => !entry.inDocString && /^\s*\|/u.test(entry.text));
+}
+
+export function resolveVanessaStepLine(source: VanessaFeatureDocument, line: number, mode: 'oneStep' | 'runFromLine', exact = false): number {
     const lines = source.text.split(/\r\n|\n|\r/u);
-    if (mode !== 'runFromLine' || !/^\s*\*/u.test(lines[line] ?? '')) { return line; }
+    if (!/^\s*\*/u.test(lines[line] ?? '') || mode === 'oneStep' && !exact) { return line; }
     const width = /^[ \t]*/u.exec(lines[line])![0].length;
     for (let index = line + 1; index < lines.length; index++) {
         const text = lines[index];
         if (!text.trim() || /^\s*(?:#|\/\/|@)/u.test(text)) { continue; }
         if (/^[ \t]*/u.exec(text)![0].length <= width) { break; }
-        if (!/^\s*\*/u.test(text) && isExecutableFeatureLine(source, index)) { return index; }
+        if (!/^\s*\*/u.test(text) && isExecutableFeatureLine(source, index)) { return exact ? line : index; }
     }
     throw new Error('The selected group has no executable steps.');
 }
@@ -79,6 +94,7 @@ export class VanessaFeatureControl {
     constructor(private readonly ports: VanessaFeatureFilePorts & {
         execute(mode: VanessaFeatureRunMode, filePath: string, line: number, scenarioLines?: readonly number[]): Promise<number | void>;
         selectLine?(line: number): void;
+        supportsExactRunLines?(): boolean;
     }) {}
 
     async run(mode: VanessaFeatureRunMode): Promise<void> {
@@ -91,12 +107,19 @@ export class VanessaFeatureControl {
             scenarioLines = scenarioSelectionLines(source);
             executionLine = scenarioLines[0];
         } else {
-            if (!isExecutableFeatureLine(source, source.line)) { throw new Error('Place the cursor on an executable step in a saved feature.'); }
-            const target = getGherkinStepAnnotationTarget({ ...source, language: parseStandaloneFeatureSource(source.text, '').language }, source.line)!;
-            if (mode === 'runFromLine' && /^\s*(?:Background|Предыстория|Контекст)\s*:/iu.test(source.text.split(/\r?\n/u)[target.sectionLine] ?? '')) {
+            const exact = this.ports.supportsExactRunLines?.() === true;
+            const lines = source.text.split(/\r\n|\r|\n/u);
+            const target = getGherkinStepAnnotationTarget({ ...source, language: parseStandaloneFeatureSource(source.text, '').language }, source.line);
+            const branch = exact ? compilerBlock(lines[source.line] ?? '') : null;
+            const example = exact && mode === 'runFromLine' && isOutlineExample(source, source.line);
+            if (!source.uri.startsWith('file:') || !/\.feature$/iu.test(source.uri) || !target && !example ||
+                branch && (branch.phase !== 'open' || branch.family === 'try' || branch.dialect === 'preprocessor')) {
+                throw new Error('Place the cursor on an executable step in a saved feature.');
+            }
+            if (mode === 'runFromLine' && target && /^\s*(?:Background|Предыстория|Контекст)\s*:/iu.test(lines[target.sectionLine] ?? '')) {
                 throw new Error('Select a scenario step. Background cannot be a starting point.');
             }
-            executionLine = resolveVanessaStepLine(source, source.line, mode) + 1;
+            executionLine = resolveVanessaStepLine(source, source.line, mode, exact) + 1;
         }
         if (collectGherkinSyntaxErrors(source.text).length) { throw new Error('Fix the feature syntax before executing a step.'); }
         this.busy = true;
@@ -108,7 +131,9 @@ export class VanessaFeatureControl {
                 : await this.ports.execute(mode, source.filePath, executionLine);
             const active = this.ports.current();
             if (mode === 'oneStep' && typeof next === 'number' && next > source.line + 1 && active && active.uri === source.uri && active.text === source.text &&
-                !active.dirty && active.line === source.line && isExecutableFeatureLine(active, next - 1)) { this.ports.selectLine?.(next - 1); }
+                !active.dirty && active.line === source.line && isExecutableFeatureLine(active, next - 1, this.ports.supportsExactRunLines?.())) {
+                this.ports.selectLine?.(next - 1);
+            }
         } finally { this.busy = false; }
     }
 }

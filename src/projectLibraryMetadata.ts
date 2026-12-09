@@ -64,7 +64,15 @@ export async function reloadProjectScenarioMetadata(infos: readonly TestInfo[], 
     for (const [root, identities] of roots) {
         cacheProjectLibrarySnapshot(root, await createProjectLibraryStore(root, workspaceRoots, scanRoots, beforeWrite, identities).readMetadata('display'));
     }
-    return infos.map(info => applyCachedProjectScenarioMetadata(info, workspaceRoots, scanRoots));
+    const validated = new Map<string, ProjectLibrarySnapshot | undefined>();
+    return infos.map(info => {
+        try {
+            const { root, identity } = location(info, workspaceRoots, scanRoots);
+            if (!validated.has(root)) { validated.set(root, getCachedProjectLibrarySnapshot(root)); }
+            const snapshot = validated.get(root);
+            return snapshot ? project(info, snapshot, identity) : info;
+        } catch { return info; }
+    });
 }
 
 export interface CreatedProjectScenarioMetadata {
@@ -213,7 +221,9 @@ export async function loadProjectScenarioMetadata(infos: readonly TestInfo[], wo
         }
         cacheProjectLibrarySnapshot(root, snapshot);
     }
-    return infos.map(info => { const { root, identity } = location(info, workspaceRoots, scanRoots); return project(info, getCachedProjectLibrarySnapshot(root)!, identity); });
+    // Validate the branch once per root for this synchronous projection batch.
+    const validated = new Map([...byRoot.keys()].map(root => [root, getCachedProjectLibrarySnapshot(root)]));
+    return infos.map(info => { const { root, identity } = location(info, workspaceRoots, scanRoots); return project(info, validated.get(root)!, identity); });
 }
 
 export async function renameProjectLibraryGroup(groupId: string, expectedName: string, name: string, roots: readonly string[], beforeWrite: (root: string) => void, scanRoots: readonly string[] = roots): Promise<void> {

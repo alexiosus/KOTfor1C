@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -8,6 +8,8 @@ import { resolveScenarioScanRootFsPath } from './scenarioScanRoot';
 import { renderFeatureTemplate, validateFeatureTitle } from './featureTemplate';
 import { buildStandaloneFeatureLaunchJson, parseStandaloneFeatureLaunchJson } from './standaloneFeatureLaunch';
 import { YamlParametersManager } from './yamlParametersManager';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -61,7 +63,7 @@ export async function createFeature(context: vscode.ExtensionContext, options: C
         if (!workspace || workspace.uri.scheme !== 'file') {
             throw new Error(t('Open a local workspace to create a feature.'));
         }
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const language = options.language ?? getConfiguredScenarioLanguage(config);
         const featureTitle = options.featureTitle ?? await kotUi.showInputBox({
             title: t('New feature'), prompt: t('Feature title'), ignoreFocusOut: true,
@@ -125,7 +127,7 @@ export async function generateFeatureJson(context: vscode.ExtensionContext, feat
             ...profile, label: profile.name, description: profile.id === summary.activeProfileId ? t('Current') : undefined
         })), { title: t('Parameter profile for feature JSON'), ignoreFocusOut: true });
         if (!selected) { return undefined; }
-        const profile = await manager.loadProfileSnapshot(selected.id);
+        const profile = await manager.loadProfileSnapshot(selected.id, featureUri);
         if (!profile) { throw new Error(t('The selected parameter profile no longer exists.')); }
         const outputPath = featureUri.fsPath.replace(/\.feature$/iu, '.json');
         let previousText: string | undefined;
@@ -141,7 +143,7 @@ export async function generateFeatureJson(context: vscode.ExtensionContext, feat
         }
         const workspace = vscode.workspace.getWorkspaceFolder(featureUri) ?? vscode.workspace.workspaceFolders?.[0];
         const workspaceRootPath = workspace?.uri.fsPath ?? path.dirname(featureUri.fsPath);
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const json = buildStandaloneFeatureLaunchJson(profile, {
             featurePath: featureUri.fsPath, workspaceRootPath,
             runtimeDirectory: config.get<string>('runtime.directory', '.vscode/kot-runtime'),

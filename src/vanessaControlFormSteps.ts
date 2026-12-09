@@ -30,14 +30,18 @@ export class VanessaFormStepCache {
     }
     clear(): void { this.entries.clear(); this.context = undefined; }
 }
-/** A missing/ambiguous fenced state cannot establish cache validity. */
-export function formStepSection(text: string, heading: string): string | undefined {
-    const prefix = heading + '\n'; const start = text.indexOf(prefix);
-    if (start < 0 || text.indexOf(prefix, start + prefix.length) >= 0) { return; }
-    const body = text.slice(start + prefix.length).split('\n## ')[0].trim();
+export const formCheckHeadings = ['## Gherkin-состояние формы', '## Gherkin form state'] as const;
+export const formSuggestionHeadings = ['## Часто используемые шаги для текущего элемента', '## Frequently used steps for the current element'] as const;
+
+/** A missing or ambiguous fenced state cannot establish cache validity. */
+export function formStepSection(text: string, ...headings: string[]): string | undefined {
+    const sections = ('\n' + text).split('\n## ').slice(1);
+    const selected = sections.filter(section => headings.some(heading => section.startsWith(heading.slice(3) + '\n')));
+    if (selected.length !== 1) { return; }
+    const body = selected[0].slice(selected[0].indexOf('\n') + 1).trim();
     // .45 appends window messages after the fence without a new Markdown section.
     // Read the fenced payload only; the footer is not part of the generated steps.
-    return /^```gherkin\n([\s\S]*?)\n```(?:\n|$)/u.exec(body)?.[1].trim();
+    return /^```gherkin\n([\s\S]*?)\n```(?:\n|$)/u.exec(body)?.[1].replace(/^\n+|\n+$/gu, '');
 }
 export function formStepTarget(snapshot: FormExplorerSnapshot, path: string): { element: FormExplorerElementInfo; table?: FormExplorerElementInfo } | undefined {
     const all: FormExplorerElementInfo[] = [];
@@ -52,7 +56,8 @@ export function formStepTarget(snapshot: FormExplorerSnapshot, path: string): { 
     if (!target) { return; }
     const { element, ancestors } = target;
     if (!element.name || all.filter(row => row.name === element.name).length !== 1 ||
-        [element, ...ancestors].some(row => row.visible === false || row.available === false || row.enabled === false) ||
+        element.visible === false || ancestors.some(row => row.visible === false) && !snapshot.source?.visibilityIncludesParents ||
+        [element, ...ancestors].some(row => row.available === false || row.enabled === false) ||
         /group|групп|decoration|декорац/iu.test(element.kind ?? element.type ?? '')) { return; }
     return { element, table: [...ancestors].reverse().find(row => row.kind === 'table') };
 }

@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeInfobaseConnectionIdentity, normalizeInfobaseReference } from './oneCInfobaseConnection';
 import { getVanessaDebugClientAuthentication, type VanessaDebugClient, type VanessaDebugClientStore } from './vanessaDebugClients';
-import { prepareVanessaClientProfile, sameVanessaClientProfile, matchesVanessaClientSettings as settingsMatch, parseVanessaClientLaunchSettings as clientLaunchSettings, VanessaClientControlError, type VanessaClientProfile, type VanessaRuntimeClients } from './vanessaControlClients';
+import { canDeleteVanessaClientProfile, prepareVanessaClientProfile, sameVanessaClientProfile, matchesVanessaClientSettings as settingsMatch, parseVanessaClientLaunchSettings as clientLaunchSettings, isMaskedVanessaPassword, VanessaClientControlError, type VanessaClientProfile, type VanessaRuntimeClients } from './vanessaControlClients';
 import type { VanessaControlSnapshot } from './vanessaControlSession';
 
 export interface VanessaInfobaseConnection {
     generation: number; ready: boolean; busy: boolean; read: boolean; write: boolean; connect: boolean; disconnect: boolean;
-    connected?: boolean; port?: boolean;
+    connected?: boolean; port?: boolean; profileGet?: boolean; profileDelete?: boolean;
 }
 export function getVanessaInfobaseConnection(snapshot: Pick<VanessaControlSnapshot, 'generation' | 'status' | 'capabilities'>, busy: boolean): VanessaInfobaseConnection {
     const caps = snapshot.capabilities;
@@ -14,7 +14,8 @@ export function getVanessaInfobaseConnection(snapshot: Pick<VanessaControlSnapsh
     return { generation: snapshot.generation, ready: snapshot.status === 'ready',
         connected: !!caps && snapshot.status !== 'detached' && snapshot.status !== 'connecting', busy,
         port: !!caps?.clientProfilePort?.supported, read: !!caps?.clientProfilesRead.supported, write: !!caps?.clientProfilesWrite.supported,
-        connect: !!caps?.clientConnect.supported, disconnect: !!caps?.clientDisconnect.supported };
+        connect: !!caps?.clientConnect.supported, disconnect: !!caps?.clientDisconnect.supported,
+        profileGet: !!caps?.clientProfileGet?.supported, profileDelete: !!caps?.clientProfileDelete?.supported };
 }
 export interface VanessaInfobaseClientPorts {
     connection(): VanessaInfobaseConnection;
@@ -30,6 +31,8 @@ export interface VanessaInfobaseClientRow extends VanessaInfobaseClientFields {
     id: string; connected: boolean; hasPassword: boolean; hasAdditionalParameters: boolean; state: VanessaInfobaseClientState;
     remoteName?: string; replaceable: boolean; active: boolean; portUnsupported: boolean;
     remoteOnly?: boolean;
+    remotePasswordMasked?: boolean;
+    deletable?: boolean;
     remoteClientType?: string;
     remotePort?: number;
 }
@@ -73,6 +76,7 @@ export class VanessaInfobaseClients {
     private disposed = false;
     private observed: VanessaInfobaseConnection | undefined;
     private readonly failedAutoAdds = new Set<string>();
+    private readonly deletedProfileNames = new Set<string>();
     private readonly listeners = new Set<() => void>();
     constructor(private readonly ports: VanessaInfobaseClientPorts) {}
     onDidChange(listener: () => void) { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; }
@@ -80,6 +84,7 @@ export class VanessaInfobaseClients {
     dispose() { this.disposed = true; this.catalog = []; this.live = undefined; this.listeners.clear(); }
     connectionChanged(): void {
         const state = this.ports.connection(); const before = this.observed; this.observed = state;
+        if (before?.generation !== state.generation) { this.deletedProfileNames.clear(); }
         if (state.generation !== this.liveGeneration || !(state.connected ?? state.ready)) { this.live = undefined; }
         if (JSON.stringify({ ...before, busy: false }) !== JSON.stringify({ ...state, busy: false })) { this.changed(); }
         if (state.ready && state.read && (!before?.ready || before.generation !== state.generation)) { void this.refresh(); }
@@ -91,11 +96,16 @@ export class VanessaInfobaseClients {
         const rows: VanessaInfobaseClientRow[] = this.catalog.filter(client => sameBase(client.infobase, infobase)).map(client => {
             const authentication = getVanessaDebugClientAuthentication(client);
             const match: ClientMatch = profiles ? reconcileVanessaClient(client, profiles, connection.port) : { state: 'unknown' };
+            const remotePasswordMasked = match.profile && match.state !== 'conflict' &&
+                isMaskedVanessaPassword(clientLaunchSettings(match.profile.connection, match.profile.additionalParameters).password);
             return { id: client.id, name: client.name, username: authentication.username ?? '', synonym: client.synonym,
                 clientType: client.clientType, computerName: client.computerName, port: client.port,
                 hasPassword: !!authentication.password, hasAdditionalParameters: !!client.additionalParameters,
                 connected: ['added', 'connected', 'outdated'].includes(match.state) && !!match.profile?.connected, state: match.state, remoteName: match.profile?.name, replaceable: !!match.replaceable,
                 active: ['added', 'connected', 'outdated'].includes(match.state) && active?.length === 1 && active[0] === match.profile, portUnsupported: !connection.port,
+                ...(remotePasswordMasked ? { remotePasswordMasked: true } : {}),
+                ...(connection.profileDelete && match.profile && sameBase(match.profile.connection, infobase) &&
+                    canDeleteVanessaClientProfile(match.profile, profiles?.length ?? 0) ? { deletable: true } : {}),
                 ...(match.profile?.port !== undefined ? { remotePort: match.profile.port } : {}) };
         });
         const suffix = (infobase.replace(/[\\/]+$/u, '').split(/[\\/]/u).at(-1) ?? '').replace(/[^\p{L}\p{N}_]/gu, '_').slice(0, 64);
@@ -104,11 +114,13 @@ export class VanessaInfobaseClients {
         while (port < 65535 && this.catalog.some(row => fold(row.computerName) === 'localhost' && row.port === port)) { port++; }
         for (const profile of profiles ?? []) {
             if (!sameBase(profile.connection, infobase) || rows.some(row => fold(row.name) === fold(profile.name))) { continue; }
-            const { username } = clientLaunchSettings(profile.connection, profile.additionalParameters);
+            const { username, password } = clientLaunchSettings(profile.connection, profile.additionalParameters);
             rows.push({ id: `live:${connection.generation}:${createHash('sha256').update(profile.name).digest('hex')}`, name: profile.name, username,
                 synonym: profile.synonym, clientType: /^(?:Thick|Толстый)$/iu.test(profile.clientType) ? 'Thick' : 'Thin', remoteClientType: profile.clientType, computerName: profile.computerName, port: profile.port ?? 0,
                 remoteOnly: true, connected: profile.connected, hasPassword: false, hasAdditionalParameters: false,
-                state: profile.connected ? 'connected' : 'added', replaceable: false, active: active?.length === 1 && active[0] === profile, portUnsupported: !connection.port });
+                state: profile.connected ? 'connected' : 'added', replaceable: false, active: active?.length === 1 && active[0] === profile, portUnsupported: !connection.port,
+                ...(isMaskedVanessaPassword(password) ? { remotePasswordMasked: true } : {}),
+                ...(connection.profileDelete && canDeleteVanessaClientProfile(profile, profiles?.length ?? 0) ? { deletable: true } : {}) });
         }
         const defaults = { name, username: '', synonym: '', clientType: 'Thin', computerName: 'localhost', port };
         const runtimeClients = (profiles ?? []).filter(row => row.connected && sameBase(row.connection, infobase)).map(row => ({ name: row.name, clientType: row.clientType }));
@@ -134,6 +146,7 @@ export class VanessaInfobaseClients {
                         await this.adoptObservedRenames(current, state.generation);
                         if (this.ports.autoAdd?.() && state.write) {
                             for (const client of this.catalog) {
+                                if (this.deletedProfileNames.has(fold(client.name))) { continue; }
                                 if (reconcileVanessaClient(client, current, state.port).state !== 'local') { continue; }
                                 const key = JSON.stringify([state.generation, client]);
                                 if (this.failedAutoAdds.has(key)) { continue; }
@@ -169,12 +182,17 @@ export class VanessaInfobaseClients {
     async saveClient(infobase: string, id: string | undefined, input: VanessaInfobaseClientEdit): Promise<void> {
         const fields = this.fields(input);
         for (const value of [input.password, input.additionalParameters]) { if (value !== undefined && (typeof value !== 'string' || value.length > 65536 || value.includes('\u0000'))) { throw error('The saved client field is invalid.'); } }
+        if (isMaskedVanessaPassword(clientLaunchSettings('', input.additionalParameters ?? '').password) || isMaskedVanessaPassword(input.password ?? '')) {
+            throw error('Enter the actual password instead of its Vanessa mask.');
+        }
         await this.mutate('save', async () => {
             const state = this.ports.connection();
             let saved: VanessaDebugClient | undefined;
+            let previousPassword = '';
             await this.ports.store.updateCatalog(catalog => {
                 const previous = id ? this.requireClient(catalog, infobase, id) : undefined;
                 const authentication = previous ? getVanessaDebugClientAuthentication(previous) : {};
+                previousPassword = clientLaunchSettings(previous?.infobase ?? '', previous?.additionalParameters ?? '').password || authentication.password || '';
                 const updated = { ...previous, id: previous?.id ?? randomUUID(), infobase: normalizeInfobaseReference(infobase),
                     password: input.password ?? authentication.password ?? '', additionalParameters: input.additionalParameters ?? previous?.additionalParameters ?? '', ...fields };
                 if (catalog.some(row => row.id !== updated.id && (fold(row.name) === fold(updated.name) ||
@@ -188,6 +206,9 @@ export class VanessaInfobaseClients {
             // New/imported profiles still follow the explicit Add action or automatic-add setting.
             if (!id || !saved || !state.ready || state.busy || !state.read || !state.write) { return; }
             const client = saved;
+            const extraPassword = clientLaunchSettings('', client.additionalParameters).password;
+            const password = extraPassword || client.password;
+            const passwordChanged = password !== previousPassword;
             const current = () => {
                 if (this.disposed || this.ports.connection().generation !== state.generation || !this.ports.connection().ready) {
                     throw error('The Vanessa session changed. Refresh the client list.');
@@ -196,11 +217,11 @@ export class VanessaInfobaseClients {
             await this.ports.run(async runtime => {
                 current(); const profiles = await runtime.list(); current();
                 const match = reconcileVanessaClient(client, profiles, state.port);
-                if (!match.profile || match.profile.connected || match.state !== 'outdated') { return; }
+                if (!match.profile || match.profile.connected || match.state !== 'outdated' && !(match.state === 'added' && passwordChanged)) { return; }
                 const latest = (await this.ports.store.loadCatalog()).find(row => row.id === client.id);
                 current();
                 if (JSON.stringify(latest) !== JSON.stringify(client)) { throw error('The Vanessa client profile changed. Refresh the client list.'); }
-                await runtime.apply(client, true, match.profile); current();
+                await runtime.apply(client, true, match.profile, passwordChanged && !password); current();
             }, state.generation);
         });
     }
@@ -220,7 +241,8 @@ export class VanessaInfobaseClients {
         let port = 1538;
         while (port < 65535 && this.catalog.some(value => fold(value.computerName) === fold(observed.computerName) && value.port === port)) { port++; }
         await this.saveClient(infobase, undefined, { ...view.defaults, port, name: observed.name, synonym: observed.synonym,
-            clientType: row.clientType, computerName: observed.computerName, username, password, additionalParameters });
+            clientType: row.clientType, computerName: observed.computerName, username,
+            password: isMaskedVanessaPassword(password) ? '' : password, additionalParameters });
     }
     async editorFor(infobase: string, id: string): Promise<VanessaInfobaseClientEdit> {
         const row = this.requireClient(await this.ports.store.loadCatalog(), infobase, id);
@@ -255,12 +277,35 @@ export class VanessaInfobaseClients {
             this.requireClient(catalog, infobase, id); return catalog.filter(row => row.id !== id);
         }));
     }
+    async deleteRemoteProfile(infobase: string, id: string, confirm: (name: string) => Promise<boolean>): Promise<void> {
+        const view = this.stateFor(infobase);
+        const row = view.rows.find(value => value.id === id && value.deletable);
+        const profile = row && this.live?.find(value => value.name === (row.remoteName ?? row.name) && sameBase(value.connection, infobase));
+        if (!profile || !view.connection.ready || view.connection.busy || !view.connection.profileDelete) {
+            throw error('Refresh the client list before deleting this Vanessa profile.');
+        }
+        const generation = view.connection.generation;
+        if (!await confirm(profile.name)) { return; }
+        await this.mutate('deleteProfile', async () => {
+            const state = this.ports.connection();
+            if (state.generation !== generation || !state.ready || state.busy || !state.profileDelete) {
+                throw error('The Vanessa session changed. Refresh the client list.');
+            }
+            await this.ports.run(async runtime => {
+                const latest = state.profileGet ? await runtime.get(profile.synonym || profile.name) : profile;
+                if (!sameVanessaClientProfile(latest, profile)) { throw error('The Vanessa client profile changed. Refresh the client list.'); }
+                await runtime.delete(latest);
+            }, generation);
+            this.deletedProfileNames.add(fold(profile.name));
+        });
+    }
     async readSecret(infobase: string, id: string, key: 'password' | 'additionalParameters'): Promise<string> {
         const row = this.requireClient(await this.ports.store.loadCatalog(), infobase, id);
         return key === 'password' ? getVanessaDebugClientAuthentication(row).password ?? '' : row.additionalParameters;
     }
     async setSecret(infobase: string, id: string, key: 'password' | 'additionalParameters', value: string): Promise<void> {
         if (!['password', 'additionalParameters'].includes(key) || typeof value !== 'string' || value.length > 65_536 || value.includes('\u0000')) { throw error('The saved client field is invalid.'); }
+        if (isMaskedVanessaPassword(key === 'password' ? value : clientLaunchSettings('', value).password)) { throw error('Enter the actual password instead of its Vanessa mask.'); }
         await this.mutate('save', async () => this.ports.store.updateCatalog(catalog => {
             const row = this.requireClient(catalog, infobase, id); const authentication = getVanessaDebugClientAuthentication(row);
             const updated = { ...row, infobase: normalizeInfobaseReference(row.infobase), username: authentication.username ?? '', password: authentication.password ?? '', [key]: value };
@@ -333,6 +378,7 @@ export class VanessaInfobaseClients {
                     target = fresh.profile;
                     if (action === 'connect' && target && !target.connected) { await runtime.connect(target.name, target); }
                     else if (action === 'disconnect' && target?.connected) { await runtime.disconnect(target.name, target); }
+                    if (action === 'add' || action === 'connect') { this.deletedProfileNames.delete(fold(client.name)); }
                 }
                 current(); this.live = await runtime.list(); current(); this.liveGeneration = state.generation;
             }, state.generation);

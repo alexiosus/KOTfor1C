@@ -130,7 +130,7 @@ function cssValue(element: Element, property: string): string | undefined {
 }
 
 function harness(savedState: Record<string, unknown> = {}, labels: Record<string, string> = {}) {
-    const body = wrap(parse('<body><div class="manager-trees-scroll"><div id="phaseTreeContainer"></div></div><input id="selectAllBtn" type="checkbox"><span id="selectedCount"></span><span id="selectableCount"></span><input id="scenarioSearchInput"></body>').firstChild as ParsedElement);
+    const body = wrap(parse('<body><div class="manager-trees-scroll"><div id="phaseTreeContainer"></div></div><input id="selectAllBtn" type="checkbox"><span id="selectedCount"></span><span id="selectableCount"></span><input id="scenarioSearchInput"><div id="driveAccountingModeRow"><select id="recordGLSelect"></select></div><div id="driveTradeModeRow"><select id="driveTradeSelect"></select></div></body>').firstChild as ParsedElement);
     const window = wrap(parse('<window></window>').firstChild as ParsedElement);
     const messages: Array<Record<string, unknown>> = [];
     let state = savedState;
@@ -170,6 +170,16 @@ const fixture = {
         { name: 'Other main', scenarioKey: 'file:///other.yaml', yamlFileUriString: 'file:///other.yaml' }
     ]
 };
+
+test('Accounting and the Drive mode both follow the Drive setting', () => {
+    const h = harness();
+    for (const enabled of [false, true, false]) {
+        h.window.fire('message', { data: { command: 'loadInitialState', tabData: fixture, runArtifacts: {},
+            settings: { assemblerEnabled: true, switcherEnabled: true, driveFeaturesEnabled: enabled } } });
+        for (const row of ['driveAccountingModeRow', 'driveTradeModeRow']) { assert.equal(h.body.querySelector(`#${row}`)!.hidden, !enabled); }
+        for (const select of ['recordGLSelect', 'driveTradeSelect']) { assert.equal(h.body.querySelector(`#${select}`)!.disabled, !enabled); }
+    }
+});
 
 function dragTransfer() {
     const data = new Map<string, string>();
@@ -291,14 +301,14 @@ test('Test Manager partitions shared business groups into independent scenario a
     const sections = h.tree.querySelectorAll('.scenario-type-section');
     assert.equal(sections.length, 2);
     assert.deepEqual(sections.map(section => section.dataset.scenarioKind), ['main', 'process']);
-    assert.equal(sections[0].querySelector('.scenario-section-title')?.textContent, 'Main scenarios');
-    assert.equal(sections[1].querySelector('.scenario-section-title')?.textContent, 'Processes');
+    assert.equal(sections[0].querySelector('.scenario-section-title')?.textContent, 'SPPR main scenarios');
+    assert.equal(sections[1].querySelector('.scenario-section-title')?.textContent, 'SPPR processes');
     assert.deepEqual(sections[0].querySelectorAll('.checkbox-item').map(row => row.dataset.key), ['file:///main.yaml', 'file:///other.yaml']);
     assert.deepEqual(sections[1].querySelectorAll('.checkbox-item').map(row => row.dataset.key), ['file:///process.yaml']);
     const groups = h.tree.querySelectorAll('.phase-group');
     assert.equal(new Set(groups.map(group => group.id)).size, 3, 'type and punctuation differences never collide');
     assert.equal(sections[0].querySelector('.phase-test-count')?.textContent, '1/1');
-    assert.equal(sections[1].querySelector('.phase-test-count')?.textContent, '0/1');
+    assert.equal(sections[1].querySelector('.phase-test-count')?.textContent, '1');
 });
 
 test('group expansion and selection affect only their section when group names match', () => {
@@ -507,14 +517,14 @@ test('virtual Ungrouped creation preserves the empty group identity in both sect
     }
 });
 
-test('virtual group labels are localized without translating user group names or changing group identity', () => {
+test('virtual group labels are localized and empty virtual groups are hidden', () => {
     const h = harness({}, { ungrouped: 'Без группы' });
     h.load({ virtual: [fixture['Sales & inventory'][0]], named: [fixture['Sales & inventory'][1]] }, undefined, [
         { id: '', key: 'virtual', name: 'Ungrouped', sections: ['main', 'process'], order: Infinity },
         { id: 'custom', key: 'named', name: 'Ungrouped', sections: ['process'], order: 0 }
     ]);
     const headers = h.tree.querySelectorAll('.phase-header');
-    assert.equal(headers.filter(header => header.textContent.includes('Без группы')).length, 2);
+    assert.equal(headers.filter(header => header.textContent.includes('Без группы')).length, 1);
     assert.equal(headers.filter(header => header.textContent.includes('Ungrouped')).length, 1);
     const virtual = headers.find(header => header.textContent.includes('Без группы'))!;
     assert.equal(virtual.getAttribute('data-phase-name'), 'virtual');

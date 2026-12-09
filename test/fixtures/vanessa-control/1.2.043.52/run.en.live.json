@@ -1,0 +1,26 @@
+{
+  "run_feature": {
+    "content": [
+      {
+        "type": "text",
+        "text": "## Result of script execution: all scripts executed successfully\nИдентификатор прогона: 9b1a0bb9-3221-47c5-b11e-46d80b9f285d\n\nИмя сценария: KOT wait\nScenario execution result: Success"
+      }
+    ]
+  },
+  "results_md": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Результаты тестов\n\n- Статус: Success\n- Duration: 1024 мс\n- Сценарий: KOT wait\n- Фича: C:\\KOT\\probe.feature\n- scenarioId: 2\n- Идентификатор прогона: 9b1a0bb9-3221-47c5-b11e-46d80b9f285d\n\n## Steps (1)\n1. And Delay 1 → **Success** (1003 ms) [Line 4, id 3]"
+      }
+    ]
+  },
+  "results_json": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\n  \"schemaVersion\": \"1.1\",\n  \"mcpVersion\": \"1.97\",\n  \"vaVersion\": \"ver 1.2.043.52\",\n  \"runId\": \"9b1a0bb9-3221-47c5-b11e-46d80b9f285d\",\n  \"isRunning\": false,\n  \"ok\": true,\n  \"requestedScenarioId\": \"\",\n  \"scenarioId\": 2,\n  \"treeRowId\": 2,\n  \"scenarioName\": \"KOT wait\",\n  \"featureName\": \"KOT fixture\",\n  \"featurePath\": \"C:\\\\KOT\\\\probe.feature\",\n  \"status\": \"success\",\n  \"statusRaw\": \"Success\",\n  \"resultKind\": \"scenario\",\n  \"isComplete\": true,\n  \"startedAt\": \"2026-12-02T20:43:26\",\n  \"finishedAt\": \"2026-12-02T20:43:27\",\n  \"durationMs\": 1024,\n  \"error\": {\n    \"message\": \"\"\n  },\n  \"failedStep\": \"\",\n  \"steps\": [\n    {\n      \"index\": 1,\n      \"id\": 3,\n      \"lineNumber\": 4,\n      \"name\": \"And Delay 1\",\n      \"status\": \"success\",\n      \"statusRaw\": \"Success\",\n      \"durationMs\": 1003,\n      \"error\": {\n        \"message\": \"\"\n      }\n    }\n  ],\n  \"counters\": {\n    \"total\": 1,\n    \"success\": 1,\n    \"failed\": 0,\n    \"broken\": 0,\n    \"pending\": 0,\n    \"running\": 0,\n    \"skipped\": 0,\n    \"other\": 0\n  }\n}"
+      }
+    ]
+  }
+}

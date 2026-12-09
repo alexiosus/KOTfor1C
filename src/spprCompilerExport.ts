@@ -18,6 +18,7 @@ export interface SpprCompilerExportDependencies {
     run(command: SpprExportCommand, cwd: string, token: DirectProcessCancellationToken): Promise<DirectProcessResult>;
     prepareBuild(): Promise<SpprExportCommand>;
     progress(phase: SpprExportPhase): void;
+    saveParameterCatalog?(metadataPath: string, compiled: string): Promise<void>;
 }
 export class SpprCompilerExportError extends Error {
     constructor(readonly phase: SpprExportPhase, details: string) { super(details); }
@@ -77,11 +78,13 @@ export async function exportSpprCompiler(request: SpprCompilerExportRequest, dep
         dependencies.progress('preparing'); const build = await dependencies.prepareBuild(); checkCancellation(token);
         dependencies.progress('building');
         const compiled = path.join(job, 'BuildScenarioBDD.epf'); const log = path.join(job, 'build.log');
+        const metadataPath = path.join(external, `${SPPR_COMPILER_NAME}.xml`);
         await run({ executable: build.executable, args: [...build.args, '/LoadExternalDataProcessorOrReportFromFiles',
-            path.join(external, `${SPPR_COMPILER_NAME}.xml`), compiled, '/DisableStartupDialogs', '/DisableStartupMessages', '/Out', log] }, 'building', log);
+            metadataPath, compiled, '/DisableStartupDialogs', '/DisableStartupMessages', '/Out', log] }, 'building', log);
         if (!await fs.stat(compiled).then(stat => stat.isFile() && stat.size > 0, () => false)) {
             throw new SpprCompilerExportError('building', '1C did not create the compiler EPF');
         }
+        await dependencies.saveParameterCatalog?.(metadataPath, compiled);
         checkCancellation(token);
         await fs.mkdir(path.dirname(request.destination), { recursive: true });
         pending = path.join(path.dirname(request.destination), `.kot-compiler-${randomUUID()}.epf`);

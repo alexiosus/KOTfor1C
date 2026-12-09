@@ -116,7 +116,7 @@ export async function ensureSharedStartupInfobaseMcpReady(context: vscode.Extens
             if (/[;|\r\n]/u.test(reportPath)) { throw new Error('The service infobase path contains unsupported MCP preparation delimiters.'); }
             const source = vscode.Uri.joinPath(context.extensionUri, 'tools', 'startup-infobase', 'mcp-permissions', 'KOTMcpPermissions.xml').fsPath;
             const auth = base.authentication ? ['/N', base.authentication.username, '/P', base.authentication.password] : [];
-            const common = ['/DisableStartupDialogs', '/DisableStartupMessages', '/IBConnectionString', buildFileInfobaseConnectionArgument(key), ...auth];
+            const common = ['/DisableStartupDialogs', '/DisableStartupMessages', '/IBConnectionString', buildFileInfobaseConnectionArgument(key, { commandLine: true }), ...auth];
             await fs.promises.rm(helperPath, { force: true });
             await run1CCommand(designer, ['DESIGNER', ...common, '/LoadExternalDataProcessorOrReportFromFiles', source, helperPath],
                 startupPaths.rootDirectory, t('Prepare Vanessa MCP settings helper'), path.join(startupPaths.logsDirectory, '04-build-mcp-helper.log'),
@@ -143,7 +143,7 @@ export async function ensureSharedStartupInfobaseMcpReady(context: vscode.Extens
             const source = vscode.Uri.joinPath(context.extensionUri, 'tools', 'startup-infobase', 'vanessa-window').fsPath;
             const auth = base.authentication ? ['/N', base.authentication.username, '/P', base.authentication.password] : [];
             await run1CCommand(designer, ['DESIGNER', '/DisableStartupDialogs', '/DisableStartupMessages',
-                '/IBConnectionString', buildFileInfobaseConnectionArgument(key), ...auth,
+                '/IBConnectionString', buildFileInfobaseConnectionArgument(key, { commandLine: true }), ...auth,
                 '/LoadConfigFromFiles', source, '-Extension', VANESSA_WINDOW_EXTENSION.name, '/UpdateDBCfg'],
                 startupPaths.rootDirectory, t('Install Vanessa window extension'), path.join(startupPaths.logsDirectory, '06-vanessa-window.log'),
                 channel, t, STARTUP_HELPER_TIMEOUT_MS);
@@ -179,7 +179,7 @@ export async function setSharedVanessaInterfaceLanguage(context: vscode.Extensio
     const sourceHash = createHash('sha256').update(designer).update(Buffer.concat(contents)).digest('hex').slice(0, 16);
     const helperPath = path.join(root, `startup-${sourceHash}.epf`);
     const common = ['/DisableStartupDialogs', '/DisableStartupMessages', '/IBConnectionString',
-        buildFileInfobaseConnectionArgument(base.infobaseDirectory), '/N', authentication.username, '/P', authentication.password];
+        buildFileInfobaseConnectionArgument(base.infobaseDirectory, { commandLine: true }), '/N', authentication.username, '/P', authentication.password];
 
     await serializeStartupInfobasePreparation(base.infobaseDirectory, async () => {
         await ensureDirectory(root);
@@ -387,7 +387,7 @@ async function restoreSharedStartupInfobaseFromTemplateDt(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildFileInfobaseConnectionArgument(startupPaths.infobaseDirectory, { trailingSemicolon: true }),
+            buildFileInfobaseConnectionArgument(startupPaths.infobaseDirectory, { trailingSemicolon: true, commandLine: true }),
             '/RestoreIB',
             templatePath
         ],
@@ -547,7 +547,7 @@ export async function ensureSharedStartupInfobaseReady(
         try {
             await ensureDirectory(restored);
             await run1CCommand(designerExePath,
-                ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(restored, { trailingSemicolon: true })],
+                ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(restored, { trailingSemicolon: true, commandLine: true })],
                 startupPaths.rootDirectory, t('Create shared startup infobase'), path.join(startupPaths.logsDirectory, '01-create-startup-infobase.log'), output, t);
             if (templateDtInfo && authentication) {
                 await restoreSharedStartupInfobaseFromTemplateDt({ ...startupPaths, infobaseDirectory: restored },

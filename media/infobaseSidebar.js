@@ -172,12 +172,14 @@
         menuButton.setAttribute('aria-haspopup', 'menu');
         menuButton.setAttribute('aria-expanded', uiState.menuId === item.id ? 'true' : 'false');
         menuButton.appendChild(icon('ellipsis'));
-        menuButton.addEventListener('click', event => {
+        const toggleActions = event => {
             event.stopPropagation();
             uiState = protocol.toggleMenu(uiState, item.id);
             persistState();
             render();
-        });
+        };
+        menuButton.addEventListener('click', toggleActions);
+        row.addEventListener('contextmenu', event => { event.preventDefault(); toggleActions(event); });
         actions.appendChild(menuButton);
         row.appendChild(actions);
 
@@ -324,6 +326,12 @@
         }
     });
 
+    function closeMenu() {
+        if (!uiState.menuId) { return; }
+        uiState = protocol.toggleMenu(uiState, uiState.menuId); persistState(); render();
+    }
+    document.documentElement?.addEventListener('pointerleave', closeMenu);
+    document.addEventListener('contextmenu', closeMenu);
     document.addEventListener('click', event => {
         if (uiState.menuId && !event.target.closest('.infobase-menu, [aria-haspopup="menu"]')) {
             uiState = protocol.toggleMenu(uiState, uiState.menuId);

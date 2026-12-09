@@ -136,6 +136,31 @@ test('Git checkout events request a full library rescan while ordinary metadata 
     assert.deepEqual(fullRefreshes,[true,false]);
 });
 
+test('a second checkout during an active branch refresh schedules another full refresh', { timeout: 5000 }, async t => {
+    const h = harness(path.resolve('/repo'));
+    const context = { subscriptions: [] as Array<{ dispose(): void }> };
+    t.after(() => context.subscriptions.forEach(value => value.dispose()));
+    let release!: () => void;
+    let started!: () => void;
+    let refreshed!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const firstStarted = new Promise<void>(resolve => { started = resolve; });
+    const secondFinished = new Promise<void>(resolve => { refreshed = resolve; });
+    const calls: boolean[] = [];
+    h.api.watchProjectLibrary(context as any, async full => {
+        calls.push(!!full);
+        if (calls.length === 1) { started(); await pending; }
+        else { refreshed(); }
+    });
+    const head = h.watchers.find(watcher => watcher.pattern === 'HEAD')!;
+    head.change?.();
+    await firstStarted;
+    head.change?.();
+    release();
+    await secondFinished;
+    assert.deepEqual(calls, [true, true]);
+});
+
 test('opening scenario metadata creates and opens its adjacent file without altering source YAML', async t => {
     const root = await v3Fixture(fsp.mkdtemp(path.join(os.tmpdir(), 'kot-meta-editor-')));
     t.after(() => fsp.rm(root, { recursive: true, force: true }));

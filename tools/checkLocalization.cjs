@@ -38,8 +38,10 @@ const checkMessage = (message, file) => {
 function visitSource(file) {
     const source = ts.createSourceFile(file, fs.readFileSync(path.join(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
     const visit = node => {
-        if (ts.isCallExpression(node) && /(?:^|\.)(?:t|translate)$/u.test(node.expression.getText(source))
-            && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+        const translatedCall = ts.isCallExpression(node) && /(?:^|\.)(?:t|translate)$/u.test(node.expression.getText(source));
+        const authoringError = ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'VanessaAuthoringError';
+        if ((translatedCall || authoringError)
+            && node.arguments?.[0] && ts.isStringLiteralLike(node.arguments[0])) {
             checkMessage(node.arguments[0].text, `${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
         }
         ts.forEachChild(node, visit);

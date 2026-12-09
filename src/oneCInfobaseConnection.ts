@@ -15,23 +15,10 @@ export type OneCInfobaseConnection =
         url: string;
     };
 
-function quoteConnectionValue(value: string, forceQuotes = false): string {
-    const escapedValue = value.replace(/"/g, '""');
-    return forceQuotes || /[\s;"]/.test(value)
-        ? `"${escapedValue}"`
-        : escapedValue;
-}
-
-function normalizeServerPart(value: string): string {
-    return value
-        .replace(/""/g, '"')
-        .trim();
-}
-
-function normalizeWebPart(value: string): string {
-    return value
-        .replace(/""/g, '"')
-        .trim();
+function quoteConnectionValue(value: string, forceQuotes = false, quote = '"'): string {
+    return forceQuotes || /[\s;"']/.test(value)
+        ? quote + value.replaceAll(quote, quote + quote) + quote
+        : value;
 }
 
 export function isWindowsAbsolutePath(value: string): boolean {
@@ -45,9 +32,7 @@ export function isHostAccessibleFileInfobasePath(value: string): boolean {
 }
 
 function normalizeFileInfobasePath(value: string): string {
-    const trimmedValue = String(value ?? '')
-        .replace(/""/g, '"')
-        .trim();
+    const trimmedValue = String(value ?? '').trim();
     if (!trimmedValue) {
         return '';
     }
@@ -63,15 +48,19 @@ function normalizeFileInfobasePath(value: string): string {
     return path.resolve(trimmedValue);
 }
 
-export function parseInfobaseConnectionString(value: string): OneCInfobaseConnection | null {
-    const source = value.trim();
-    if (!source) {
-        return null;
+export function readInfobaseConnectionProperties(value: string): ReadonlyMap<string, string> {
+    const fields = new Map<string, string>();
+    const properties = /(?:^|;)\s*([^;=\s]+)\s*=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;]*?))\s*(?=;|$)/gu;
+    for (const match of value.trim().matchAll(properties)) {
+        fields.set(match[1].toLowerCase(), match[2]?.replace(/""/gu, '"') ?? match[3]?.replace(/''/gu, "'") ?? match[4].trim());
     }
+    return fields;
+}
 
-    const fileMatch = source.match(/(?:^|;)\s*File\s*=\s*("((?:[^"]|"")*)"|([^;]+))/i);
-    if (fileMatch) {
-        const rawPath = (fileMatch[2] || fileMatch[3] || '').trim();
+export function parseInfobaseConnectionString(value: string): OneCInfobaseConnection | null {
+    const fields = readInfobaseConnectionProperties(value);
+    if (fields.has('file')) {
+        const rawPath = fields.get('file')!.trim();
         if (!rawPath) {
             return null;
         }
@@ -82,9 +71,8 @@ export function parseInfobaseConnectionString(value: string): OneCInfobaseConnec
         };
     }
 
-    const webMatch = source.match(/(?:^|;)\s*ws\s*=\s*("((?:[^"]|"")*)"|([^;]+))/i);
-    if (webMatch) {
-        const url = normalizeWebPart(webMatch[2] || webMatch[3] || '');
+    if (fields.has('ws')) {
+        const url = fields.get('ws')!.trim();
         if (!url) {
             return null;
         }
@@ -95,14 +83,12 @@ export function parseInfobaseConnectionString(value: string): OneCInfobaseConnec
         };
     }
 
-    const serverMatch = source.match(/(?:^|;)\s*Srvr\s*=\s*("((?:[^"]|"")*)"|([^;]+))/i);
-    const refMatch = source.match(/(?:^|;)\s*Ref\s*=\s*("((?:[^"]|"")*)"|([^;]+))/i);
-    if (!serverMatch || !refMatch) {
+    if (!fields.has('srvr') || !fields.has('ref')) {
         return null;
     }
 
-    const server = normalizeServerPart(serverMatch[2] || serverMatch[3] || '');
-    const ref = normalizeServerPart(refMatch[2] || refMatch[3] || '');
+    const server = fields.get('srvr')!.trim();
+    const ref = fields.get('ref')!.trim();
     if (!server || !ref) {
         return null;
     }
@@ -164,20 +150,23 @@ export function buildInfobaseConnectionArgument(
     options?: {
         trailingSemicolon?: boolean;
         forceQuotedFilePath?: boolean;
+        commandLine?: boolean;
     }
 ): string {
     const connection = coerceInfobaseConnection(value);
     const suffix = options?.trailingSemicolon ? ';' : '';
+    // Windows Node escaping produces backslash-escaped double quotes, which 1C's connection parser rejects.
+    const quote = options?.commandLine && process.platform === 'win32' ? "'" : '"';
 
     if (connection.kind === 'file') {
-        return `File=${quoteConnectionValue(connection.filePath, options?.forceQuotedFilePath === true)}${suffix}`;
+        return `File=${quoteConnectionValue(connection.filePath, options?.forceQuotedFilePath === true, quote)}${suffix}`;
     }
 
     if (connection.kind === 'server') {
-        return `Srvr=${quoteConnectionValue(connection.server)};Ref=${quoteConnectionValue(connection.ref)}${suffix}`;
+        return `Srvr=${quoteConnectionValue(connection.server, false, quote)};Ref=${quoteConnectionValue(connection.ref, false, quote)}${suffix}`;
     }
 
-    return `ws=${quoteConnectionValue(connection.url)}${suffix}`;
+    return `ws=${quoteConnectionValue(connection.url, false, quote)}${suffix}`;
 }
 
 export function buildFileInfobaseConnectionArgument(
@@ -185,6 +174,7 @@ export function buildFileInfobaseConnectionArgument(
     options?: {
         trailingSemicolon?: boolean;
         forceQuotedFilePath?: boolean;
+        commandLine?: boolean;
     }
 ): string {
     return buildInfobaseConnectionArgument({

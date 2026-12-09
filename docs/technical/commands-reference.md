@@ -14,6 +14,7 @@
 | `kotTestToolkit.insertScenarioParam` | ctrl+alt+M | cmd+alt+M | editorTextFocus && !editorReadonly |
 | `kotTestToolkit.insertUid` | ctrl+alt+U | cmd+alt+U | editorTextFocus && !editorReadonly |
 | `kotTestToolkit.vanessaControl.oneStep` | f11 | f11 | editorTextFocus && (resourceExtname == .feature \|\| resourceExtname == .yaml) && kotTestToolkit.vanessaControlCanStep && !inDebugMode |
+| `kotTestToolkit.vanessaControl.runScenario` | alt+f5 | alt+f5 | editorTextFocus && resourceExtname == .feature && resourceScheme == file && !inDebugMode |
 
 Пользовательские сочетания VS Code могут переопределить эти значения.
 
@@ -60,6 +61,9 @@
 | Открыть параметры сборки и запуска | `kotTestToolkit.openYamlParametersManager` |
 | KOT - Открыть Исследователь форм 1С | `kotTestToolkit.openFormExplorer` |
 | KOT - Открыть библиотеку | `kotTestToolkit.openStepLibrary` |
+| Открыть шаг или сценарий в Библиотеке | `kotTestToolkit.openEditorStepInLibrary` |
+| Перевести шаги Vanessa | `kotTestToolkit.translateScenarioSteps` |
+| Создать временный сценарий | `kotTestToolkit.newTemporaryScenario` |
 | KOT - Открыть Менеджер баз | `kotTestToolkit.openInfobaseManager` |
 | Открыть Vanessa Automation | `kotTestToolkit.openVanessa` |
 | Настроить клиентов отладки Vanessa | `kotTestToolkit.configureVanessaDebugClients` |
@@ -79,7 +83,7 @@
 | ✓ Показывать только связанные сценарии | `kotTestToolkit.toggleStepLibraryRelationshipFilterChecked` |
 | Обновить библиотеку | `kotTestToolkit.refreshStepLibrarySidebar` |
 | Обновить базы | `kotTestToolkit.refreshInfobaseSidebar` |
-| Создать базу | `kotTestToolkit.createInfobase` |
+| Добавить базу | `kotTestToolkit.createInfobase` |
 | Обновить тесты | `kotTestToolkit.refreshPhaseSwitcher` |
 | Развернуть или свернуть все группы тестов | `kotTestToolkit.toggleTestManagerGroups` |
 | Развернуть или свернуть все группы библиотеки | `kotTestToolkit.toggleStepLibraryGroups` |
@@ -114,6 +118,7 @@
 | Добавить запись параметра или тега | `kotTestToolkit.addCompilerYamlBlock` |
 | Открыть метаданные проекта | `kotTestToolkit.openProjectMetadata` |
 | Открыть свойства теста | `kotTestToolkit.openScenarioEditor` |
+| Закрыть свойства теста | `kotTestToolkit.closeScenarioProperties` |
 | Изменить группу сценария | `kotTestToolkit.changeScenarioGroup` |
 | KOT - Переключить кнопки действий в редакторе | `kotTestToolkit.toggleEditorActionButtons` |
 | Открыть папку files текущего сценария | `kotTestToolkit.editorMenu.openCurrentScenarioFilesFolder` |
@@ -135,6 +140,10 @@
 | Открыть настройку запуска процесса | `kotTestToolkit.editorMenu.openProcessTestSettingsFromEditor` |
 | Изменить связанный процесс | `kotTestToolkit.editorMenu.changeProcessTestSettingsFromEditor` |
 | Открыть свойства теста | `kotTestToolkit.editorMenu.openScenarioEditor` |
+| Создать временный сценарий | `kotTestToolkit.editorMenu.newTemporaryScenario` |
+| Создать… | `kotTestToolkit.editorMenu.showCreateScenarioMenu` |
+| Перевести шаги Vanessa | `kotTestToolkit.editorMenu.translateScenarioSteps` |
+| Открыть шаг или сценарий в Библиотеке | `kotTestToolkit.editorMenu.openEditorStepInLibrary` |
 | Открыть охватывающий вложенный сценарий | `kotTestToolkit.editorMenu.openNestedScenarioFromFeature` |
 | Отслеживать прогон по логу для открытого feature | `kotTestToolkit.editorMenu.trackScenarioRunByFeatureLog` |
 | Переключить отслеживаемый прогон для открытого feature | `kotTestToolkit.editorMenu.switchTrackedScenarioRunForFeature` |
@@ -149,6 +158,7 @@
 | Запустить управляемую Vanessa | `kotTestToolkit.vanessaControl.start` |
 | Подключиться к запущенной Vanessa | `kotTestToolkit.vanessaControl.attach` |
 | Подключить Vanessa | `kotTestToolkit.vanessaControl.connect` |
+| Вернуться к выполняемому шагу | `kotTestToolkit.returnToRunningStep` |
 | Настройки подключения Vanessa | `kotTestToolkit.vanessaControl.connectionSettings` |
 | Vanessa: Клиенты тестирования и сохранённые подключения | `kotTestToolkit.vanessaControl.clients` |
 | Остановить выполнение Vanessa | `kotTestToolkit.vanessaControl.stop` |
@@ -200,6 +210,7 @@
 | Разрешить конфликты метаданных KOT… | `kotTestToolkit.resolveMetadataConflicts` |
 | Сгенерировать локальный каталог шагов Vanessa | `kotTestToolkit.generateLocalStepCatalog` |
 | Выгрузить компилятор из СППР… | `kotTestToolkit.exportSpprCompiler` |
+| Обновить распознавание параметров компилятора СППР… | `kotTestToolkit.refreshSpprParameterCatalog` |
 | Настройки сеанса Vanessa | `kotTestToolkit.vanessaControl.settings` |
 | Получить проверки текущего элемента Vanessa | `kotTestToolkit.vanessaControl.elementChecks` |
 | Подключить ИИ-агента | `kotTestToolkit.agent.setup` |

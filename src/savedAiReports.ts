@@ -1,3 +1,4 @@
+import { kotWorkspace } from './kotInteraction';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -5,6 +6,8 @@ import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { getFormExplorerConfigurationSourceDirectory } from './formExplorerPaths';
 import { getScenarioScanRootPath } from './scenarioScanRoot';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const execute = promisify(execFile);
 
@@ -44,7 +47,7 @@ async function savedReportUri(kind: 'configuration-diff' | 'test-review'): Promi
         } catch { /* The old mode also used HEAD when branch discovery failed. */ }
         const anchor = vscode.Uri.file(root);
         const scope = vscode.workspace.getWorkspaceFolder(anchor)?.uri ?? anchor;
-        const runtime = (vscode.workspace.getConfiguration('kotTestToolkit', scope).get<string>('runtime.directory') || '').trim();
+        const runtime = (workspaceSettings.getConfiguration('kotTestToolkit', scope).get<string>('runtime.directory') || '').trim();
         const runtimeUri = runtime && path.isAbsolute(runtime) ? vscode.Uri.file(runtime) : vscode.Uri.joinPath(scope, runtime || '.vscode/kot-runtime');
         const uri = vscode.Uri.joinPath(runtimeUri, `${kind}-ai-reports`, reportFileName(branch));
         await vscode.workspace.fs.stat(uri);

@@ -1,6 +1,9 @@
 export type VanessaVariableScope = 'local' | 'global';
+export type VanessaVariableValue = string | number | boolean;
+export type VanessaVariableValueType = 'string' | 'number' | 'integer' | 'boolean';
 export interface VanessaRuntimeVariable { readonly scope: VanessaVariableScope; readonly name: string; readonly representation: string }
 export interface VanessaVariablePorts {
+    readonly valueTypes?: readonly VanessaVariableValueType[];
     request(args: Readonly<Record<string, unknown>>): Promise<unknown>;
     isCurrent?(): boolean;
 }
@@ -15,7 +18,15 @@ function textReply(reply: unknown): string {
     if (block?.type !== 'text' || typeof block.text !== 'string' || block.text.length > 1_000_000) { throw unconfirmed(); }
     return block.text.replace(/\r\n/gu, '\n');
 }
-const validName = (name: string) => typeof name === 'string' && /^[\p{L}_][\p{L}\p{N}_]{0,255}$/u.test(name);
+export const validVanessaVariableName = (name: string) => typeof name === 'string' && /^[\p{L}_][\p{L}\p{N}_]{0,255}$/u.test(name);
+export function supportsVanessaVariableValue(value: unknown, types: readonly VanessaVariableValueType[] = ['string']): value is VanessaVariableValue {
+    if (typeof value === 'string') { return types.includes('string') && value.length <= 100_000 && !/[\r\n\u0000]/u.test(value); }
+    if (typeof value === 'boolean') { return types.includes('boolean'); }
+    if (typeof value !== 'number' || !Number.isFinite(value)) { return false; }
+    // JSON.parse may already have rounded integers outside JavaScript's safe range.
+    if (Number.isInteger(value)) { return Number.isSafeInteger(value) && (types.includes('number') || types.includes('integer')); }
+    return types.includes('number');
+}
 const unconfirmed = () => new VanessaVariableControlError('The Vanessa variable operation was not confirmed. Refresh the variables.');
 
 /** .45 returns untyped, unescaped representations. Never infer a 1C type from this text. */
@@ -32,9 +43,9 @@ export function parseVanessaVariables(reply: unknown): readonly VanessaRuntimeVa
             if (headings.has(scope) || scope === 'local' && headings.has('global')) { throw unconfirmed(); }
             headings.add(scope); continue;
         }
-        if (line === 'Переменных нет.' && !empty && variables.length === 0) { empty = true; continue; }
+        if ((line === 'Переменных нет.' || line === 'There are no variables.') && !empty && variables.length === 0) { empty = true; continue; }
         const variable = /^- `([^`]+)` = (.*)$/u.exec(line);
-        if (!scope || empty || !variable || !validName(variable[1]) || variables.length >= 10_000) { throw unconfirmed(); }
+        if (!scope || empty || !variable || !validVanessaVariableName(variable[1]) || variables.length >= 10_000) { throw unconfirmed(); }
         const key = `${scope}:${variable[1].toLocaleLowerCase()}`;
         if (seen.has(key)) { throw unconfirmed(); }
         seen.add(key); variables.push(Object.freeze({ scope, name: variable[1], representation: variable[2] }));
@@ -45,15 +56,22 @@ export function parseVanessaVariables(reply: unknown): readonly VanessaRuntimeVa
 export class VanessaRuntimeVariables {
     constructor(private readonly ports: VanessaVariablePorts) {}
     async list(): Promise<readonly VanessaRuntimeVariable[]> { return parseVanessaVariables(await this.request({ action: 'get' })); }
-    async set(scope: VanessaVariableScope, name: string, value: string, expected: string | undefined): Promise<void> {
+    async set(scope: VanessaVariableScope, name: string, value: VanessaVariableValue, expected: string | undefined): Promise<void> {
         this.validate(scope, name);
-        if (typeof value !== 'string' || /[\r\n\u0000]/u.test(value) || value.length > 100_000) {
-            throw new VanessaVariableControlError('This MCP version supports only single-line string values.');
+        if (!supportsVanessaVariableValue(value, this.ports.valueTypes)) {
+            throw new VanessaVariableControlError('This value is not supported by the Vanessa variable tool.');
         }
         await this.checkExpected(scope, name, expected);
-        await this.request({ action: 'set', name, value, is_global: scope === 'global' });
+        const reply = await this.request({ action: 'set', name, value, is_global: scope === 'global' });
+        let representation = value;
+        if (typeof value !== 'string') {
+            // set and get render values the same way, including localized numbers and booleans.
+            const ack = /^# (?:Переменная установлена|Variable set|Variable has been set)\n\n- (?:Имя|Name): ([^\n]+)\n- (?:Значение|Value): ([^\n]*)\n?$/u.exec(textReply(reply));
+            if (ack?.[1] !== name) { throw unconfirmed(); }
+            representation = ack[2];
+        }
         const actual = (await this.list()).find(row => row.scope === scope && row.name.toLocaleLowerCase() === name.toLocaleLowerCase());
-        if (!actual || actual.representation !== value) { throw unconfirmed(); }
+        if (!actual || actual.representation !== representation) { throw unconfirmed(); }
     }
     async delete(scope: VanessaVariableScope, name: string, expected: string): Promise<void> {
         this.validate(scope, name);
@@ -68,7 +86,7 @@ export class VanessaRuntimeVariables {
         if (current?.representation !== expected) { throw new VanessaVariableControlError('The runtime variable changed. Refresh the variables before editing.'); }
     }
     private validate(scope: VanessaVariableScope, name: string): void {
-        if (!['local', 'global'].includes(scope) || !validName(name)) { throw new VanessaVariableControlError('Use a variable name made of letters, digits and underscores, starting with a letter or underscore.'); }
+        if (!['local', 'global'].includes(scope) || !validVanessaVariableName(name)) { throw new VanessaVariableControlError('Use a variable name made of letters, digits and underscores, starting with a letter or underscore.'); }
     }
     private async request(args: Readonly<Record<string, unknown>>): Promise<unknown> {
         const check = () => { if (this.ports.isCurrent && !this.ports.isCurrent()) { throw new VanessaVariableControlError('The Vanessa session changed. Refresh the variables.'); } };

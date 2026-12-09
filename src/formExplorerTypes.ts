@@ -14,6 +14,7 @@ export interface FormExplorerSourceInfo {
     configurationVersion?: string;
     user?: string;
     sessionId?: string;
+    visibilityIncludesParents?: boolean;
     host?: string;
     project?: string;
     configurationSourceDirectory?: string;
@@ -223,6 +224,7 @@ function normalizeSourceInfo(value: unknown): FormExplorerSourceInfo | undefined
         configurationVersion: asString(record.configurationVersion),
         user: asString(record.user),
         sessionId: asString(record.sessionId),
+        visibilityIncludesParents: asBoolean(record.visibilityIncludesParents),
         host: asString(record.host),
         project: asString(record.project),
         configurationSourceDirectory: asString(record.configurationSourceDirectory)

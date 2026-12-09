@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import JSZip = require('jszip');
 
 const repository = 'Pr-Mex/vanessa-automation';
@@ -86,14 +87,17 @@ function safeArchiveName(entry: JSZip.JSZipObject): string {
 }
 
 export async function installVanessaRelease(project: string, release: VanessaRelease, options: {
-    signal: AbortSignal; progress?(value: VanessaDownloadProgress): void; fetch?: typeof fetch;
+    signal: AbortSignal; progress?(value: VanessaDownloadProgress): void; fetch?: typeof fetch; destinationFolder?: string;
 }): Promise<string> {
     const version = versionPattern.exec(release.tag)?.[1];
     if (!version || version !== release.version || release.url !== `https://github.com/${repository}/releases/download/${release.tag}/vanessa-automation.${version}.zip`
         || !Number.isSafeInteger(release.size) || release.size <= 0 || release.size > maxArchiveBytes
         || release.sha256 && !/^[a-f\d]{64}$/u.test(release.sha256)) { throw new Error('Invalid official Vanessa release.'); }
     const signal = options.signal; signal.throwIfAborted();
-    const parent = await installParent(project); const target = path.join(parent, version);
+    if (options.destinationFolder !== undefined && !path.isAbsolute(options.destinationFolder)) { throw new Error('Choose an absolute file system path'); }
+    const parent = options.destinationFolder === undefined ? await installParent(project) : await fs.realpath(options.destinationFolder);
+    if (!(await fs.stat(parent)).isDirectory()) { throw new Error('Choose a folder for Vanessa Automation.'); }
+    const target = path.join(parent, version);
     const coreFiles = ['vanessa-automation.epf', 'locales/Steps.epf', 'docs/Changelog.md'];
     try {
         const existing = await fs.lstat(target);
@@ -161,9 +165,16 @@ export async function installVanessaRelease(project: string, release: VanessaRel
         const licenseName = (await fs.readdir(stage)).find(file => /^licen[cs]e(?:\.(?:txt|md))?$/iu.test(file))!;
         for (const file of [...coreFiles, licenseName]) { coreHashes[file] = hash(await fs.readFile(path.join(stage, file))); }
         await fs.writeFile(path.join(stage, markerName), JSON.stringify({ tag: release.tag, assetId: release.assetId, archiveSha256: release.sha256, files: coreHashes }), { flag: 'wx' });
-        signal.throwIfAborted();
-        if (await fs.lstat(target).then(() => true, () => false)) { throw new Error('The Vanessa destination was created during download. Existing files were preserved.'); }
-        await fs.rename(stage, target);
+        for (let attempt = 0; ; attempt++) {
+            signal.throwIfAborted();
+            if (await fs.lstat(target).then(() => true, () => false)) { throw new Error('The Vanessa destination was created during download. Existing files were preserved.'); }
+            try { await fs.rename(stage, target); break; }
+            catch (error) {
+                // Windows scanners can briefly hold a file immediately after extraction.
+                if (process.platform !== 'win32' || attempt === 3 || !['EPERM', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) { throw error; }
+                await delay(50 * (attempt + 1), undefined, { signal });
+            }
+        }
         return path.join(target, coreFiles[0]);
     } finally { await fs.rm(stage, { recursive: true, force: true }); }
 }

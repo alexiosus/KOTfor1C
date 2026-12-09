@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentAction, AgentActionPorts } from './agentActions';
-import { AgentWorkspace, agentHash } from './agentWorkspace';
+import { AgentWorkspace, agentFileHash, agentHash } from './agentWorkspace';
 import { agentString } from './agentTools';
 import { buildFeatureEditorActions, getFeatureStepTagAction } from './featureEditorActions';
 import { buildExportScenarioMetadataActions } from './exportScenarioMetadata';
@@ -36,6 +36,7 @@ import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import type { ProjectDefinitionReferenceService } from './projectDefinitionReferences';
 import { agentReferences, agentCallGraph } from './agentDefinitionQueries';
 import { agentUiCommands, canonicalAgentCommand, agentUserCommands, agentInternalCommands } from './agentUiCommands';
+import { kotCancellationToken } from './kotInteraction';
 
 export interface AgentNativeDependencies {
     context: vscode.ExtensionContext; workspace: AgentWorkspace; provider: PhaseSwitcherProvider;
@@ -143,7 +144,6 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
         ['debug.one_compiled_step', 'vanessaControl.oneCompiledStep', 'Run one compiled step using the native mapping.', true, true],
         ['debug.delete_variable', 'vanessaControl.variables.delete', 'Delete a variable through the native variable controller.', false, true],
         ['debug.runtime_search', 'vanessaControl.searchRuntimeSteps', 'Search the runtime step catalog.', false, true],
-        ['debug.runtime_syntax', 'vanessaControl.checkRuntimeSyntax', 'Check runtime syntax.', true, true],
         ['debug.track_log', 'trackScenarioRunFromOpenedLogFile', 'Attach tracking to the selected external execution log.', true],
         ['debug.track_feature', 'trackScenarioRunByFeatureLog', 'Attach an external log to the selected feature.', true],
         ['debug.tracking_switch', 'switchTrackedScenarioRunForFeature', 'Select an existing tracked run for the feature.', true],
@@ -169,7 +169,7 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
                 .map(item => ({ id: item.id, template: item.template, kind: item.kind, location: item.capturedLocation, featureId: item.featureId })) : undefined;
             return { ...(result && typeof result === 'object' && 'fsPath' in result ? { path: result.fsPath } : { commandReturned: true, result: result ?? null }),
                 ...(created ? { created, descriptionRequired: true } : {}) };
-        }, !['debug.breakpoints', 'project.diagnostics', 'debug.runtime_search', 'debug.runtime_syntax'].includes(id), execution);
+        }, !['debug.breakpoints', 'project.diagnostics', 'debug.runtime_search'].includes(id), execution);
     }
     for (const operation of ['stop', 'detach'] as const) {
         add('debug.' + operation, 'debug', operation === 'stop' ? 'Request the attached Vanessa execution to stop. Inspect runtime until confirmed.'
@@ -177,6 +177,22 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
             await session[operation](); return session.snapshot;
         }, true, true, false, true);
     }
+    add('user.ask', 'user', 'Ask the person in VS Code for a choice or a short text answer. Use their chat directly if it supports questions. Use this action for non-secret decisions only. Poll kot_operation for the answer or dismissal.', {
+        question: agentString(512), choices: array(agentString(160), 10)
+    }, ['question'], async input => {
+        // Intentional native UI: only the person in VS Code can answer this question.
+        const token = kotCancellationToken() as vscode.CancellationToken | undefined;
+        const question = (input.question as string).trim();
+        const choices = (input.choices as string[] | undefined)?.map(value => value.trim());
+        if (!question || choices?.some(value => !value) || choices && new Set(choices).size !== choices.length) {
+            throw new Error('Use a non-empty question and distinct choice labels.');
+        }
+        const title = vscode.l10n.t('Question from the KOT agent');
+        const answer = choices?.length
+            ? await vscode.window.showQuickPick(choices, { title, placeHolder: question, ignoreFocusOut: true }, token)
+            : await vscode.window.showInputBox({ title, prompt: question, ignoreFocusOut: true }, token);
+        return answer === undefined ? { dismissed: true } : { answer };
+    }, false);
     add('debug.record_read', 'debug', 'Read the shared recording/generated-step buffer, including the last result after insertion. Does not start, stop or consume it.', {}, [], async () => {
         if (!deps.authoring) { throw new Error('Authoring is unavailable in this host.'); } return deps.authoring.read();
     }, false);
@@ -256,6 +272,24 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
     add('debug.diagnostics_read', 'debug', 'Collect structured native Vanessa diagnostics with optional manager/client logs. Unavailable sections stay explicit.', {
         managerLog: boolean, clientLog: boolean
     }, [], async input => session.withDiagnosticControl(diagnostics => diagnostics.collect(input)), false);
+    commandActions.set('kotTestToolkit.vanessaControl.checkRuntimeSyntax', 'debug.runtime_syntax');
+    add('debug.runtime_syntax', 'debug', 'Check a saved feature in the attached Vanessa session and return its diagnostic text. Inspect kot_runtime for runtimeSyntax support.',
+        { source: text, line: integer, endLine: integer, character: integer, endCharacter: integer }, ['source'], async input => {
+            const file = (await source(input)).fsPath;
+            if (!/\.feature$/iu.test(file) || !(await fs.stat(file)).isFile()) { throw new Error('Select a saved .feature file.'); }
+            const sha256 = await agentFileHash(file);
+            const token = kotCancellationToken() as vscode.CancellationToken | undefined;
+            const abort = new AbortController();
+            const cancel = token?.onCancellationRequested(() => abort.abort());
+            try {
+                if (token?.isCancellationRequested) { abort.abort(); }
+                const diagnostic = await session.withDiagnosticControl(diagnostics => diagnostics.checkSyntax(file, abort.signal));
+                if ((await source(input)).fsPath !== file || await agentFileHash(file) !== sha256) {
+                    throw new Error('The feature source changed. Run syntax validation again.');
+                }
+                return { source: file, sha256, diagnostic };
+            } finally { cancel?.dispose(); }
+        }, false, true);
     add('debug.element_checks', 'debug', 'Generate checks for one real form element/table and return the shared generated-step buffer.', {
         element: text, table: text
     }, [], async input => {
@@ -281,7 +315,8 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
         openFormExplorerForInfobase: 'infobase.form_explorer', openVanessaForInfobase: 'infobase.vanessa_client',
         editFeatureStructure: 'feature.structure', addExportScenarioMetadata: 'feature.export_metadata',
         'vanessaControl.stop': 'debug.stop', 'vanessaControl.detach': 'debug.detach', 'vanessaControl.elementChecks': 'debug.element_checks',
-        cancelScenarioRepair: 'project.repair_cancel', 'agent.run': 'kot_run_start', 'agent.importCi': 'kot_ci_import', 'agent.story': 'kot_task_create', 'agent.report': 'kot_report'
+        cancelScenarioRepair: 'project.repair_cancel', 'agent.run': 'kot_run_start', 'agent.importCi': 'kot_ci_import', 'agent.story': 'kot_task_create', 'agent.report': 'kot_report',
+        'agent.approveRepair': 'kot_repair_review'
     };
     add('ui.commands', 'ui', 'Audit every contributed KOT command and menu alias against its agent action/tool or explicit native-user control. Unknown entries are reported as unmapped.', {}, [], async () => {
         const manifest = JSON.parse(await fs.readFile(path.join(context.extensionPath, 'package.json'), 'utf8')) as { contributes: { commands: Array<{ command: string }> } };

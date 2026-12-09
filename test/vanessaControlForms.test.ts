@@ -68,6 +68,15 @@ test('ambiguous, truncated, oversized or error replies are rejected without retu
     assert.throws(() => parseVanessaFormTree({ ...reply(tree), isError: true }, binding, ''));
 });
 
+test('English .47 form headings preserve the mixed-language tree and the internal window list', async () => {
+    const english = tree.replace('# Анализ текущей формы', '# Analysis of the current form').replace('## Элементы формы', '## Form elements');
+    const forms = new VanessaRuntimeForms({ identity: async () => binding, request: async tool => reply(tool === 'get_form_analysis'
+        ? english : '2 windows found in the testing client:\n   -Own window\n   -Other window\n\n## OS windows\n  -Do not show') });
+    assert.equal((await forms.read()).elements[0].children[0].path, 'Form.Main.Description');
+    assert.deepEqual((await forms.windows()).titles, ['Own window', 'Other window']);
+    assert.deepEqual(parseVanessaFormTree(reply('# Analysis of the current form\n\n## Form elements\nNo data available.'), binding, '').elements, []);
+});
+
 test('element details retain representations, explicit booleans and identity, rejecting duplicate fields', () => {
     const parsed = parseVanessaFormElement(reply(details), 'Description');
     assert.equal(parsed.valuePreview, 'own value'); assert.equal(parsed.readOnly, false); assert.equal(parsed.available, true);

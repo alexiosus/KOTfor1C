@@ -1,5 +1,6 @@
-import { kotWindow, assertKotPath, hasKotInteraction } from './kotInteraction';
+import { kotWorkspace, kotWindow, assertKotPath, hasKotInteraction } from './kotInteraction';
 import { refreshProjectBranch } from './projectBranchRefresh';
+import { yieldBackgroundWork } from './boundedConcurrency';
 import { permitsNativeScenario, setProjectFormatTranslator } from './projectFormat';
 import { registerMetadataConflictCommand } from './projectMetadataConflictCommand';
 import { getGherkinInsertionContext } from './gherkinInsertionContext';
@@ -9,7 +10,7 @@ import { registerVanessaFormToolCommands } from './vanessaControlFormToolCommand
 import { registerAgentExtension } from './agentExtension';
 import { createAgentNativeActions } from './agentNativeActions';
 import { registerVanessaAuthoringCommands } from './vanessaControlAuthoringCommands';
-import { registerVanessaSettingsCommands } from './vanessaControlSettingsCommands';
+import { registerVanessaSettingsCommands, VanessaParametersSession } from './vanessaControlSettingsCommands';
 import { registerVanessaDiagnosticsCommands } from './vanessaControlDiagnosticsCommands';
 import { enrichFormExplorerSnapshot } from './formExplorerEnrichment';
 import { getFormExplorerSnapshotPath } from './formExplorerPaths';
@@ -34,6 +35,7 @@ import { promisify } from 'node:util';
 import { DriveCompletionProvider } from './completionProvider';
 import { DriveHoverProvider } from './hoverProvider';
 import { StepCatalogService } from './stepCatalogService';
+import { registerScenarioEditorStepCommands, revealEditorStepInLibrary } from './scenarioEditorStepCommands';
 import { registerLocalStepCatalogCommands, generateConfiguredLocalStepCatalog } from './localStepCatalogCommands';
 import { registerSpprCompilerExportCommand } from './spprCompilerExportCommands';
 import { PhaseSwitcherProvider } from './phaseSwitcher';
@@ -64,9 +66,9 @@ import {
     checkAndFillScenarioParametersHandler,
     replaceTabsWithSpacesYamlHandler,
     handleCreateFirstLaunchZip,
-    handleOpenYamlParametersManager,
     clearAndFillNestedScenarios,
     clearAndFillScenarioParameters,
+    nativeSpprSyncOptions,
     clearScenarioParameterSessionCache,
     alignNestedScenarioCallParameters,
     alignGherkinTables,
@@ -77,6 +79,7 @@ import {
     shouldRefillScenarioParametersSection
 } from './commandHandlers';
 import { getTranslator } from './localization';
+import { loadKotSettingsModel } from './kotSettingsModel';
 import { setExtensionUri } from './appContext';
 import {
     getScenarioScanRootPath,
@@ -119,6 +122,8 @@ import {
 import { resolveProjectLibraryConfiguration } from './projectLibraryRoots';
 import { getCompilerBuildParameterValue } from './compilerBuildParameters';
 import { resolveWorkspaceOwnedPath } from './workspaceArtifactPath';
+import { projectPathList, standaloneFeatureRoot } from './projectTestPaths';
+import { createProjectLibraryPreflight, type CheckProjectLibraries } from './projectLibraryPreflight';
 import { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import {
     openProjectDefinitionHandler,
@@ -170,6 +175,8 @@ import { StepLibraryFavoritesService } from './stepLibraryFavorites';
 import { deleteFileWithTrashFallback, ScenarioFilesService } from './scenarioFilesService';
 import { registerScenarioFileNavigation } from './scenarioFileNavigation';
 import { createScenarioFileOpener } from './mxlFileOpener';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -240,11 +247,13 @@ function createProjectDefinitionIndexService(
     context: vscode.ExtensionContext
 ): ProjectDefinitionIndexService {
     const workspaceFolderCount = vscode.workspace.workspaceFolders?.length ?? 0;
+    const indexingLog = vscode.window.createOutputChannel('KOT Indexing');
+    context.subscriptions.push(indexingLog);
     return new ProjectDefinitionIndexService({
         parserVersion: PROJECT_DEFINITION_PARSER_VERSION,
-        resolveUserStepLibrary: async (sourcePath, rootPath) => {
+        resolveUserStepLibrary: async (sourcePath, rootPath, inspectionCache) => {
             const { inspectUserStepLibrary } = await import('./userStepLibraryState.js');
-            const state = await inspectUserStepLibrary(sourcePath, rootPath);
+            const state = await inspectUserStepLibrary(sourcePath, rootPath, inspectionCache);
             const dirty = vscode.workspace.textDocuments.some(document => {
                 if (!document.isDirty || document.uri.scheme !== 'file') { return false; }
                 const relative = path.relative(state.sourceDirectory, document.uri.fsPath);
@@ -303,9 +312,9 @@ function createProjectDefinitionIndexService(
                 return [];
             }
             const { YamlParametersManager } = await import('./yamlParametersManager.js');
-            const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot();
-            const featureFolder = getCompilerBuildParameterValue(profile.buildParameters, 'FeatureFolder');
-            return folders.map(folder => {
+            return Promise.all(folders.map(async folder => {
+                const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot(folder.uri);
+                const featureFolder = getCompilerBuildParameterValue(profile.buildParameters, 'FeatureFolder');
                 const resolved = resolveProjectLibraryConfiguration({
                     workspaceFolderPath: folder.uri.fsPath,
                     workspaceFolderUri: folder.uri.toString(),
@@ -313,26 +322,52 @@ function createProjectDefinitionIndexService(
                     buildParameters: profile.buildParameters,
                     additionalVanessaParameters: profile.additionalVanessaParameters
                 });
+                const root = folder.uri.fsPath;
+                const sources = getCompilerBuildParameterValue(profile.buildParameters, 'TestFolder', 'ScenarioFolder') || 'tests';
+                const processes = getCompilerBuildParameterValue(profile.buildParameters, 'TestFolder', 'ProcessFolder');
+                const discoveryRootPaths = [...new Set([
+                    standaloneFeatureRoot(folder.uri, sources), path.resolve(root, sources),
+                    ...[processes, 'tests', 'features', 'libraries', 'steps', 'step_definitions', 'step_definitions-src', ...projectPathList('paths.definitionSearchDirectories', folder.uri)].filter(Boolean)
+                        .map(directory => path.resolve(root, directory))
+                ])];
+                const compiledFeatureFolderPath = resolveWorkspaceOwnedPath(root, featureFolder) ?? undefined;
+                const projectVanessaRoots = [...new Set([path.join(root, 'tools', 'vanessa'),
+                    ...resolved.vanessaInstallationCandidates.filter(directory => {
+                        const relative = path.relative(root, directory);
+                        return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+                    })])];
+                const discoveryExcludedPaths = [path.join(root, '.vscode', 'kot-runtime'), path.join(root, '.kot'),
+                    ...resolved.vanessaInstallationCandidates.filter(directory => !projectVanessaRoots.includes(directory)),
+                    ...(compiledFeatureFolderPath ? [compiledFeatureFolderPath] : [])]
+                    .filter(directory => directory !== root);
                 return {
-                    identity: resolved.identity,
+                    identity: JSON.stringify([resolved.identity, discoveryRootPaths, discoveryExcludedPaths, projectVanessaRoots]),
                     workspaceFolderPath: resolved.workspaceFolderPath,
                     workspaceFolderUri: folder.uri.toString(),
                     profileId: resolved.profileId,
                     libraryRootPaths: resolved.libraryRootPaths,
-                    compiledFeatureFolderPath: resolveWorkspaceOwnedPath(folder.uri.fsPath, featureFolder) ?? undefined,
+                    compiledFeatureFolderPath, discoveryRootPaths, discoveryExcludedPaths, projectVanessaRoots,
                     warnings: resolved.warnings
                 };
-            });
+            }));
         },
         watchConfigurations: async listener => {
             const { YamlParametersManager } = await import('./yamlParametersManager.js');
-            return YamlParametersManager.getInstance(context).onDidChangeActiveProfile(listener);
+            const profile = YamlParametersManager.getInstance(context).onDidChangeActiveProfile(listener);
+            const settings = workspaceSettings.onDidChangeConfiguration(event => {
+                if (['paths.featureSourceDirectory', 'paths.definitionSearchDirectories', 'runVanessa.libraryDirectories',
+                    'runVanessa.vanessaEpfPath'].some(key => event.affectsConfiguration(`kotTestToolkit.${key}`))) { listener(); }
+            });
+            return { dispose: () => { profile.dispose(); settings.dispose(); } };
         },
-        directoryConcurrency: 8,
+        directoryConcurrency: 4,
         readConcurrency: 4,
-        yieldEvery: 24,
-        yieldControl: () => new Promise(resolve => setImmediate(resolve)),
-        log: message => console.warn(`[ProjectDefinitionIndex] ${message}`)
+        yieldEvery: 1,
+        yieldControl: yieldBackgroundWork,
+        log: message => {
+            indexingLog.appendLine(`${new Date().toISOString()} [ProjectDefinitionIndex] ${message}`);
+            console.log(`[ProjectDefinitionIndex] ${message}`);
+        }
     });
 }
 
@@ -413,7 +448,7 @@ async function loadUserStepLibraryRoots(
             buildParameters: profile.buildParameters,
             additionalVanessaParameters: profile.additionalVanessaParameters
         });
-        const configuredVanessaEpfPath = vscode.workspace
+        const configuredVanessaEpfPath = workspaceSettings
             .getConfiguration('kotTestToolkit', folder.uri)
             .get<string>('runVanessa.vanessaEpfPath', '');
         const templateRoot = resolveVanessaTemplateRoot({
@@ -457,9 +492,9 @@ function createProjectDefinitionReferenceService(
                 return [];
             }
             const { YamlParametersManager } = await import('./yamlParametersManager.js');
-            const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot();
             const roots: ProjectDefinitionReferenceSearchRoot[] = [];
             for (const folder of folders) {
+                const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot(folder.uri);
                 const configuration = resolveProjectLibraryConfiguration({
                     workspaceFolderPath: folder.uri.fsPath,
                     workspaceFolderUri: folder.uri.toString(),
@@ -471,6 +506,9 @@ function createProjectDefinitionReferenceService(
                     path: resolveScenarioScanRootFsPath(folder.uri),
                     extensions: ['.yaml', '.yml', '.feature']
                 });
+                const paths = [standaloneFeatureRoot(folder.uri, resolveScenarioScanRootFsPath(folder.uri)),
+                    ...projectPathList('paths.definitionSearchDirectories', folder.uri).map(directory => path.resolve(folder.uri.fsPath, directory))];
+                paths.forEach(rootPath => roots.push({ path: rootPath, extensions: ['.feature'] }));
                 configuration.libraryRootPaths.forEach(rootPath => roots.push({
                     path: rootPath,
                     extensions: ['.feature']
@@ -852,6 +890,9 @@ export async function activate(context: vscode.ExtensionContext) {
     registerGherkinTableColumnDeletion(context);
     console.log('Extension "kotTestToolkit" activated.');
     setExtensionUri(context.extensionUri);
+    const { YamlParametersManager } = await import('./yamlParametersManager.js');
+    const parameters = YamlParametersManager.getInstance(context);
+    await parameters.initializeProfileSettings(await loadKotSettingsModel(context.extensionPath, false));
     const uiTranslator = await getTranslator(context.extensionUri);
     setProjectFormatTranslator(uiTranslator);
     KotWorkspacePanel.initialize(context);
@@ -860,10 +901,10 @@ export async function activate(context: vscode.ExtensionContext) {
     notifyIfUpdated(context).catch(e => console.error('[Extension] notifyIfUpdated error:', e));
     initializeScenarioScanRoot(context);
     // Resolve the saved profile before any discovery consumer can start scanning.
-    const { YamlParametersManager } = await import('./yamlParametersManager.js');
-    const initialProfile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot();
+    const initialProfile = await parameters.loadActiveProfileSnapshot();
     initializeScenarioScanRoot(context, initialProfile.buildParameters);
     const stepCatalogService = new StepCatalogService(context, vscode, generateConfiguredLocalStepCatalog);
+    registerScenarioEditorStepCommands(context, stepCatalogService);
     kotWorkspacePanel.bindStepCatalogs(stepCatalogService);
     context.subscriptions.push(stepCatalogService);
     registerLocalStepCatalogCommands(context, stepCatalogService);
@@ -929,6 +970,11 @@ export async function activate(context: vscode.ExtensionContext) {
                         return await kotUi.showWarningMessage(uiTranslator('Replace Vanessa profile "{0}" with saved client "{1}"?', remote, local),
                             { modal: true }, replace) === replace;
                     },
+                    confirmDeleteProfile: async name => {
+                        const remove = uiTranslator('Delete from Vanessa');
+                        return await kotUi.showWarningMessage(uiTranslator('Delete profile "{0}" from the current Vanessa session?', name),
+                            { modal: true }, remove) === remove;
+                    },
                     connectManager: async () => { await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.connect'); }
                 })
             });
@@ -937,12 +983,17 @@ export async function activate(context: vscode.ExtensionContext) {
     );
     // --- Регистрация Провайдера для Webview (Test Manager) ---
     const phaseSwitcherProvider = new PhaseSwitcherProvider(context.extensionUri, context);
+    let libraryPreflight: CheckProjectLibraries | undefined;
+    const checkProjectLibraries: CheckProjectLibraries = (...args) => libraryPreflight?.(...args) ?? Promise.resolve(true);
+    context.subscriptions.push(vscode.commands.registerCommand('kotTestToolkit.returnToRunningStep',
+        (uri?: vscode.Uri) => phaseSwitcherProvider.returnToRunningFeatureStepAndRelock(uri)));
     const vanessaControl = registerVanessaControl(context, {
         launch: port => phaseSwitcherProvider.openVanessaManagedControl(port),
         autoLaunch: port => phaseSwitcherProvider.openVanessaManagedControl(port, true),
         managedRunLog: port => phaseSwitcherProvider.managedVanessaRunLog(port),
         attachedRunLog: endpoint => phaseSwitcherProvider.attachedVanessaRunLog(endpoint),
         trackRun: (file, log) => phaseSwitcherProvider.trackVanessaFeatureRun(file, log),
+        checkProjectLibraries,
         canAutoStart: () => phaseSwitcherProvider.canAutoStartVanessaManagedControl()
     });
     kotWorkspacePanel.bindExecution(() => vanessaControl.ensureConnected(true));
@@ -955,17 +1006,19 @@ export async function activate(context: vscode.ExtensionContext) {
     publishVanessaConnection();
     const vanessaInfobaseClients = new VanessaInfobaseClients({
         store: new VanessaDebugClientStore(context.workspaceState, context.secrets),
-        autoAdd: () => vscode.workspace.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoAddSavedClients', true),
+        autoAdd: () => workspaceSettings.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('autoAddSavedClients', true),
         connection: () => getVanessaInfobaseConnection(vanessaControlSession.snapshot, vanessaControlSession.busy),
         run: (work, generation) => vanessaControlSession.withTestClientControl(work, () => vanessaControlSession.snapshot.generation === generation)
     });
     context.subscriptions.push(vanessaInfobaseClients, vanessaControlSession.onDidChange(() => vanessaInfobaseClients.connectionChanged()));
-    phaseSwitcherProvider.attachVanessaManagedRunner(request => vanessaControl.runFeature(request));
+    phaseSwitcherProvider.attachVanessaManagedRunner(request => vanessaControl.runFeature(request), vanessaControl.applyCompiledSettings);
     registerVanessaClientCommands(context, vanessaControlSession, () => phaseSwitcherProvider.configureVanessaDebugClients(),
         async path => { await (await loadInfobaseManagerPanel()).open(path, true); });
     registerVanessaVariableCommands(context, vanessaControlSession, uiTranslator);
     registerVanessaFormToolCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     registerVanessaSettingsCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
+    YamlParametersManager.getInstance(context).bindVanessaParametersSession(
+        panel => new VanessaParametersSession(context, vanessaControlSession, vanessaControl.ensureConnected, panel));
     const vanessaAuthoring = registerVanessaAuthoringCommands(context, vanessaControlSession, vanessaControl.ensureConnected, async text => {
         const { translateVanessaFormSteps } = await import('./vanessaControlFormLanguage.js');
         const { getConfiguredScenarioLanguage } = await import('./gherkinLanguage.js');
@@ -976,9 +1029,10 @@ export async function activate(context: vscode.ExtensionContext) {
     });
     registerVanessaDiagnosticsCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     const vanessaFormSource = new VanessaFormExplorerSource({
-        completionEnabled: () => vscode.workspace.isTrusted !== false && vscode.workspace.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('formCompletions', true),
+        completionEnabled: () => vscode.workspace.isTrusted !== false && workspaceSettings.getConfiguration('kotTestToolkit.vanessaControl').get<boolean>('formCompletions', true),
         snapshot: () => ({ generation: vanessaControlSession.snapshot.generation, ready: vanessaControlSession.snapshot.status === 'ready', busy: vanessaControlSession.busy,
             elementStepsSupported: !!vanessaControlSession.snapshot.capabilities?.elementSteps?.supported,
+            hyperlinkSupported: vanessaControlSession.supportsStandaloneHyperlink,
             windowsSupported: !!vanessaControlSession.snapshot.capabilities?.formWindows.supported && !!vanessaControlSession.snapshot.capabilities?.formActivateWindow.supported,
             supported: !!vanessaControlSession.snapshot.capabilities?.formTree.supported && !!vanessaControlSession.snapshot.capabilities?.formWindow.supported && !!vanessaControlSession.snapshot.capabilities?.clientProfilesRead.supported }),
         run: (work, isCurrent) => vanessaControlSession.withFormControl(work, isCurrent),
@@ -987,10 +1041,27 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vanessaFormSource, registerFormExplorerMcpSource(vanessaFormSource),
         vanessaControlSession.onDidChange(() => vanessaFormSource.sessionChanged()));
     const vanessaBreakpointMarkers = new VanessaBreakpointMarkers();
-    const vanessaYamlControl = createVanessaYamlControl(context, vanessaControlSession, () => phaseSwitcherProvider.loadVanessaYamlControlBuild(), vanessaBreakpointMarkers);
+    const compiledVanessaSettings = {
+        read: (uri: vscode.Uri, explicit?: boolean) => phaseSwitcherProvider.readCompiledVanessaSettings(uri, explicit),
+        applyCompiledSettings: vanessaControl.applyCompiledSettings,
+        prepareCompiledRunSettings: vanessaControl.prepareCompiledRunSettings
+    };
+    const vanessaYamlControl = createVanessaYamlControl(context, vanessaControlSession, () => phaseSwitcherProvider.loadVanessaYamlControlBuild(),
+        vanessaBreakpointMarkers, compiledVanessaSettings);
     registerVanessaControlCommands(context, vanessaControlSession, vanessaYamlControl, vanessaControl.ensureConnected,
         file => phaseSwitcherProvider.trackVanessaFeatureRun(file, vanessaControl.runLogPath()),
-        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()));
+        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries, compiledVanessaSettings);
+    let compiledEditorRevision = 0;
+    const updateCompiledEditorContext = async () => {
+        const revision = ++compiledEditorRevision;
+        const uri = vscode.window.activeTextEditor?.document.uri;
+        const compiled = !!uri && uri.scheme === 'file' && /\.feature$/iu.test(uri.fsPath) &&
+            await phaseSwitcherProvider.isCompiledFeature(uri).catch(() => false);
+        if (revision === compiledEditorRevision) { await vscode.commands.executeCommand('setContext', 'kotTestToolkit.compiledSpprFeature', compiled); }
+    };
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(updateCompiledEditorContext),
+        phaseSwitcherProvider.onDidChangeScenarioArtifacts(updateCompiledEditorContext));
+    void updateCompiledEditorContext();
     registerVanessaBreakpointCommands(context, vanessaControlSession, vanessaYamlControl, vanessaBreakpointMarkers);
     const standaloneFeatureService = StandaloneFeatureService.getInstance(context);
     let bindBranchRefresh!: (refresh: () => Promise<void>) => void;
@@ -1008,9 +1079,9 @@ export async function activate(context: vscode.ExtensionContext) {
         stepLibraryFavoritesService.notifyLegacyFavoritesChanged();
     }));
     const relationshipPresentation = new ScenarioRelationshipPresentationService({
-        getConfiguration: () => vscode.workspace.getConfiguration('kotTestToolkit'),
+        getConfiguration: () => workspaceSettings.getConfiguration('kotTestToolkit'),
         workspaceConfigurationTarget: vscode.ConfigurationTarget.Workspace,
-        onDidChangeConfiguration: vscode.workspace.onDidChangeConfiguration
+        onDidChangeConfiguration: workspaceSettings.onDidChangeConfiguration
     });
     context.subscriptions.push(relationshipPresentation);
     const testManagerStatusFilter = new TestManagerStatusFilterService(context.workspaceState);
@@ -1022,7 +1093,10 @@ export async function activate(context: vscode.ExtensionContext) {
     );
     let batchProcessingInProgress = false;
     let scenarioRepairCancellationSource: vscode.CancellationTokenSource | null = null;
-    const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, { renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field), onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata() }, uiTranslator);
+    const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, {
+        renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field),
+        onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata()
+    }, uiTranslator);
     const updateActiveScenarioContext = async (editor?: vscode.TextEditor) => {
         const document = editor?.document;
         const isScenario = !!(document && isScenarioYamlFile(document));
@@ -1114,6 +1188,8 @@ export async function activate(context: vscode.ExtensionContext) {
         scenarios: phaseSwitcherProvider,
         steps: stepCatalogService
     });
+    libraryPreflight = createProjectLibraryPreflight(projectDefinitionResolver);
+    phaseSwitcherProvider.checkProjectLibraries = libraryPreflight;
     context.subscriptions.push(vanessaControlSession.useResultSourceResolver(async (filePath, text) => {
         const { prepareVanessaResultSources } = await import('./vanessaControlStepSources.js');
         const definitions = await projectDefinitionResolver.ensureReady(vscode.Uri.file(filePath));
@@ -1132,9 +1208,9 @@ export async function activate(context: vscode.ExtensionContext) {
     const relationshipService = new ScenarioRelationshipService({
         catalogProvider: phaseSwitcherProvider,
         standaloneFeatures: standaloneFeatureService,
-        getConfiguration: () => vscode.workspace.getConfiguration('kotTestToolkit'),
+        getConfiguration: () => workspaceSettings.getConfiguration('kotTestToolkit'),
         workspaceConfigurationTarget: vscode.ConfigurationTarget.Workspace,
-        onDidChangeConfiguration: vscode.workspace.onDidChangeConfiguration,
+        onDidChangeConfiguration: workspaceSettings.onDidChangeConfiguration,
         getScanRootPaths: () => {
             const workspaceRootUri = vscode.workspace.workspaceFolders?.[0]?.uri;
             if (!workspaceRootUri) {
@@ -1310,12 +1386,6 @@ export async function activate(context: vscode.ExtensionContext) {
         },
         standaloneFeatures: standaloneFeatureService
     });
-    bindBranchRefresh(()=>refreshProjectBranch({
-        invalidateLibrary:()=>snapshotService.invalidate(),
-        reloadScenarios:()=>phaseSwitcherProvider.refreshFromExternalStateChange({refreshCache:true}),
-        reloadDefinitions:async()=>{await projectDefinitionIndex.reloadConfigurations();await projectDefinitionIndex.waitForIdle();},
-        reloadStandalone:()=>standaloneFeatureService.refresh()
-    }));
     scenarioPropertiesEditor.panel.attachLibrarySupport(createPropertiesLibrarySupport({
         favoriteItems: async uri => {
             const view = await projectDefinitionResolver.getView(uri);
@@ -1329,7 +1399,9 @@ export async function activate(context: vscode.ExtensionContext) {
             return { dispose: () => subscriptions.forEach(value => value.dispose()) };
         },
         favorites: stepLibraryFavoritesService, standalone: standaloneFeatureService,
-        sourceForGenerated: uri => phaseSwitcherProvider.findSourceForCompiledFeature(uri),
+        isCompiledFeature: uri => phaseSwitcherProvider.isCompiledFeature(uri),
+        compiledFeatureSources: uri => phaseSwitcherProvider.listSourcesForCompiledFeature(uri),
+        compiledFeatureForSource: uri => phaseSwitcherProvider.compiledFeatureForSource(uri),
         renameExport: async (uri, line) => {
             const view = await projectDefinitionResolver.ensureReady(uri);
             const definition = view.all.find(item => item.definitionLocation?.uri === uri.toString() && item.definitionLocation.range.start.line === line);
@@ -1492,6 +1564,12 @@ export async function activate(context: vscode.ExtensionContext) {
     phaseSwitcherProvider.attachScenarioFilesService(scenarioFilesService);
     scenarioPropertiesEditor.panel.attachScenarioFilesService(scenarioFilesService);
     snapshotService.attachScenarioFilesService(scenarioFilesService);
+    bindBranchRefresh(()=>refreshProjectBranch({
+        invalidateLibrary:()=>{scenarioFilesService.invalidateAttachmentPaths();snapshotService.invalidate();},
+        reloadScenarios:()=>phaseSwitcherProvider.refreshFromExternalStateChange({refreshCache:true}),
+        reloadDefinitions:async()=>{await projectDefinitionIndex.reloadConfigurations();await projectDefinitionIndex.waitForIdle();},
+        reloadStandalone:()=>standaloneFeatureService.refresh()
+    }));
     registerAgentExtension(context, { provider: phaseSwitcherProvider, definitions: projectDefinitionResolver, standalone: standaloneFeatureService,
         session: vanessaControlSession, ensureConnected: () => vanessaControl.ensureAgentConnected(), manager: vanessaControl.manager, runLog: () => vanessaControl.runLogPath(),
         actions: workspace => createAgentNativeActions({ context, workspace, provider: phaseSwitcherProvider, standalone: standaloneFeatureService,
@@ -1502,7 +1580,7 @@ export async function activate(context: vscode.ExtensionContext) {
             uiState: () => ({ statusFilter: testManagerStatusFilter.getMode(), relationships: relationshipService.getState(),
                 presentation: { testManager: relationshipPresentation.getMode('testManager'), stepLibrary: relationshipPresentation.getMode('stepLibrary') },
                 repair: { running: batchProcessingInProgress, cancellationRequested: scenarioRepairCancellationSource?.token.isCancellationRequested ?? false } }) }) });
-    registerScenarioFileNavigation(context, snapshotService, scenarioFilesService, openScenarioFile);
+    registerScenarioFileNavigation(context, snapshotService, scenarioFilesService, projectDefinitionResolver, openScenarioFile);
     const stepLibrarySidebarProvider = new StepLibrarySidebarProvider({
         translate: uiTranslator,
         extensionUri: context.extensionUri,
@@ -1591,6 +1669,8 @@ export async function activate(context: vscode.ExtensionContext) {
             await panel.open(vscode.window.activeTextEditor?.document.uri);
         }
     ));
+    context.subscriptions.push(vscode.commands.registerCommand('kotTestToolkit.openEditorStepInLibrary', (target?: unknown) =>
+        revealEditorStepInLibrary(projectDefinitionResolver, async (uri, id, location) => (await getStepLibraryPanel()).open(uri, id, location), target)));
     const completionProvider = new DriveCompletionProvider(context, projectDefinitionResolver);
     const hoverProvider = new DriveHoverProvider(
         context,
@@ -1601,6 +1681,7 @@ export async function activate(context: vscode.ExtensionContext) {
     );
     const completionAndHoverSelector: vscode.DocumentSelector = [
         { pattern: '**/*.yaml', scheme: 'file' },
+        { pattern: '**/*.yml', scheme: 'file' },
         { pattern: '**/*.feature', scheme: 'file' }
     ];
     const featureAnnotationTags = new ProjectFeatureTagCatalog({
@@ -1663,13 +1744,13 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
     const editorActionChanges = new vscode.EventEmitter<void>();
-    const editorActionsEnabled = (uri: vscode.Uri) => editorActionsAreEnabled(uri.toString(), vscode.workspace.getConfiguration('kotTestToolkit', uri));
+    const editorActionsEnabled = (uri: vscode.Uri) => editorActionsAreEnabled(uri.toString(), workspaceSettings.getConfiguration('kotTestToolkit', uri));
     const controlEditorLenses = (provider: vscode.CodeLensProvider) => controlledCodeLenses(provider, editorActionsEnabled, editorActionChanges.event);
-    context.subscriptions.push(editorActionChanges, vscode.workspace.onDidChangeConfiguration(event => {
+    context.subscriptions.push(editorActionChanges, workspaceSettings.onDidChangeConfiguration(event => {
         if (['editor.showActionButtons', 'editor.showYamlActionButtons', 'editor.showFeatureActionButtons'].some(key => event.affectsConfiguration('kotTestToolkit.' + key))) { editorActionChanges.fire(); }
     }), vscode.commands.registerCommand('kotTestToolkit.toggleEditorActionButtons', async () => {
         const uri = vscode.window.activeTextEditor?.document.uri;
-        const config = vscode.workspace.getConfiguration('kotTestToolkit', uri);
+        const config = workspaceSettings.getConfiguration('kotTestToolkit', uri);
         const key = editorActionSetting(uri?.toString() ?? '');
         const specific = config.inspect<boolean>(key);
         const setting = specific && [specific.workspaceFolderValue, specific.workspaceValue, specific.globalValue].some(value => value !== undefined)
@@ -2596,9 +2677,16 @@ export async function activate(context: vscode.ExtensionContext) {
         refreshGherkinStepsCommand
     ));
 
+    const effectiveUiLanguage = () => {
+        const override = workspaceSettings.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
+        return override === 'Русский' || override === 'System' && vscode.env.language.startsWith('ru') ? 'ru' : 'en';
+    };
+    let lastUiLanguage = effectiveUiLanguage();
     // Слушатель изменения конфигурации
-    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (event) => {
-        if (event.affectsConfiguration('kotTestToolkit.localization.languageOverride')) {
+    context.subscriptions.push(workspaceSettings.onDidChangeConfiguration(async (event) => {
+        const nextLanguage = event.affectsConfiguration('kotTestToolkit.localization.languageOverride') ? effectiveUiLanguage() : lastUiLanguage;
+        if (nextLanguage !== lastUiLanguage) {
+            lastUiLanguage = nextLanguage;
             console.log('[Extension] Language override setting changed. Prompting for reload.');
             const message = vscode.l10n.t('Language setting changed. Reload window to apply?');
             const reloadNow = vscode.l10n.t('Reload Window');
@@ -2643,7 +2731,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(vscode.commands.registerCommand(
         'kotTestToolkit.openYamlParametersManager',
-        (tab?: unknown) => handleOpenYamlParametersManager(context, tab)
+        (tab?: unknown) => kotWorkspacePanel.openParameters(tab === 'additional' ? 'additional' : tab === 'launch' ? 'launch' : 'build')
     ));
 
     context.subscriptions.push(vscode.commands.registerCommand(
@@ -2667,7 +2755,7 @@ export async function activate(context: vscode.ExtensionContext) {
         async (options?: string | StartFormExplorerBridgeCommandOptions) => {
             const panel = await loadFormExplorerPanel();
             const base = typeof options === 'string' ? options : options?.preferredInfobasePath;
-            if (base && vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto') !== 'snapshot') {
+            if (base && workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto') !== 'snapshot') {
                 if (await launchInfobaseClient(base)) { await panel.openConnectedClient(); }
             } else { await panel.openAndStart(options); }
         }
@@ -3034,7 +3122,7 @@ export async function activate(context: vscode.ExtensionContext) {
         batchProcessingInProgress = true;
         phaseSwitcherProvider.setScenarioRepairInProgress(true, false);
 
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const tabsEnabled = config.get<boolean>('editor.autoReplaceTabsWithSpacesOnSave', true);
         const alignTablesEnabled = config.get<boolean>('editor.autoAlignGherkinTablesOnSave', true);
         const alignNestedCallParamsEnabled = config.get<boolean>('editor.autoAlignNestedScenarioParametersOnSave', true);
@@ -3443,9 +3531,7 @@ export async function activate(context: vscode.ExtensionContext) {
             return source?.format === 'native' ? vscode.workspace.openTextDocument(source.metadataUri) : undefined;
         },
         read: async document => (await import('./spprScenarioFiles.js')).readScenarioSource(document.uri),
-        enabled: () => { const config = vscode.workspace.getConfiguration('kotTestToolkit'); return {
-            nested: config.get<boolean>('editor.autoFillNestedScenariosOnSave', true),
-            parameters: config.get<boolean>('editor.autoFillScenarioParametersOnSave', true) }; },
+        enabled: nativeSpprSyncOptions,
         needsNested: shouldRefillNestedScenariosSection, needsParameters: shouldRefillScenarioParametersSection,
         fillNested: async document => clearAndFillNestedScenarios(document, true, phaseSwitcherProvider.getScenarioCatalog() || await phaseSwitcherProvider.ensureFreshScenarioCatalog()),
         fillParameters: document => clearAndFillScenarioParameters(document, true),
@@ -3456,7 +3542,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.workspace.onDidSaveTextDocument(async (document) => {
             if (/(?:^|[\\/])scen\.yaml$/u.test(document.fileName) && !document.isDirty && permitsNativeScenario(document.fileName)
-                && vscode.workspace.getConfiguration('kotTestToolkit', document.uri).get<boolean>('editor.autoMigrateScenarioYamlOnSave', false)) {
+                && workspaceSettings.getConfiguration('kotTestToolkit', document.uri).get<boolean>('editor.autoMigrateScenarioYamlOnSave', false)) {
                 const { shouldAutoMigrateScenario } = await import('./spprScenarioFormat.js');
                 if (shouldAutoMigrateScenario(document.fileName, document.getText(), true)) {
                     const result = await (await import('./spprScenarioFiles.js')).handleConvertScenarioFormat(document.uri, 'native', true);
@@ -3496,7 +3582,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                const config = vscode.workspace.getConfiguration('kotTestToolkit');
+                const config = workspaceSettings.getConfiguration('kotTestToolkit');
                 processingFiles.add(fileKey);
 
                 const documentText = document.getText();
@@ -3937,7 +4023,7 @@ function updateScenarioBracketParameterDecorationsForVisibleEditors(
 }
 
 async function foldSectionsInEditor(editor: vscode.TextEditor | undefined) {
-    if (!editor || !vscode.workspace.getConfiguration('kotTestToolkit').get<boolean>('editor.autoCollapseOnOpen')) { return; }
+    if (!editor || !workspaceSettings.getConfiguration('kotTestToolkit').get<boolean>('editor.autoCollapseOnOpen')) { return; }
     const document = editor.document;
     if (!/\.ya?ml$/iu.test(document.fileName) || (!isScenarioYamlFile(document) && !isProcessYamlFile(document))) { return; }
     await new Promise(resolve => setTimeout(resolve, 100));

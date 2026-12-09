@@ -4,6 +4,14 @@
     --kot-sidebar-disclosure-size: 11px;
     --kot-sidebar-related: var(--vscode-charts-purple, var(--vscode-editorBracketHighlight-foreground4, var(--vscode-list-highlightForeground)));
     --kot-sidebar-current: var(--vscode-focusBorder);
+    --kot-tree-indent: 8px;
+    --kot-tree-guide-color: var(--vscode-tree-indentGuidesStroke, var(--vscode-panel-border));
+    --test-group-icon: #A0A0A0;
+    --test-source-icon: #65B8D0;
+    --test-feature-icon: #A5B4CF;
+    --test-scenario-icon: #B69ADB;
+    --test-attachments-icon: #969696;
+    --test-file-icon: #B0B0B0;
 }
 
 .kot-sidebar-toolbar {
@@ -260,3 +268,12 @@
         transform: none !important;
     }
 }
+
+.codicon-folder-compact::before { content: "\ea83"; font-size: 14px; }
+.codicon-folder-opened-compact::before { content: "\eaf7"; font-size: 14px; }
+.kot-tree-type-icon:is(.codicon-folder-compact, .codicon-folder-opened-compact) { color: var(--test-group-icon); }
+.kot-tree-type-icon:is(.codicon-code, .codicon-edit-code, .codicon-list-ordered) { color: var(--test-source-icon); }
+.kot-tree-type-icon.codicon-file-code { color: var(--test-feature-icon); }
+.kot-tree-type-icon:is(.codicon-symbol-method, .codicon-symbol-method-arrow) { color: var(--test-scenario-icon); }
+.kot-tree-type-icon.codicon-attach { color: var(--test-attachments-icon); }
+.kot-tree-type-icon.codicon-file { color: var(--test-file-icon); }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { capturedLocation } from '../src/projectDefinition';
 
 interface DefinitionLocation {
     uri: string;
@@ -110,7 +111,12 @@ function loadNavigationModule(): Record<string, unknown> {
     vm.runInNewContext(compiled, {
         module: moduleObject,
         exports: moduleObject.exports,
-        require: (specifier: string) => specifier === './kotInteraction' ? nativeInteraction : (specifier === 'vscode' ? vscode : specifier === './featureNestedScenarioUtils' ? nestedModule.exports : {}),
+        require: (specifier: string) => {
+            if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === 'vscode') { return vscode; }
+            if (specifier === './featureNestedScenarioUtils') { return nestedModule.exports; }
+            return specifier === './projectDefinition' ? { capturedLocation } : {};
+        },
         console
     });
     return moduleObject.exports;

@@ -15,7 +15,7 @@ import * as descriptions from '../src/agentScenarioDescription';
 import * as nativeSnapshot from '../src/scenarioNativeDocumentSnapshot';
 
 async function fixture(t: test.TestContext, choices: Array<number | undefined>, trusted = true, probeFails = false, nextAction: string | null = 'Copy first request') {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-ai-wizard-'));
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kot-ai-wizard-')));
     const extensionPath = path.join(root, 'extension'); const subscriptions: Array<{ dispose(): unknown }> = [];
     t.after(async () => { subscriptions.forEach(item => item.dispose()); await new Promise(resolve => setImmediate(resolve)); await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
     await fs.mkdir(path.join(extensionPath, 'out'), { recursive: true });
@@ -27,6 +27,10 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
     const commandArguments: unknown[][] = []; const notifications: Array<{ message: string; actions: string[] }> = [];
     let infobases: AgentInfobasePorts | undefined;
     let scenarioDescription: import('../src/agentService').AgentServicePorts['scenarioDescription'];
+    let reviewRepair: import('../src/agentService').AgentServicePorts['reviewRepair'];
+    const repairReviews: Array<{ record: store.AgentRecord; decide: (selected: readonly number[]) => Promise<unknown> }> = [];
+    const repairDecisions: Array<{ id: string; selected: readonly number[] }> = [];
+    let operations: store.AgentStore | undefined;
     let agentWorkspace: workspace.AgentWorkspace | undefined; let allowAccess = false;
     const accessPrompts: Array<{ message: string; modal: boolean; detail: string }> = [];
     const refreshed: string[][] = []; let standaloneRefreshes = 0;
@@ -74,6 +78,9 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
         vscode: host, 'node:fs/promises': fs, 'node:fs': { readFileSync }, 'node:path': path,
         './agentStore': store, './agentWorkspace': workspace,
         './agentScenarioDescription': descriptions,
+        './agentRepairReview.js': { showAgentRepairReview: (record: store.AgentRecord, decide: (selected: readonly number[]) => Promise<unknown>) => {
+            repairReviews.push({ record, decide }); return { dispose() {} };
+        } },
         './scenarioNativeDocumentSnapshot': nativeSnapshot,
         './projectLibraryIntegration': { projectLibraryEnvironment: () => ({ workspaceRoots: [root], scanRoots: [root] }), assertProjectMetadataSaved() {} },
         './scenarioScanRoot': { getScenarioScanRootPath: () => '.' },
@@ -82,13 +89,22 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
             registrations.push({ infobase, name }); return { status: 'added', registeredName: name, sourceFilePath: 'ibases.v8i' };
         } },
         './agentSetup': { ...setup, configureAgentClient: (folder: string, directory: string, client: setup.AgentSetupClient, launch: setup.AgentSetupServer, skill: string) =>
-            setup.configureAgentClient(folder, directory, client, JSON.parse(JSON.stringify(launch)), skill), checkAgentSetup: async (launch: setup.AgentSetupServer) => {
-            probes++; assert.equal(await fs.readFile(launch.args[0], 'utf8'), 'bundled bridge');
+            setup.configureAgentClient(folder, directory, client, JSON.parse(JSON.stringify(launch)), skill), checkAgentSetup: async (launch: setup.AgentSetupServer, cwd: string) => {
+            probes++;
+            assert.equal(cwd, root);
+            assert.equal(await fs.readFile(path.resolve(cwd, launch.args[0]), 'utf8'), 'bundled bridge');
+            assert.equal(JSON.parse(await fs.readFile(path.resolve(cwd, launch.args[2]), 'utf8')).schemaVersion, 1);
             if (probeFails) { throw new Error('Install Node.js 20 or newer, then restart VS Code.'); }
             return { node: 'v20.11.0', tools: 34, workflows: 6 };
         } },
         './agentMcpServer': { AgentMcpServer: class { start() { return startServer(); } close() { return closeServer(); } } },
-        './agentService': { AgentService: class { constructor(readonly workspace: workspace.AgentWorkspace, readonly store: unknown, ports: { infobases: AgentInfobasePorts; scenarioDescription: typeof scenarioDescription }) { agentWorkspace = workspace; infobases = ports.infobases; scenarioDescription = ports.scenarioDescription; } async dispose() {} } }
+        './agentService': { AgentService: class {
+            async decideRepair(id: string, selected: readonly number[]) { repairDecisions.push({ id, selected }); return { events: [] }; }
+            constructor(readonly workspace: workspace.AgentWorkspace, readonly store: store.AgentStore, ports: {
+                infobases: AgentInfobasePorts; scenarioDescription: typeof scenarioDescription; reviewRepair: typeof reviewRepair
+            }) { operations = store; agentWorkspace = workspace; infobases = ports.infobases; scenarioDescription = ports.scenarioDescription; reviewRepair = ports.reviewRepair; }
+            async dispose() {}
+        } }
     };
     const exports: Record<string, any> = {};
     vm.runInNewContext(ts.transpileModule(readFileSync('src/agentExtension.ts', 'utf8'), {
@@ -100,9 +116,25 @@ async function fixture(t: test.TestContext, choices: Array<number | undefined>, 
     return { root, errors, copied, updates, registrations, executedCommands, commandArguments, notifications, get infobases() { return infobases!; },
         status, host, commands, startServer: (value: typeof startServer) => { startServer = value; }, closeServer: (value: typeof closeServer) => { closeServer = value; },
         descriptions: () => scenarioDescription!, refreshed, documents, standaloneRefreshes: () => standaloneRefreshes,
+        reviewRepair: (record: store.AgentRecord) => reviewRepair!(record), operations: () => operations!, repairReviews, repairDecisions,
         workspace: () => agentWorkspace!, accessPrompts, allowAccess: (value: boolean) => { allowAccess = value; }, stop: commands.get('kotTestToolkit.agent.stop')!,
         probes: () => probes, picks: () => picks, run: commands.get('kotTestToolkit.agent.setup')! };
 }
+
+test('the agent opens a repair directly and the native review command selects the same pending repair', async t => {
+    const h = await fixture(t, [0]);
+    await h.commands.get('kotTestToolkit.agent.start')!();
+    const { record: proposal } = await h.operations().create('repair', { reason: 'Review the proposed change', changes: [] });
+    const record = await h.operations().update(proposal.id, pending => { pending.status = 'awaiting_approval'; });
+    await h.reviewRepair(record);
+    assert.equal(h.picks(), 0); assert.equal(h.repairReviews.length, 1);
+    assert.equal(h.repairReviews[0].record, record); assert.deepEqual(h.repairDecisions, []);
+    await h.commands.get('kotTestToolkit.agent.approveRepair')!();
+    assert.equal(h.picks(), 1); assert.equal(h.repairReviews.length, 2);
+    assert.equal(h.repairReviews[1].record.id, record.id); assert.deepEqual(h.repairDecisions, []);
+    await h.repairReviews[1].decide([]);
+    assert.deepEqual(h.repairDecisions, [{ id: record.id, selected: [] }]); assert.deepEqual(h.errors, []);
+});
 
 test('the status bar reflects actual startup and serialized shutdown before a restart', async t => {
     const h = await fixture(t, []);
@@ -203,9 +235,47 @@ for (const [client, clientIndex, modeIndex, execution, policy] of [['codex', 0, 
         assert.deepEqual(h.errors, []); assert.equal(h.probes(), 1);
         assert.deepEqual(h.updates, [{ key: 'allowExecution', value: execution, target: 2 }, { key: 'repairPolicy', value: policy, target: 2 }, { key: 'enabled', value: true, target: 2 }]);
         const config = await fs.readFile(path.join(h.root, client === 'codex' ? '.codex/config.toml' : '.mcp.json'), 'utf8');
-        assert.match(config, /agent-mcp\.cjs/u);
+        const relativeArgs = ['./.runtime/agent/agent-mcp.cjs', '--connection', './.runtime/agent/connection.json'];
+        if (client === 'codex') { assert.ok(config.includes(`args = ${JSON.stringify(relativeArgs)}`)); }
+        else { assert.deepEqual(JSON.parse(config).mcpServers.kot.args,
+            [path.join(h.root, '.runtime/agent/agent-mcp.cjs'), '--connection', path.join(h.root, '.runtime/agent/connection.json')]); }
         assert.equal(await fs.readFile(path.join(h.root, client === 'codex' ? '.agents/skills/kot-testing/SKILL.md' : '.claude/skills/kot-testing/SKILL.md'), 'utf8'), 'KOT skill');
         assert.match(h.copied[0], /kot-testing/u);
+    });
+}
+
+test('reconnecting Codex updates absolute paths in its managed block and keeps tool approvals', async t => {
+    const h = await fixture(t, [0, 1, 0, 1]);
+    const directory = path.join(h.root, '.runtime/agent');
+    const previous = { command: 'node', args: [path.join(directory, 'agent-mcp.cjs'), '--connection', path.join(directory, 'connection.json')] };
+    const installed = await setup.configureAgentClient(h.root, directory, 'codex', previous, 'KOT skill');
+    const approvals = '[mcp_servers.kot.tools.kot_project]\napproval_mode = "approve"\n';
+    const before = (await fs.readFile(installed.configPath, 'utf8')).replace('# END KOT MCP', '\n' + approvals + '# END KOT MCP');
+    await fs.writeFile(installed.configPath, before);
+
+    await h.run();
+    const updated = await fs.readFile(installed.configPath, 'utf8');
+    assert.deepEqual(h.errors, []);
+    assert.ok(updated.includes('args = ["./.runtime/agent/agent-mcp.cjs","--connection","./.runtime/agent/connection.json"]'));
+    assert.ok(updated.includes(approvals));
+    assert.ok(!updated.includes(JSON.stringify(previous.args)));
+    await h.run();
+    assert.deepEqual(h.errors, []);
+    assert.equal(await fs.readFile(installed.configPath, 'utf8'), updated);
+});
+
+for (const [client, clientIndex] of [['codex', 0], ['claude', 1]] as const) {
+    test(`${client} wizard reconnects after config deletion and an older managed skill is restored`, async t => {
+        const h = await fixture(t, [clientIndex, 1]);
+        const directory = path.join(h.root, '.runtime/agent');
+        const launch = { command: 'node', args: [path.join(directory, 'agent-mcp.cjs'), '--connection', path.join(directory, 'connection.json')] };
+        const first = await setup.configureAgentClient(h.root, directory, client, launch, 'Old KOT skill');
+        await setup.configureAgentClient(h.root, directory, client, launch, 'KOT skill');
+        await fs.unlink(first.configPath); await fs.writeFile(first.skillPath, 'Old KOT skill');
+        await h.run();
+        assert.deepEqual(h.errors, []); assert.equal(h.probes(), 1);
+        assert.equal(await fs.readFile(first.skillPath, 'utf8'), 'KOT skill');
+        assert.match(await fs.readFile(first.configPath, 'utf8'), /kot/u);
     });
 }
 

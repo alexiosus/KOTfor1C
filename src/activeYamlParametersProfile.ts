@@ -1,4 +1,5 @@
 import type { AdditionalParameterValueKind } from './vanessaLaunchJson';
+import { withDriveAccountingVariables } from './driveLaunchVariables';
 
 export interface YamlParameterLike {
     key: string;
@@ -8,6 +9,20 @@ export interface YamlParameterLike {
 export interface OverridableYamlParameterLike extends YamlParameterLike {
     overrideExisting: boolean;
     valueKind?: AdditionalParameterValueKind;
+    jsonValue?: boolean;
+}
+
+export function normalizeProfileGlobalVariables(raw: unknown): OverridableYamlParameterLike[] {
+    if (!Array.isArray(raw)) { return []; }
+    const variables: OverridableYamlParameterLike[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') { continue; }
+        const key = String(item.key || '').trim();
+        if (!key) { continue; }
+        variables.push({ key, value: String(item.value ?? ''), overrideExisting: Boolean(item.overrideExisting ?? item.priority),
+            ...(item.jsonValue === true ? { jsonValue: true } : {}) });
+    }
+    return withDriveAccountingVariables(variables);
 }
 
 export interface YamlParametersProfileLike {

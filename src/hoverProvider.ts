@@ -1,3 +1,4 @@
+import { kotWorkspace } from './kotInteraction';
 ﻿import * as vscode from 'vscode';
 import { getTranslator } from './localization';
 import * as path from 'path';
@@ -18,7 +19,7 @@ import {
     parseScenarioParameterDefinitions
 } from './scenarioParameterUtils';
 import { StepSuggestionIndex } from './stepSuggestionIndex';
-import { scanCompilerLines } from './scenarioCompilerSyntax';
+import { scanCompilerLines, stepHasDocString } from './scenarioCompilerSyntax';
 import { PreparedStepStateCache } from './preparedStepStateCache';
 import type {
     ProjectDefinition,
@@ -26,6 +27,8 @@ import type {
     ProjectDefinitionResolution
 } from './projectDefinition';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 // Интерфейс для хранения определений шагов и их описаний
 interface StepDefinition {
@@ -101,7 +104,7 @@ export class DriveHoverProvider implements vscode.HoverProvider {
             vscode.workspace.onDidRenameFiles(() => {
                 this.scenarioHoverCache.clear();
             }),
-            vscode.workspace.onDidChangeConfiguration(event => {
+            workspaceSettings.onDidChangeConfiguration(event => {
                 if (event.affectsConfiguration('kotTestToolkit.localization.languageOverride')) {
                     this.hoverTranslator = null;
                     this.hoverTranslatorLanguageOverride = null;
@@ -562,7 +565,7 @@ export class DriveHoverProvider implements vscode.HoverProvider {
     }
 
     private async getHoverTranslator(): Promise<(message: string, ...args: string[]) => string> {
-        const languageOverride = vscode.workspace
+        const languageOverride = workspaceSettings
             .getConfiguration('kotTestToolkit.localization')
             .get<string>('languageOverride') || 'System';
 
@@ -1167,7 +1170,9 @@ export class DriveHoverProvider implements vscode.HoverProvider {
 
     private renderProjectDefinitionHover(
         resolution: Exclude<ProjectDefinitionResolution, { kind: 'missing' }>,
-        resourceUri: vscode.Uri
+        document: vscode.TextDocument,
+        line: number,
+        t: (message: string, ...args: string[]) => string
     ): vscode.Hover {
         const matches = resolution.kind === 'unique' ? [resolution.match] : resolution.matches;
         const content = new vscode.MarkdownString();
@@ -1182,11 +1187,16 @@ export class DriveHoverProvider implements vscode.HoverProvider {
             hasCommandLink = this.appendProjectDefinitionMatch(
                 content,
                 match,
-                resourceUri,
+                document.uri,
                 resolution.kind === 'ambiguous'
             ) || hasCommandLink;
         });
-        content.isTrusted = hasCommandLink;
+        const definition = resolution.kind === 'unique' ? resolution.match.definition : undefined;
+        const link = encodeURIComponent(JSON.stringify([{ uri: document.uri.toString(), line, version: document.version,
+            ...(definition ? { definitionId: definition.id,
+                ...(/Scenario$/u.test(definition.kind) ? { location: definition.definitionLocation } : {}) } : {}) }]));
+        content.appendMarkdown(`\n\n[${t('Open Step or Scenario in Library')}](command:kotTestToolkit.openEditorStepInLibrary?${link})`);
+        content.isTrusted = { enabledCommands: ['kotTestToolkit.openEditorStepInLibrary', ...(hasCommandLink ? ['kotTestToolkit.openProjectDefinition'] : [])] };
         content.supportThemeIcons = true;
         return new vscode.Hover(content);
     }
@@ -1248,11 +1258,16 @@ export class DriveHoverProvider implements vscode.HoverProvider {
             return null;
         }
 
-        const resolution = await this.definitionResolver.resolve(document.uri, lineText);
+        const lines = document.getText().split(/\r\n|\r|\n/u);
+        const scanned = scanCompilerLines(lines);
+        if (scanned[position.line]?.kind !== 'code') { return null; }
+        const resolution = await this.definitionResolver.resolve(document.uri, lineText, undefined, {
+            compilerScenario: !isFeatureDocument, hasDocString: stepHasDocString(lines, scanned, position.line)
+        });
         if (token.isCancellationRequested || resolution.kind === 'missing') {
             return null;
         }
-        return this.renderProjectDefinitionHover(resolution, document.uri);
+        return this.renderProjectDefinitionHover(resolution, document, position.line, await this.getHoverTranslator());
     }
 
     private appendCompactMultilineText(markdown: vscode.MarkdownString, text: string): void {

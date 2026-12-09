@@ -1,4 +1,4 @@
-import { kotWindow, assertKotPath } from './kotInteraction';
+import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
 import * as cp from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -13,6 +13,8 @@ import {
 import { buildFileInfobaseConnectionArgument } from './oneCInfobaseConnection';
 import { resolveOneCDesignerExePath } from './oneCPlatform';
 import { formatProcessCommandForDisplay } from './processCommandDisplay';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -173,7 +175,7 @@ function isSameBuilderCacheState(expected: BuilderCacheState, actual: BuilderCac
 }
 
 function shouldSkipBuilderWarmup(): boolean {
-    const formExplorerConfiguration = vscode.workspace.getConfiguration('kotTestToolkit.formExplorer');
+    const formExplorerConfiguration = workspaceSettings.getConfiguration('kotTestToolkit.formExplorer');
     const buildCommandTemplate = (formExplorerConfiguration.get<string>('extensionBuildCommandTemplate') || '').trim();
     return buildCommandTemplate.length > 0;
 }
@@ -376,7 +378,7 @@ async function ensureBuilderInfobaseCore(
 
     await run1CCommand(
         designerExePath,
-        ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(builderPaths.builderInfobaseDirectory, { trailingSemicolon: true })],
+        ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(builderPaths.builderInfobaseDirectory, { trailingSemicolon: true, commandLine: true })],
         builderPaths.generatedArtifactsDirectory,
         t('Create builder infobase'),
         path.join(builderPaths.logsDirectory, '01-create-builder-infobase.log'),
@@ -391,7 +393,7 @@ async function ensureBuilderInfobaseCore(
             '/DisableStartupDialogs',
             '/DisableStartupMessages',
             '/IBConnectionString',
-            buildFileInfobaseConnectionArgument(builderPaths.builderInfobaseDirectory),
+            buildFileInfobaseConnectionArgument(builderPaths.builderInfobaseDirectory, { commandLine: true }),
             '/LoadConfigFromFiles',
             builderPaths.configurationSourceDirectory,
             '/UpdateDBCfg'

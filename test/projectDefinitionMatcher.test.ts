@@ -29,6 +29,20 @@ function makeDefinition(options: {
     };
 }
 
+test('recognizes a single catalog parameter supplied as the step docstring', () => {
+    const clipboard = makeDefinition({ kind: 'builtInStep', template: 'And I place "%1 Line" text to the clipboard',
+        parameters: [{ name: 'Line', index: 0, source: 'quoted' }] });
+    const input = makeDefinition({ id: 'input', kind: 'builtInStep', template: 'And I input "%1 Value" in "%2 Field"',
+        parameters: [{ name: 'Value', index: 0, source: 'quoted' }, { name: 'Field', index: 1, source: 'quoted' }] });
+    const view = createProjectDefinitionView('multiline', [clipboard, input]);
+    const line = 'And I place text to the clipboard';
+    assert.equal(resolveProjectInvocation(view, line).kind, 'missing');
+    const matched = resolveProjectInvocation(view, line, true);
+    assert.equal(matched.kind, 'unique');
+    if (matched.kind === 'unique') { assert.equal(matched.match.definition, clipboard); assert.deepEqual(matched.match.arguments, []); }
+    assert.equal(resolveProjectInvocation(view, 'And I input in', true).kind, 'missing');
+});
+
 test('Russian keywords are interchangeable when a library definition starts with Затем', () => {
     const definition = makeDefinition({ template: 'Затем я рисую стрелку от "Картинка1" до "$Координаты$"', parameters: [
         { name: 'Картинка1', index: 0, source: 'snippet' }, { name: 'Координаты', index: 1, source: 'snippet' }

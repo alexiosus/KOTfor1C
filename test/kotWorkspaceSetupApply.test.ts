@@ -1,5 +1,6 @@
 import { nativeInteraction } from './helpers/kotInteraction';
 import * as projectSetupGateModule from '../src/projectSetupGate';
+import * as projectSetupModule from '../src/kotProjectSetup';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import * as projectFormatModule from '../src/projectFormat';
@@ -16,7 +17,7 @@ import ts from 'typescript';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(root = '/project', scan?: () => Promise<void>) {
+function fixture(root = '/project', scan?: () => Promise<void>, inspect?: typeof projectSetupModule.inspectSetupProject) {
     const uri = { scheme: 'file', fsPath: root, toString: () => pathToFileURL(root).href };
     const saved = new Map<string, unknown>(); const events: Array<{ type: string; label?: string; id?: string }> = [];
     const nativeRequire = createRequire(__filename);
@@ -29,7 +30,7 @@ function fixture(root = '/project', scan?: () => Promise<void>) {
         './yamlParametersManager': { YamlParametersManager: { getInstance: () => manager } },
         './projectFormat': projectFormatModule, './projectFormatTransition': projectFormatTransitionModule,
         './projectSetupGate': projectSetupGateModule,
-        './kotProjectSetup': { assertPrimarySetupFolder() {}, validateSetupSourceRoot() {}, inspectSetupProject: async () => ({ truncated: false, features: ['tests/test.feature'], metadata: [] }) },
+        './kotProjectSetup': { ...projectSetupModule, inspectSetupProject: inspect ?? (async () => ({ root, truncated: false, sppr: [], processes: [], features: ['tests/test.feature'], metadata: [] })) },
         './kotSettingsPaths': settingsPaths,
         './oneCPlatform': { getConfiguredOneCPlatforms: () => [] },
         './workspaceScanner.js': { scanWorkspaceForScenarioCatalog: async (_uri: unknown, _token: unknown, report?: (value: unknown) => void) => {
@@ -46,24 +47,54 @@ function fixture(root = '/project', scan?: () => Promise<void>) {
     return { panel, events, saved, manager, workspace, uri };
 }
 
-test('reviewed editor-only setup saves offline mode and its Vanessa source without requiring execution', async () => {
-    const h = fixture();
-    const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.runVanessa.vanessaEpfPath', 'kotTestToolkit.steps.catalogMode'];
+test('the Vanessa project wizard accepts an empty scenario folder beside bundled Vanessa tests', async t => {
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'kot-empty-vanessa-'));
+    t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+    await fs.promises.mkdir(path.join(root, 'future-tests'));
+    const distribution = path.join(root, 'tools', 'vanessa');
+    for (const directory of ['docs', 'locales', 'features']) { await fs.promises.mkdir(path.join(distribution, directory), { recursive: true }); }
+    await fs.promises.writeFile(path.join(distribution, 'vanessa-automation.epf'), 'EPF');
+    await fs.promises.writeFile(path.join(distribution, 'docs', 'Changelog.md'), '## 1.2.043.52');
+    await fs.promises.writeFile(path.join(distribution, 'locales', 'Steps.epf'), 'Steps');
+    await fs.promises.writeFile(path.join(distribution, 'features', 'self-test.feature'), 'Feature: Vanessa self-test\n');
+    await fs.promises.writeFile(path.join(distribution, 'features', 'export.feature'), '@ExportScenarios\nFeature: Shared steps\n');
+    const h = fixture(root, undefined, projectSetupModule.inspectSetupProject);
+    const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.steps.catalogMode',
+        'kotTestToolkit.project.spprEnabled', 'kotTestToolkit.paths.featureSourceDirectory'];
     h.panel.model = { strings: {}, settings: keys.map(key => ({ key, configScope: 'resource' })) };
     h.panel.session = { snapshot: () => keys.map(key => ({ key, token: 'before' })) };
-    const draft = { route: 'vanessa', mode: 'vanessa', language: 'en', format: 'native', sources: 'tests', libraries: '',
-        run: false, platform: '', vanessa: 'local/vanessa-automation.epf', compiler: '', profileId: 'existing', catalogMode: 'offline' };
+    const draft = { route: 'vanessa', mode: 'vanessa', language: 'ru', format: 'native', sources: 'future-tests', libraries: '',
+        run: false, platform: '', vanessa: '', compiler: '', profileId: 'new', catalogMode: 'online' };
+    const review = await h.panel.reviewSetup(draft, h.uri.toString());
+    assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.paths.featureSourceDirectory').value, 'future-tests');
+    assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.project.spprEnabled').value, false);
+    assert.deepEqual([...review.files], []);
+    assert.deepEqual(await fs.promises.readdir(root), ['future-tests', 'tools']);
+    assert.deepEqual(await fs.promises.readdir(path.join(root, 'future-tests')), []);
+});
+
+test('reviewed editor-only setup saves offline mode and its Vanessa source without requiring execution', async () => {
+    const h = fixture();
+    const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.runVanessa.vanessaEpfPath', 'kotTestToolkit.steps.catalogMode',
+        'kotTestToolkit.project.spprEnabled', 'kotTestToolkit.paths.featureSourceDirectory', 'kotTestToolkit.runVanessa.libraryDirectories'];
+    h.panel.model = { strings: {}, settings: keys.map(key => ({ key, configScope: 'resource' })) };
+    h.panel.session = { snapshot: () => keys.map(key => ({ key, token: 'before' })) };
+    const draft = { route: 'vanessa', mode: 'vanessa', language: 'en', format: 'native', sources: 'tests', libraries: 'libraries|steps',
+        run: false, platform: '', vanessa: 'local/vanessa-automation.epf', compiler: '', profileId: 'new', catalogMode: 'offline' };
     const review = await h.panel.reviewSetup(draft, h.uri.toString());
     assert.equal(review.run, false);
     assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.steps.catalogMode').value, 'offline');
     assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.runVanessa.vanessaEpfPath').value, draft.vanessa);
+    assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.project.spprEnabled').value, false);
+    assert.equal(review.settings.find((change: any) => change.key === 'kotTestToolkit.paths.featureSourceDirectory').value, 'tests');
+    assert.deepEqual([...review.settings.find((change: any) => change.key === 'kotTestToolkit.runVanessa.libraryDirectories').value], ['libraries', 'steps']);
     const online = await h.panel.reviewSetup({ ...draft, catalogMode: 'online' }, h.uri.toString());
     assert.equal(online.settings.find((change: any) => change.key === 'kotTestToolkit.runVanessa.vanessaEpfPath').value, draft.vanessa);
 });
 
 test('setup reviews the MXL mode with project settings but stores the local File Workshop path in User scope', async () => {
     const h = fixture();
-    const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.steps.catalogMode', 'kotTestToolkit.files.mxlOpeningMode', 'kotTestToolkit.paths.fileWorkshopExe'];
+    const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.steps.catalogMode', 'kotTestToolkit.files.mxlOpeningMode', 'kotTestToolkit.paths.fileWorkshopExe', 'kotTestToolkit.project.spprEnabled'];
     h.panel.model = { strings: {}, settings: keys.map(key => ({ key, configScope: 'resource' })) };
     h.panel.session = { snapshot: () => keys.map(key => ({ key, token: 'before' })) };
     const draft = { route: 'vanessa', mode: 'vanessa', language: 'ru', format: 'native', sources: 'tests', libraries: '',
@@ -81,7 +112,7 @@ test('setup reviews the MXL mode with project settings but stores the local File
 test('an explicitly skipped environment check preserves execution paths without requiring file checks or an empty platform', async () => {
     const h = fixture();
     const keys = ['kotTestToolkit.editor.newScenarioLanguage', 'kotTestToolkit.newScenarioDefaults.format', 'kotTestToolkit.runVanessa.vanessaEpfPath',
-        'kotTestToolkit.paths.buildScenarioBddEpf', 'kotTestToolkit.steps.catalogMode'];
+        'kotTestToolkit.paths.buildScenarioBddEpf', 'kotTestToolkit.steps.catalogMode', 'kotTestToolkit.project.spprEnabled'];
     h.panel.model = { strings: {}, settings: keys.map(key => ({ key, configScope: 'resource' })) };
     h.panel.session = { snapshot: () => keys.map(key => ({ key, token: 'before' })) };
     h.panel.checkRuntime = async () => { throw new Error('Should not check environment when explicitly skipped'); };

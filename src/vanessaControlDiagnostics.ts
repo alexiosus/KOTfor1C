@@ -10,14 +10,18 @@ export type VanessaDiagnosticTool = 'get_vanessa_automation_state' | 'get_enviro
 export interface VanessaDiagnosticPorts {
     isCurrent(): boolean;
     supported(tool: VanessaDiagnosticTool): boolean;
+    readonly supportsDesktop?: boolean;
+    readonly supportsMcpTrace?: boolean;
     request(tool: VanessaDiagnosticTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
     /** Supplies an owned local file; the callback never selects a path from a server reply. */
     screenshotFile?(capture: (filePath: string) => Promise<Buffer | undefined>): Promise<Buffer>;
 }
-export interface VanessaDiagnosticSection { readonly tool: VanessaDiagnosticTool; readonly status: 'available' | 'unavailable' | 'error'; readonly text?: string }
+export interface VanessaDiagnosticSection { readonly tool: VanessaDiagnosticTool | 'mcp_trace'; readonly status: 'available' | 'unavailable' | 'error'; readonly text?: string }
 export interface VanessaDiagnosticReport { readonly schemaVersion: 1; readonly createdAt: string; readonly sections: readonly VanessaDiagnosticSection[] }
 export interface VanessaDiagnosticWindows { readonly client: string; readonly titles: readonly string[] }
 export class VanessaDiagnosticError extends Error {}
+const traceEvents = ['ЗагрузкаФичи.Параметры', 'ЗагрузкаФичи.Оптимизация', 'ЗагрузкаФичи.КешFeatureReader',
+    'ЗагрузкаФичи.Оповещение', 'Сценарий.Запуск', 'Сценарий.ОтказPreflight'].map(name => 'VanessaAutomation.MCP.' + name);
 
 /** Explicit bounded reads; never poll logs, retain raw responses or turn unknown prose into a pass. */
 export class VanessaRuntimeDiagnostics {
@@ -40,14 +44,15 @@ export class VanessaRuntimeDiagnostics {
     }
     private async raw(tool: VanessaDiagnosticTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
         this.current(signal);
-        if (!this.ports.supported(tool)) { throw new VanessaDiagnosticError('This Vanessa session does not support the requested diagnostic tool.'); }
+        const supported = tool === 'get_window_screenshot_os' && args.mode === 'desktop' ? this.ports.supportsDesktop : this.ports.supported(tool);
+        if (!supported) { throw new VanessaDiagnosticError('This Vanessa session does not support the requested diagnostic tool.'); }
         const reply = await this.ports.request(tool, args, signal); this.current(signal);
         return reply;
     }
     private async read(tool: VanessaDiagnosticTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
         return redactVanessaDiagnosticText(vanessaFormReplyText(await this.raw(tool, args, signal)));
     }
-    async collect(options: { managerLog?: boolean; clientLog?: boolean } = {}, signal?: AbortSignal): Promise<VanessaDiagnosticReport> {
+    async collect(options: { managerLog?: boolean; clientLog?: boolean; mcpTrace?: boolean } = {}, signal?: AbortSignal): Promise<VanessaDiagnosticReport> {
         const sections: VanessaDiagnosticSection[] = [];
         const requests: Array<[VanessaDiagnosticTool, Record<string, unknown>]> = [
             ['get_vanessa_automation_state', {}], ['get_environment_data', {}], ['manage_test_client_profiles', { action: 'get_list' }], ['get_test_results', {}]
@@ -66,8 +71,21 @@ export class VanessaRuntimeDiagnostics {
                 sections.push({ tool, status: 'error', ...(text ? { text } : {}) });
             }
         }
+        if (options.mcpTrace) { sections.push(await this.mcpTrace(signal)); }
         this.current(signal);
         return Object.freeze({ schemaVersion: 1, createdAt: new Date().toISOString(), sections: Object.freeze(sections) });
+    }
+    async mcpTrace(signal?: AbortSignal): Promise<VanessaDiagnosticSection> {
+        this.current(signal);
+        if (!this.ports.supportsMcpTrace) { return { tool: 'mcp_trace', status: 'unavailable' }; }
+        try {
+            const text = await this.read('get_event_log_manager', { event: traceEvents.join('|'), event_match_type: 'exact',
+                limit: 50, scan_limit: 1000, columns: 'date|level|event|comment', display_order: 'desc' }, signal);
+            return { tool: 'mcp_trace', status: 'available', text };
+        } catch {
+            this.current(signal);
+            return { tool: 'mcp_trace', status: 'error', text: 'Could not read the manager log. The manager user needs EventLog access.' };
+        }
     }
     async search(query: string, signal?: AbortSignal): Promise<string> {
         if (!query.trim() || query.length > 256 || /[\r\n\u0000]/u.test(query)) { throw new VanessaDiagnosticError('Enter a step name to search in the running Vanessa.'); }
@@ -90,9 +108,9 @@ export class VanessaRuntimeDiagnostics {
     async windows(signal?: AbortSignal): Promise<VanessaDiagnosticWindows> {
         const client = await this.client(signal);
         const text = vanessaFormReplyText(await this.raw('get_window_list_os', {}, signal)).trim();
-        const count = /^Для снятия скриншотов найдено ([1-9]\d*) окон:\n/u.exec(text)?.[1];
+        const count = /^(?:Для снятия скриншотов найдено ([1-9]\d*) окон:|([1-9]\d*) windows found for taking screenshots:)\n/u.exec(text);
         const titles = [...text.matchAll(/^  -([^\r\n]+)$/gmu)].map(match => match[1]);
-        if (!count || Number(count) !== titles.length || titles.length > 100 || new Set(titles.map(title => title.toLocaleLowerCase())).size !== titles.length || client !== await this.client(signal)) {
+        if (!count || Number(count[1] ?? count[2]) !== titles.length || titles.length > 100 || new Set(titles.map(title => title.toLocaleLowerCase())).size !== titles.length || client !== await this.client(signal)) {
             throw new VanessaDiagnosticError('The test-client windows were not confirmed. Refresh the window list.');
         }
         return Object.freeze({ client, titles: Object.freeze(titles) });
@@ -102,12 +120,25 @@ export class VanessaRuntimeDiagnostics {
         if (current.client !== windows.client || !windows.titles.includes(title) || !current.titles.includes(title)) {
             throw new VanessaDiagnosticError('The selected client or window changed. Select the window again.');
         }
+        const data = await this.captureScreenshot({ window_title: title }, signal);
+        const after = await this.windows(signal);
+        if (after.client !== windows.client || !after.titles.includes(title)) { throw new VanessaDiagnosticError('The selected client or window changed. Select the window again.'); }
+        return data;
+    }
+    async desktopScreenshot(signal?: AbortSignal): Promise<Buffer> {
+        if (!this.ports.supportsDesktop || !this.ports.screenshotFile) { throw new VanessaDiagnosticError('Desktop capture requires a compatible local Vanessa session.'); }
+        return this.captureScreenshot({ mode: 'desktop' }, signal);
+    }
+    private async captureScreenshot(args: Record<string, string>, signal?: AbortSignal): Promise<Buffer> {
         const capture = async (filePath?: string): Promise<Buffer | undefined> => {
-            const reply = await this.raw('get_window_screenshot_os', { window_title: title, color_mode: 'color', ...(filePath ? { file_name: filePath } : {}) }, signal) as { isError?: boolean; content?: Array<{ type?: string; mimeType?: string; data?: string }> } | undefined;
+            const reply = await this.raw('get_window_screenshot_os', { ...args, color_mode: 'color', ...(filePath ? { file_name: filePath } : {}) }, signal) as { isError?: boolean; content?: Array<{ type?: string; mimeType?: string; data?: string }> } | undefined;
             const images = reply?.content?.filter(block => block.type === 'image');
             if (!images?.length && filePath) {
-                const target = /^Скриншот окна записан в файл: ([^\r\n]+)$/mu.exec(vanessaFormReplyText(reply))?.[1];
-                if (target && sameVanessaFeaturePath(target, filePath)) { return; }
+                const confirmation = args.mode === 'desktop'
+                    ? /^(?:Скриншот рабочего стола записан в файл:|(?:A |The )?(?:screenshot of the desktop|desktop screenshot) (?:is recorded|was recorded|is saved|was saved) (?:in|to) (?:the |a )?file:) ([^\r\n]+)$/gimu
+                    : /^(?:Скриншот окна записан в файл:|A screenshot of the window is recorded in the file:) ([^\r\n]+)$/gmu;
+                const targets = [...vanessaFormReplyText(reply).matchAll(confirmation)];
+                if (targets.length === 1 && sameVanessaFeaturePath(targets[0][1], filePath)) { return; }
             }
             if (reply?.isError || images?.length !== 1 || images[0].mimeType !== 'image/png' || typeof images[0].data !== 'string' || images[0].data.length > 32_000_000) {
                 throw new VanessaDiagnosticError('Vanessa did not return a supported PNG screenshot. File-only replies require KOT and Vanessa on the same computer.');
@@ -119,8 +150,7 @@ export class VanessaRuntimeDiagnostics {
         const data = this.ports.screenshotFile ? await this.ports.screenshotFile(capture) : await capture();
         if (!data || data.length > 24_000_000) { throw new VanessaDiagnosticError('Vanessa did not return a supported PNG screenshot.'); }
         if (!data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) { throw new VanessaDiagnosticError('Vanessa did not return a supported PNG screenshot.'); }
-        const after = await this.windows(signal);
-        if (after.client !== windows.client || !after.titles.includes(title)) { throw new VanessaDiagnosticError('The selected client or window changed. Select the window again.'); }
+        this.current(signal);
         return data;
     }
 }

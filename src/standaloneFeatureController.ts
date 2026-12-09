@@ -28,6 +28,7 @@ export interface StandaloneFeatureControllerOptions {
     readonly openLog?: (featureId: string) => Promise<void>;
     readonly watchLog?: (featureId: string) => Promise<void>;
     readonly openRunStep?: (featureId: string) => Promise<void>;
+    readonly canDeleteFeature?: (featureId: string) => boolean;
 }
 
 export type StandaloneFeatureCatalog = Pick<StandaloneFeatureService,
@@ -46,6 +47,9 @@ export function getStandaloneFeatureLabels(translate: (message: string) => strin
         renameGroup: t('Rename group'), deleteGroup: t('Delete group'),
         dragToReorder: t('Drag to reorder'),
         openFeature: t('Open feature'), generateJson: t('Generate launch JSON'),
+        featureScenarios: t('Feature scenarios'), noFeatureScenarios: t('No scenarios in this feature.'),
+        openFeatureScenario: t('Open scenario'), runFeatureScenario: t('Run scenario from the start'),
+        revealFeatureFolder: t('Open feature folder'), loadFeatureInVanessa: t('Load feature in Vanessa'), deleteFeature: t('Delete feature'),
         renameFeature: t('Change feature title'), renameFeatureFile: t('Rename feature file'),
         renameScenario: t('Rename scenario'), renameMainGroup: t('Rename group'), scenarioActions: t('Scenario actions'),
         convertFormat: translate('Convert source format…'),
@@ -152,6 +156,26 @@ export class StandaloneFeatureController implements vscode.Disposable {
     }
 
     public async handleMessage(value: unknown): Promise<boolean> {
+        if (!this.disposed && value && typeof value === 'object' && 'command' in value && value.command === 'standaloneFeatureContent') {
+            const message = value as Record<string, unknown>;
+            const { parseTestManagerFeatureRequest, runTestManagerFeatureAction } = await import('./testManagerFeatureActions.js');
+            const request = parseTestManagerFeatureRequest(message);
+            const featureId = id(message.featureId);
+            if (!request || !featureId || !this.options.canDeleteFeature) { return true; }
+            try {
+                const feature = this.catalog.find(featureId);
+                if (!feature) { throw new Error(t('The feature changed. Run the action again.')); }
+                const result = await runTestManagerFeatureAction(vscode.Uri.parse(feature.uri), request, () => !this.disposed &&
+                    this.catalog.find(featureId)?.uri === feature.uri && (request.action !== 'deleteFeature' || !!this.options.canDeleteFeature?.(featureId)));
+                if (result && 'scenarios' in result) { await this.webview.postMessage({ command: 'standaloneFeatureScenarios', featureId, ...result }); }
+                if (result?.deleted) { await this.refresh(); }
+            } catch (error) {
+                const text = error instanceof Error ? error.message : String(error);
+                await this.webview.postMessage({ command: 'standaloneFeatureScenarios', featureId, error: text });
+                void kotUi.showErrorMessage(text);
+            }
+            return true;
+        }
         const message = parseStandaloneFeatureMessage(value);
         if (!message || this.disposed) {
             return false;

@@ -9,12 +9,15 @@
         let search = '';
         let disposed = false;
         let menu = null;
+        let menuOrigin = null;
         let menuItems = null;
         let dragId = null;
         let orderDrag = null;
         let enabled = true;
         let rows = [];
         let sectionBranch = null;
+        const expandedFeatures = new Set();
+        const featureContents = new Map();
         const relationshipProtocol = managerUi.relationshipProtocol;
         let relationshipState = relationshipProtocol?.parseRelationshipState(undefined);
         let relationshipFilterEnabled = false;
@@ -25,7 +28,7 @@
         const label = key => labels[key] || key;
         container.classList.add('standalone-features');
         container.classList.add(`standalone-features-${mode}`);
-        const readOnlyActions = ['openScenarioProperties', 'openFeature', 'openJson', 'openLog', 'watchLog', 'openRunStep'];
+        const readOnlyActions = ['openScenarioProperties', 'openFeature', 'openFeatureScenario', 'openJson', 'openLog', 'watchLog', 'openRunStep', 'revealFeatureFolder'];
 
         function persist() {
             if (vscode.setState) {
@@ -37,8 +40,9 @@
         }
 
         function send(action, fields = {}) {
-            if (!disposed && (enabled || readOnlyActions.includes(action))) {
-                vscode.postMessage({ command: 'standaloneFeatureAction', action, ...fields });
+            const featureContent = ['listFeatureScenarios', 'runFeatureScenario', 'openFeatureScenario', 'revealFeatureFolder', 'loadFeatureInVanessa', 'deleteFeature'].includes(action);
+            if (!disposed && (enabled || readOnlyActions.includes(action) || action === 'listFeatureScenarios' || action === 'openFeatureScenario')) {
+                vscode.postMessage({ command: featureContent ? 'standaloneFeatureContent' : 'standaloneFeatureAction', action, ...fields });
             }
         }
 
@@ -90,6 +94,7 @@
         function closeMenu() {
             menu?.remove();
             menu = null;
+            menuOrigin = null;
             menuItems = null;
         }
 
@@ -113,21 +118,23 @@
             const items = [
                 { action: 'openFeature', fields },
                 { action: 'openScenarioProperties', fields },
+                ...(mode === 'manager' ? [{ action: 'revealFeatureFolder', fields }] : []),
                 ...(mode === 'manager' ? [
                     { separator: true },
                     { action: 'run', fields, disabled: runBlocked(feature) },
-                    { action: 'openJson', fields, disabled: !feature.jsonPath },
+                    { action: 'loadFeatureInVanessa', fields },
                     { action: 'openLog', fields, disabled: !state.canOpenRunLog },
                     { action: 'watchLog', fields, disabled: state.runStatus !== 'running' },
                     { separator: true }
                 ] : []),
+                ...(mode === 'manager' || feature.jsonPath ? [{ action: 'openJson', fields, disabled: !feature.jsonPath }] : []),
                 { action: 'generateJson', fields },
                 { action: 'selectJson', fields },
-                ...(mode !== 'manager' && feature.jsonPath ? [{ action: 'openJson', fields }] : []),
+                { separator: true },
                 { action: 'renameFeature', fields },
                 { action: 'renameFeatureFile', fields },
                 { action: 'moveFeature', fields },
-                ...(mode === 'manager' ? [] : [
+                ...(mode === 'manager' ? [{ separator: true }, { action: 'deleteFeature', fields, disabled: state.runStatus === 'running' }] : [
                     { action: 'moveUp', run: () => reorder(feature, -1) },
                     { action: 'moveDown', run: () => reorder(feature, 1) }
                 ])
@@ -146,10 +153,11 @@
         }
 
         const actionIcons = {
-            openScenarioProperties: 'settings-gear', openFeature: 'edit', run: 'play-circle', openJson: 'file-code', openLog: 'output', watchLog: 'list-flat',
+            openScenarioProperties: 'info', openFeature: 'go-to-file', run: 'run-all', openJson: 'file-code', openLog: 'output', watchLog: 'list-flat',
+            openFeatureScenario: 'symbol-method-arrow', runFeatureScenario: 'play',
             generateJson: 'file-code', selectJson: 'folder-opened', moveFeature: 'move', moveUp: 'arrow-up', moveDown: 'arrow-down',
             createFeature: 'add', createGroup: 'new-folder', renameGroup: 'rename', deleteGroup: 'trash',
-            renameFeature: 'rename', renameFeatureFile: 'rename'
+            renameFeature: 'rename', renameFeatureFile: 'rename', revealFeatureFolder: 'folder-opened', loadFeatureInVanessa: 'cloud-upload', deleteFeature: 'trash'
         };
 
         function updateMenuState() {
@@ -164,8 +172,10 @@
         function showMenu(event, origin, getItems) {
             event.preventDefault();
             event.stopPropagation();
+            const toggle = menu && menuOrigin === origin;
             managerUi.beforeMenu?.();
             closeMenu();
+            if (toggle) { return; }
             const popup = document.createElement('div');
             popup.className = mode === 'manager' ? 'run-mode-menu phase-context-menu standalone-context-menu' : 'standalone-context-menu';
             popup.setAttribute('role', 'menu');
@@ -216,6 +226,7 @@
             });
             document.body.append(popup);
             menu = popup;
+            menuOrigin = origin;
             menuItems = getItems;
             requestAnimationFrame(() => {
                 if (menu !== popup) { return; }
@@ -370,7 +381,8 @@
             const status = ['running', 'passed', 'failed'].includes(state.runStatus) ? state.runStatus : 'idle';
             node.dataset.runStatus = status;
             const leading = node.querySelector('.standalone-leading-control');
-            leading.className = `standalone-leading-control ${status === 'running' ? 'checkbox-run-indicator' : 'standalone-selection-spacer'}`;
+            leading.classList.toggle('checkbox-run-indicator', status === 'running');
+            leading.hidden = status !== 'running';
             if (status === 'running') {
                 if (!leading.querySelector('.codicon-loading')) {
                     const spinner = icon('loading');
@@ -412,20 +424,12 @@
             if (blockingRun) { run?.remove(); }
             else {
                 if (!run) {
-                    run = actionButton('run', 'play-circle', { featureId: feature.id }, () => runBlocked(feature));
+                    run = actionButton('run', 'run-all', { featureId: feature.id }, () => runBlocked(feature));
                 }
-                run.className = ['run-scenario-btn', state.stale ? 'run-scenario-btn-stale' : '',
+                run.className = ['run-scenario-btn kot-icon-button', state.stale ? 'run-scenario-btn-stale' : '',
                     status === 'running' ? 'run-scenario-btn-running' : '',
                     status === 'passed' ? (state.stale ? 'run-scenario-btn-stale-passed' : 'run-scenario-btn-passed') : '',
                     status === 'failed' ? 'run-scenario-btn-failed' : ''].filter(Boolean).join(' ');
-                run.replaceChildren();
-                if (status === 'failed') {
-                    const error = icon('error');
-                    error.classList.add('run-scenario-icon-failed');
-                    const retry = icon('play-circle');
-                    retry.classList.add('run-scenario-icon-retry');
-                    run.append(error, retry);
-                } else { run.append(icon(status === 'passed' ? 'check' : 'play-circle')); }
                 const runTitle = (labels.runTitle || label('run')).replace('{0}', feature.title || feature.name);
                 run.title = [runTitle, status !== 'idle' ? label(status) : '', state.activeRunSource === 'tracked' ? (labels.tracked || 'Tracked log') : '', state.stale ? (labels.stale || 'Build is stale') : '', progress?.title || ''].filter(Boolean).join(' • ')
                     + (state.runMessage ? `\n${state.runMessage}` : '')
@@ -449,6 +453,7 @@
                 }
                 for (const button of node.querySelectorAll('button')) { button.updateDisabled?.(); }
             }
+            for (const button of container.querySelectorAll('.standalone-feature-scenario button')) { button.updateDisabled?.(); }
             updateMenuState();
             updateOverflow();
         }
@@ -508,8 +513,28 @@
                 // An explicit association avoids the file button becoming the
                 // implicit label control when the row has no selection input.
                 node.setAttribute('for', `standalone-selection:${feature.id}`);
-                node.append(text('scenario-resource-toggle-spacer', ''), text('standalone-leading-control standalone-selection-spacer', ''));
-                const open = actionButton('openFeature', 'file', { featureId: feature.id });
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                const expanded = expandedFeatures.has(feature.id);
+                toggle.className = `scenario-resource-toggle kot-tree-disclosure codicon codicon-chevron-${expanded ? 'down' : 'right'}`;
+                toggle.title = label('featureScenarios'); toggle.setAttribute('aria-label', toggle.title);
+                toggle.setAttribute('aria-expanded', String(expanded));
+                toggle.addEventListener('click', event => {
+                    event.preventDefault(); event.stopPropagation();
+                    if (expanded) { expandedFeatures.delete(feature.id); }
+                    else {
+                        expandedFeatures.add(feature.id);
+                        featureContents.delete(feature.id);
+                        send('listFeatureScenarios', { featureId: feature.id });
+                    }
+                    render();
+                });
+                node.append(toggle);
+                const leading = document.createElement('span');
+                leading.className = 'standalone-leading-control';
+                leading.hidden = true;
+                node.append(leading);
+                const open = actionButton('openFeature', 'file-code', { featureId: feature.id });
                 open.className = 'open-scenario-btn scenario-file-icon';
                 open.title = (labels.openFeatureTitle || label('openFeature')).replace('{0}', feature.title || feature.name);
                 open.setAttribute('aria-label', open.title);
@@ -529,7 +554,7 @@
             else { name.append(text('standalone-feature-title', feature.title || feature.name), text('standalone-feature-path', feature.relativePath || feature.name)); }
             node.append(name);
             const actions = document.createElement('span');
-            actions.className = mode === 'manager' ? 'kot-row-actions' : 'standalone-actions';
+            actions.className = mode === 'manager' ? 'kot-row-actions scenario-resource-actions' : 'standalone-actions';
             if (mode !== 'manager') {
                 actions.append(actionButton('openFeature', 'go-to-file', { featureId: feature.id }));
                 actions.append(menuButton(node, () => featureMenuItems(feature)));
@@ -539,16 +564,17 @@
             node.addEventListener('click', event => {
                 if (event.target.closest?.('button')) { return; }
                 node.focus({ preventScroll: true });
+                if (mode !== 'manager' || event.detail > 1) { return; }
+                event.preventDefault();
                 const status = artifacts[feature.id]?.runStatus;
-                if (mode === 'manager' && (status === 'running' || status === 'failed')) {
-                    event.preventDefault();
-                    send('openRunStep', { featureId: feature.id });
-                }
+                send(status === 'running' || status === 'failed' ? 'openRunStep' : 'openFeature', { featureId: feature.id });
             });
-            node.addEventListener('dblclick', event => {
-                if (event.target.closest?.('button')) { return; }
-                event.stopPropagation(); send('openFeature', { featureId: feature.id });
-            });
+            if (mode !== 'manager') {
+                node.addEventListener('dblclick', event => {
+                    if (event.target.closest?.('button')) { return; }
+                    event.stopPropagation(); send('openFeature', { featureId: feature.id });
+                });
+            }
             node.addEventListener('keydown', event => {
                 if (event.target !== node) { return; }
                 if (event.key === 'Enter') {
@@ -573,6 +599,43 @@
             node.addEventListener('dragend', () => { clearOrderDrag(); node.classList.remove('is-dragging'); });
             dropTarget(node, feature.groupId, feature.id);
             return node;
+        }
+
+        function featureChildren(feature) {
+            const branch = document.createElement('div');
+            branch.className = 'standalone-feature-scenarios'; branch.setAttribute('role', 'group');
+            const content = featureContents.get(feature.id);
+            if (!content?.scenarios?.length) {
+                const empty = text('scenario-resource-empty', content?.error || (content ? label('noFeatureScenarios') : ''));
+                if (!content) { empty.append(icon('loading')); }
+                branch.append(empty);
+            }
+            for (const scenario of content?.scenarios || []) {
+                const row = document.createElement('div'); row.className = 'scenario-resource-row kot-tree-row standalone-feature-scenario is-openable';
+                const fields = { featureId: feature.id, line: scenario.line, featureRevision: content.revision };
+                const caption = text('scenario-resource-label kot-tree-label', '');
+                caption.append(text('kot-scroll-content', scenario.title));
+                const open = actionButton('openFeatureScenario', 'symbol-method', fields);
+                open.classList.add('scenario-resource-file-icon');
+                open.children[0].classList.add('open-scenario-icon-idle');
+                const hoverIcon = icon('symbol-method-arrow'); hoverIcon.classList.add('open-scenario-icon-action');
+                open.append(hoverIcon);
+                const run = actionButton('runFeatureScenario', 'play', fields, () => runBlocked(feature));
+                run.className = 'feature-scenario-run-btn kot-icon-button';
+                const actions = document.createElement('span'); actions.className = 'scenario-resource-actions'; actions.append(run);
+                const menu = () => [{ action: 'openFeatureScenario', fields }, { action: 'runFeatureScenario', fields, disabled: runBlocked(feature) }];
+                row.addEventListener('click', event => {
+                    if (event.target.closest?.('button') || event.detail > 1) { return; }
+                    send('openFeatureScenario', fields);
+                });
+                row.addEventListener('contextmenu', event => showMenu(event, row, menu));
+                row.addEventListener('keydown', event => {
+                    if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { showMenu(event, row, menu); }
+                });
+                row.append(open, caption, actions);
+                branch.append(row);
+            }
+            return branch;
         }
 
         function render(expandingId = '') {
@@ -626,7 +689,7 @@
                     const stateId = groupStateId(group);
                     const features = filtered.filter(feature => feature.groupId === group.id
                         && (!group.projectRoot || snapshot.ordering?.featureRoots[feature.id] === group.projectRoot)).sort((left, right) => left.order - right.order);
-                    if (search && features.length === 0) { continue; }
+                    if (features.length === 0 && (!group.id || search)) { continue; }
                     const groupRow = row('standalone-group-row', `standalone-group:${stateId}`, groupMenuItems(group));
                     groupRow.dataset.groupId = group.id;
                     groupRow.dataset.groupKey = stateId;
@@ -643,7 +706,8 @@
                                 .map(candidate => candidate.id) })));
                     }
                     groupLabel.append(text('kot-scroll-content', group.name));
-                    groupRow.append(disclosure, icon('folder'), groupLabel);
+                    const folder = icon(mode === 'manager' ? expanded ? 'folder-opened-compact' : 'folder-compact' : 'folder');
+                    groupRow.append(disclosure, folder, groupLabel);
                     const groupActions = document.createElement('span');
                     groupActions.className = 'standalone-actions';
                     groupActions.append(actionButton('createFeature', mode === 'manager' ? 'add' : 'new-file', { groupId: group.id }));
@@ -662,6 +726,7 @@
                         if (collapse) { collapsedGroups.add(stateId); } else { collapsedGroups.delete(stateId); }
                         groupRow.setAttribute('aria-expanded', String(!collapse));
                         disclosure.className = `codicon codicon-chevron-${collapse ? 'right' : 'down'} kot-tree-disclosure`;
+                        if (mode === 'manager') { folder.className = `codicon codicon-folder${collapse ? '' : '-opened'}-compact`; }
                         persist();
                         if (collapse && expanded && managerUi.expand) {
                             managerUi.expand(children, false, true, () => render());
@@ -677,7 +742,10 @@
                     dropTarget(children, group.id, undefined, groupRoot);
                     branch.append(groupRow);
                     if (expanded) {
-                        for (const feature of features) { children.append(featureRow(feature)); }
+                        for (const feature of features) {
+                            children.append(featureRow(feature));
+                            if (mode === 'manager' && expandedFeatures.has(feature.id)) { children.append(featureChildren(feature)); }
+                        }
                         if (features.length === 0 && group.id) { children.append(text('standalone-empty-group', label('emptyGroup'))); }
                         branch.append(children);
                         managerUi.expand?.(children, true, expandingId === `standalone-group:${stateId}`);
@@ -694,12 +762,16 @@
         }
 
         function dismissMenu(event) {
-            if (menu && !menu.contains(event.target)) { closeMenu(); }
+            if (event.button !== 2 && menu && !menu.contains(event.target)) { closeMenu(); }
         }
         function handleMessage(event) {
             const message = event.data || {};
             if (message.command === 'standaloneFeatureActionResult' && message.succeeded === false) {
                 closeMenu();
+            }
+            if (mode === 'manager' && message.command === 'standaloneFeatureScenarios' && expandedFeatures.has(message.featureId)) {
+                featureContents.set(message.featureId, message);
+                render();
             }
         }
         document.addEventListener('pointerdown', dismissMenu);

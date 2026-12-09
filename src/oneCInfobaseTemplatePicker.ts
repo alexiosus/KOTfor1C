@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,10 +6,12 @@ import * as vscode from 'vscode';
 import { decodeTemplateText, discoverInfobaseTemplates, parseTemplateLocations, type InfobaseTemplate } from './oneCInfobaseTemplates';
 import type { Translator } from './localization';
 
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
+
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 async function templateRoots(): Promise<string[]> {
-    const configured = vscode.workspace.getConfiguration('kotTestToolkit').get<string[]>('infobaseManager.templateDirectories', []);
+    const configured = workspaceSettings.getConfiguration('kotTestToolkit').get<string[]>('infobaseManager.templateDirectories', []);
     const roaming = [...new Set([process.env.APPDATA, process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'AppData/Roaming') : undefined,
         path.join(os.homedir(), 'AppData/Roaming')].filter((value): value is string => !!value))];
     const locations = await Promise.all(roaming.map(async root => {
@@ -38,7 +40,7 @@ export async function pickInstalledInfobaseTemplate(kind: InfobaseTemplate['kind
         if (!folders?.length) { return undefined; }
         const directory = folders[0].fsPath;
         if (!roots.includes(directory)) { roots.unshift(directory); }
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const saved = config.get<string[]>('infobaseManager.templateDirectories', []);
         if (!saved.includes(directory)) {
             const scope = config.inspect<string[]>('infobaseManager.templateDirectories');

@@ -1,5 +1,6 @@
 import { kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
+import { capturedLocation } from './projectDefinition';
 import type {
     ProjectDefinition,
     ProjectDefinitionLocation,
@@ -13,34 +14,6 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 function navigableLocation(definition: ProjectDefinition): ProjectDefinitionLocation | undefined {
     return definition.implementationLocation ?? definition.definitionLocation;
-}
-
-function capturedLocation(value: unknown): ProjectDefinitionLocation | undefined {
-    if (!value || typeof value !== 'object') {
-        return undefined;
-    }
-    const candidate = value as {
-        uri?: unknown;
-        range?: {
-            start?: { line?: unknown; character?: unknown };
-            end?: { line?: unknown; character?: unknown };
-        };
-    };
-    const positions = [candidate.range?.start, candidate.range?.end];
-    if (
-        typeof candidate.uri !== 'string'
-        || candidate.uri.trim().length === 0
-        || positions.some(position =>
-            !position
-            || !Number.isInteger(position.line)
-            || !Number.isInteger(position.character)
-            || Number(position.line) < 0
-            || Number(position.character) < 0
-        )
-    ) {
-        return undefined;
-    }
-    return value as ProjectDefinitionLocation;
 }
 
 function toRange(location: ProjectDefinitionLocation): vscode.Range {

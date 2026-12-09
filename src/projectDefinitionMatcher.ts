@@ -36,6 +36,8 @@ interface PreparedProjectInvocation {
 
 interface InternalCompiledProjectDefinitionMatcher extends CompiledProjectDefinitionMatcher {
     matchPrepared(invocation: PreparedProjectInvocation): ProjectDefinitionMatch | null;
+    readonly docStringAlias?: string;
+    readonly definition: ProjectDefinition;
 }
 
 const compiledViews = new WeakMap<ProjectDefinitionView, readonly InternalCompiledProjectDefinitionMatcher[]>();
@@ -98,6 +100,11 @@ function prepareProjectInvocation(invocation: string): PreparedProjectInvocation
         normalized,
         folded: fold(normalized.value)
     };
+}
+
+export function projectInvocationBody(invocation: string): string {
+    const { start, end } = stripGherkinPrefix(invocation, true);
+    return invocation.slice(start, end);
 }
 
 function findQuotedToken(value: string, from: number): { start: number; end: number; quote: string } | null {
@@ -202,6 +209,8 @@ function compileProjectDefinitionMatcherInternal(
     }
     literals.push(template.slice(cursor));
     const foldedLiterals = literals.map(fold);
+    const docStringAlias = valid && definition.kind === 'builtInStep' && placeholders.length === 1 && placeholders[0].quote
+        ? fold(normalizeProjectDefinitionTemplate(literals.join(''))) : undefined;
 
     const matchPrepared = (invocation: PreparedProjectInvocation): ProjectDefinitionMatch | null => {
         if (!valid) {
@@ -310,7 +319,7 @@ function compileProjectDefinitionMatcherInternal(
         match(invocation: string): ProjectDefinitionMatch | null {
             return matchPrepared(prepareProjectInvocation(invocation));
         },
-        matchPrepared
+        matchPrepared, docStringAlias, definition
     };
 }
 
@@ -328,7 +337,8 @@ function compareMatches(left: ProjectDefinitionMatch, right: ProjectDefinitionMa
 
 export function resolveProjectInvocation(
     view: ProjectDefinitionView,
-    invocation: string
+    invocation: string,
+    hasDocString = false
 ): ProjectDefinitionResolution {
     let matchers = compiledViews.get(view);
     if (!matchers) {
@@ -342,6 +352,13 @@ export function resolveProjectInvocation(
         const match = matcher.matchPrepared(preparedInvocation);
         if (match) {
             matches.push(match);
+        }
+    }
+    if (!matches.length && hasDocString && preparedInvocation.folded) {
+        for (const matcher of matchers) {
+            if (matcher.docStringAlias === preparedInvocation.folded) {
+                matches.push({ definition: matcher.definition, invocationRange: preparedInvocation.bodyRange, arguments: [] });
+            }
         }
     }
     matches.sort(compareMatches);

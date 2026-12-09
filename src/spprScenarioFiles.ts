@@ -1,7 +1,7 @@
 import { kotWindow } from './kotInteraction';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { joinNativeSpprScenario, convertSpprScenarioFiles, type SpprScenarioFormat } from './spprScenarioFormat';
+import { joinNativeSpprScenario, convertSpprScenarioFiles, hasSpprScenarioFileType, type SpprScenarioFormat } from './spprScenarioFormat';
 import { waitForProjectLibraryIdle } from './projectLibraryStore';
 import type { ScenarioIdentityChangeResult } from './scenarioPropertyIdentity';
 
@@ -31,7 +31,7 @@ export async function resolveScenarioSourceUris(uri: vscode.Uri): Promise<Scenar
     const scriptUri = name === 'scen.feature' ? uri : vscode.Uri.joinPath(uri, '..', 'scen.feature');
     try {
         const metadata = await readSourceText(metadataUri);
-        if (!/^\uFEFF?ТипФайла:[ \t]*["']?Сценарий["']?[ \t]*\r?$/mu.test(metadata)) { return undefined; }
+        if (!hasSpprScenarioFileType(metadata)) { return undefined; }
         await vscode.workspace.fs.stat(scriptUri);
         return { format: 'native', metadataUri, scriptUri };
     } catch { return undefined; }

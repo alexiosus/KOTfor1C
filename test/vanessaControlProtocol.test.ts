@@ -15,6 +15,9 @@ test('English VA .47 replies retain source, execution results and breakpoint con
     assert.deepEqual(parseVanessaControlReply('get_editor_state', reply(editor)), {
         kind: 'editor', featurePath: file, lineNumber: 4, dirty: false, content: source
     });
+    assert.deepEqual(parseVanessaControlReply('get_editor_state', reply(editor.replace(file, file + ' *(changed)*'))), {
+        kind: 'editor', featurePath: file, lineNumber: 4, dirty: true, content: source
+    });
     assert.equal(parseVanessaControlReply('get_editor_state', reply(editor.replace('Quantity: 2', 'Quantity: 1'))).kind, 'unknown');
     assert.deepEqual(parseVanessaControlReply('manage_breakpoints', reply('# Breakpoints\n\nТочек останова нет (по данным редактора).')),
         { kind: 'breakpoints', lines: [] });
@@ -22,9 +25,19 @@ test('English VA .47 replies retain source, execution results and breakpoint con
         { kind: 'stepResult', status: 'passed' });
     const run = '## Result of script execution: all scripts executed successfully\nИдентификатор прогона: 1f63eadc-71b6-4e47-a176-b0a00d0384af\n\nИмя сценария: First\nScenario execution result: Success';
     assert.deepEqual(parseVanessaControlReply('run_scenario', reply(run)), { kind: 'runResult', status: 'passed', scenarioCount: 1 });
+    assert.deepEqual(parseVanessaControlReply('run_scenario', reply(run.replace('Имя сценария:', 'Script name:'))),
+        { kind: 'runResult', status: 'passed', scenarioCount: 1 });
     assert.equal(parseVanessaControlReply('run_scenario', reply(run.replace('result: Success', 'result: Failed'))).kind, 'unknown');
     const state = '# Vanessa Automation Status\n\n- Execution of scripts: No\n- Клиент тестирования подключён: No\n- Включена запись действий пользователя: No\n\n## Текущая фича (по данным прогона)\n- fullPath: not specified\n\n## Текущий сценарий (по данным прогона)\n\n## Текущий шаг (по данным прогона)';
     assert.deepEqual(parseVanessaControlReply('get_vanessa_automation_state', reply(state)), { kind: 'state', state: 'idle', recording: false });
+});
+
+test('VA .47 Markdown results preserve the failure message and accept step identity suffixes', () => {
+    const result = '# Результаты тестов\n\n- Статус: Failed\n- Error: A step failed\n\n## Steps (2)\n' +
+        '1. Given ready → **Success** (2 ms) [Line 4, id 17]\n2. Then check → **Failed** [Line 5]';
+    assert.deepEqual(parseVanessaControlReply('get_test_results', reply(result)),
+        { kind: 'runtimeResult', status: 'failed', message: 'A step failed' });
+    assert.equal(parseVanessaControlReply('get_test_results', reply(result.replace('[Line 5]', '[Line ?]'))).kind, 'unknown');
 });
 
 test('completed long-run JSON above one megabyte is parsed locally while oversized replies remain bounded', () => {
@@ -109,6 +122,7 @@ test('variables capabilities gate read and string writes independently using the
     let capabilities = assessVanessaControlCapabilities(captured);
     assert.equal(capabilities.variablesRead.supported, true);
     assert.equal(capabilities.variablesWrite.supported, true);
+    assert.deepEqual(capabilities.variablesWrite.valueTypes, ['string']);
     const variable = captured.find((tool: any) => tool.name === 'manage_variables');
     variable.inputSchema.properties.action.enum = ['get'];
     capabilities = assessVanessaControlCapabilities(captured);
@@ -117,6 +131,12 @@ test('variables capabilities gate read and string writes independently using the
     variable.inputSchema.properties.action.enum = ['get', 'set', 'delete'];
     variable.inputSchema.properties.value.type = 'number';
     assert.equal(assessVanessaControlCapabilities(captured).variablesWrite.supported, false);
+    const branches = [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }];
+    for (const schema of [{ type: ['string', 'number', 'boolean'] }, { anyOf: branches }, { oneOf: branches }]) {
+        variable.inputSchema.properties.value = schema;
+        assert.deepEqual(assessVanessaControlCapabilities(captured).variablesWrite,
+            { supported: true, valueTypes: ['string', 'number', 'boolean'] });
+    }
 });
 
 test('client capabilities distinguish read, write, connection and close schemas; unsupported required port disables writes', () => {
@@ -137,7 +157,8 @@ test('client capabilities distinguish read, write, connection and close schemas;
 test('the verified live .45 endpoint exposes the control tools and an idle state', () => {
     const live = assessVanessaControlCapabilities(JSON.parse(fixture('tools.live.json')).tools);
     assert.deepEqual(Object.entries(live).filter(([, capability]) => !capability.supported).map(([name]) => name).sort(),
-        ['stateJson', 'resultsJson', 'runAsync', 'elementSteps', 'activeFormElement', 'recordingResult', 'clientProfilePort', 'settingsRead', 'settingsWrite', 'settingsPreserveCi', 'mxlOpen'].sort());
+        ['stateJson', 'resultsJson', 'runAsync', 'oneStepExact', 'elementSteps', 'activeFormElement', 'recordingResult', 'clientProfilePort', 'clientProfileGet',
+            'clientProfileDelete', 'settingsRead', 'settingsWrite', 'settingsPreserveCi', 'screenshotDesktop', 'mxlOpen'].sort());
     assert.deepEqual(parseVanessaControlReply('get_vanessa_automation_state', reply(fixture('state-idle.live.ru.md'))),
         { kind: 'state', state: 'idle', recording: false });
 });

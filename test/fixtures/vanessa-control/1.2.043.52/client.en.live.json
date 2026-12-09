@@ -1,0 +1,34 @@
+{
+  "form_elements_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Analysis of the current form\n\n## Form elements\n```text\n- Configuration [] {Tested client application window} {Видимость:No}\n```"
+      }
+    ]
+  },
+  "windows_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "1 windows found in the testing client:\n   -Configuration\n\n## Окна клиента тестирования с точки зрения ОС (для снятия скриншотов) найдено 1:\n   -Configuration"
+      }
+    ]
+  },
+  "os_windows_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "1 windows found for taking screenshots:\n  -Configuration"
+      }
+    ]
+  },
+  "os_screenshot_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Скриншот клиента тестирования\nСкриншот клиента тестирования сделан успешно.\n## Окна клиента тестирования доступные для снятия скриншота:\n  -Configuration\nA screenshot of the window is recorded in the file: C:\\KOT\\capture.png"
+      }
+    ]
+  }
+}

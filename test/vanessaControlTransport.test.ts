@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { version as kotVersion } from '../package.json';
 import { VanessaControlHttpTransport } from '../src/vanessaControlTransport';
 
 function server(options: { hang?: string; sse?: boolean; brokenSse?: boolean; fail?: boolean; pages?: boolean } = {}) {
@@ -39,6 +40,8 @@ test('the official SDK negotiates MCP, lists all pages, and calls a tool over HT
     const s = server({ pages: true });
     const transport = new VanessaControlHttpTransport({ fetch: s.fetcher }); t.after(() => transport.dispose());
     assert.deepEqual(await transport.initialize('http://localhost:9876/mcp'), { name: 'Fixture', version: '1' });
+    const initialization = s.requests.find(request => request.method === 'initialize');
+    assert.deepEqual(initialization?.params.clientInfo, { name: 'kot-test-toolkit', version: kotVersion });
     assert.deepEqual((await transport.listTools()).map(tool => tool.name), ['first', 'second']);
     const result = await transport.callTool('echo', { lineNumber: 12 });
     assert.equal((result.content[0] as any).text, '{"lineNumber":12}');
@@ -80,6 +83,44 @@ test('transport failures never expose credentials from a server error', async t 
     const transport = new VanessaControlHttpTransport({ fetch: server({ fail: true }).fetcher }); t.after(() => transport.dispose());
     await transport.initialize('http://localhost:9876/mcp');
     await assert.rejects(transport.callTool('echo', {}), (error: any) => !String(error).includes('secret'));
+});
+
+test('a fallback Vanessa tool error is marked as an error and redacted at the transport boundary', async t => {
+    const s = server();
+    const fetcher: typeof fetch = async (input, init) => {
+        const request = init?.body ? JSON.parse(String(init.body)) : undefined;
+        if (request?.method !== 'tools/call') { return s.fetcher(input, init); }
+        const result = { content: [{ type: 'text', text: request.params.arguments.text }] };
+        return Response.json({ jsonrpc: '2.0', id: request.id, result });
+    };
+    const transport = new VanessaControlHttpTransport({ fetch: fetcher }); t.after(() => transport.dispose());
+    await transport.initialize('http://localhost:9876/mcp');
+    assert.deepEqual(await transport.callTool('echo', { text: 'MCP-ERROR|INVALID_PARAMS|Bad argument\r\nPwd=do-not-log' }), {
+        isError: true, content: [{ type: 'text', text: 'INVALID_PARAMS: Bad argument\n[redacted]' }]
+    });
+    assert.equal((await transport.callTool('echo', { text: 'Output containing MCP-ERROR|BUSY|text' })).isError, undefined);
+});
+
+test('an advertised MCP change notification reaches the session without issuing a second automatic listing', { timeout: 3000 }, async t => {
+    const s = server();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'GET') {
+            return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }), { headers: { 'content-type': 'text/event-stream' } });
+        }
+        const request = JSON.parse(String(init?.body));
+        if (request.method !== 'initialize') { return s.fetcher(input, init); }
+        return Response.json({ jsonrpc: '2.0', id: request.id, result: {
+            protocolVersion: '2025-03-26', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'Fixture', version: '1' }
+        } });
+    };
+    let notified!: () => void;
+    const changed = new Promise<void>(resolve => { notified = resolve; });
+    const transport = new VanessaControlHttpTransport({ fetch: fetcher }); t.after(() => transport.dispose());
+    await transport.initialize('http://localhost:9876/mcp', undefined, notified);
+    stream.enqueue(new TextEncoder().encode('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'));
+    await changed;
+    assert.ok(!s.requests.some(request => request.method === 'tools/list'));
 });
 
 test('readiness handshake has a short timeout independent of long-running scenario calls', async t => {

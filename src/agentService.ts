@@ -3,10 +3,10 @@ import * as path from 'node:path';
 import { AgentStore, type AgentRecord } from './agentStore';
 import { AgentWorkspace, agentHash } from './agentWorkspace';
 import { AgentExecution, type AgentExecutionPorts, type AgentRunRequest, type AgentTest } from './agentExecution';
-import { AgentRepairs, type AgentRepairPorts, type AgentChange } from './agentRepair';
+import { AgentRepairs, getAppliedRepair, type AgentRepairPorts, type AgentChange } from './agentRepair';
 import { AgentInfobases, type AgentInfobasePorts, type AgentEnvironmentRequest, type AgentConfigurationDeployment } from './agentInfobases';
 import { extractAgentArchive } from './agentArchive';
-import { agentTools, validateAgentArguments, agentWorkflows } from './agentTools';
+import { agentTools, validateAgentArguments, agentWorkflows, agentWorkflowEnvironment } from './agentTools';
 import { renderAgentReport } from './agentReport';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 import { fileURLToPath } from 'node:url';
@@ -29,9 +29,11 @@ export interface AgentServicePorts extends AgentExecutionPorts {
     client(action: 'list' | 'connect' | 'disconnect' | 'close', profileId?: string, name?: string): Promise<unknown>;
     form(name: string, args: Record<string, unknown>): Promise<unknown>;
     screenshot(title?: string): Promise<Buffer>;
+    mcpTrace?(): Promise<unknown>;
     variables(action: 'read' | 'set', name?: string, value?: string, scope?: 'local' | 'global'): Promise<unknown>;
     build(tests: readonly AgentTest[]): Promise<unknown>;
     repair: AgentRepairPorts;
+    reviewRepair?(record: AgentRecord): Promise<void>;
 }
 /** Keep long execution histories in local records/artifacts, not every polling response. */
 export function compactAgentSteps<T>(value: T): T {
@@ -73,6 +75,19 @@ export class AgentService {
     }
     get busy(): boolean { return !!this.exclusive || this.execution.busy || this.infobases?.busy || !!this.actions?.busy; }
     private executeAllowed() { if (!this.ports.canExecute()) { throw new Error('Execution is disabled in the KOT agent settings.'); } }
+    private assertActiveWorkspace(): void {
+        if (this.closed) { throw new Error('The agent service is stopping.'); }
+        if (!this.ports.trusted()) { throw new Error('Trust this workspace before exposing it to an agent.'); }
+    }
+    async decideRepair(id: string, selected: readonly number[]): Promise<AgentRecord> {
+        this.assertActiveWorkspace();
+        if (selected.length) { this.executeAllowed(); }
+        const decision = this.repairs.decide(id, selected);
+        const pending = decision.then(() => undefined, () => undefined);
+        this.pending.add(pending);
+        try { return await decision; }
+        finally { this.pending.delete(pending); }
+    }
     private async selected(ids: readonly string[]) {
         if (!ids.length || new Set(ids).size !== ids.length) { throw new Error('Choose unique test IDs from kot_project.'); }
         const tests = await this.ports.tests();
@@ -120,7 +135,8 @@ export class AgentService {
     }
     private async repairState(id: string): Promise<AgentRecord> {
         const repair = await this.store.get(id);
-        if (repair.kind !== 'repair' || repair.status !== 'completed') { return repair; }
+        const applied = getAppliedRepair(repair);
+        if (!applied) { return repair; }
         const requests = repair.events.filter(event => event.kind === 'verification').map(event => event.data as { runId: string });
         for (const request of requests.slice(-1)) {
             const run = await this.store.get(request.runId);
@@ -144,9 +160,9 @@ export class AgentService {
                 if (data.feature) { add(data.feature.path, agentHash(data.feature.text)); }
             }
             const deployment = run.request.configurationDeployment as AgentConfigurationDeployment | undefined;
-            let configurationInstalled = true; let matched = true;
-            for (const change of repair.request.changes as AgentChange[]) {
-                const expected = agentHash(change.text); const key = path.resolve(change.path).toLocaleLowerCase();
+            let configurationInstalled = true; let matched = applied.files.length > 0;
+            for (const change of applied.files) {
+                const expected = change.after; const key = path.resolve(change.path).toLocaleLowerCase();
                 const category = await this.ports.repair.classify(change.path);
                 if (category === 'configuration') {
                     const installed = !!run.request.environmentId && deployment?.repairId === repair.id
@@ -160,14 +176,13 @@ export class AgentService {
         return repair;
     }
     async call(name: string, raw: unknown): Promise<AgentReply> {
-        if (this.closed) { throw new Error('The agent service is stopping.'); }
-        if (!this.ports.trusted()) { throw new Error('Trust this workspace before exposing it to an agent.'); }
+        this.assertActiveWorkspace();
         const tool = agentTools.find(item => item.name === name);
         if (!tool) { throw new Error('Unknown KOT tool.'); }
         validateAgentArguments(tool.inputSchema, raw);
         const args = raw as Record<string, unknown>; const id = args.id as string;
         if (args.taskId) { await this.store.get(args.taskId as string); }
-        if ((this.execution.busy || this.actions?.busy) && ['kot_manager', 'kot_form_call', 'kot_client', 'kot_variables', 'kot_screenshot'].includes(name)) {
+        if ((this.execution.busy || this.actions?.busy) && ['kot_manager', 'kot_form_call', 'kot_client', 'kot_variables', 'kot_screenshot', 'kot_mcp_trace'].includes(name)) {
             throw new Error('Wait for execution and failure evidence capture before accessing the test client.');
         }
         switch (name) {
@@ -198,7 +213,7 @@ export class AgentService {
                 return textReply(await this.actions.answer(id, args.questionId as string, args.answer as import('./kotInteraction').KotAnswer, args.requestKey as string));
             }
             case 'kot_workflow': return textReply(args.name
-                ? { name: args.name, instructions: agentWorkflows[args.name as keyof typeof agentWorkflows] }
+                ? { name: args.name, instructions: agentWorkflows[args.name as keyof typeof agentWorkflows] + agentWorkflowEnvironment }
                 : { workflows: Object.keys(agentWorkflows) });
             case 'kot_scenario_description': {
                 if (!this.ports.scenarioDescription) { throw new Error('Scenario descriptions are not available in this host.'); }
@@ -279,6 +294,10 @@ export class AgentService {
                 if (args.taskId) { await this.store.artifact(args.taskId as string, 'screenshot.png', buffer); }
                 return { content: [{ type: 'image', data: buffer.toString('base64'), mimeType: 'image/png' }] };
             }
+            case 'kot_mcp_trace': {
+                if (!this.ports.mcpTrace) { throw new Error('Vanessa MCP registration events are unavailable in this host.'); }
+                return this.observation(args.taskId as string | undefined, 'mcp_trace', await this.ports.mcpTrace());
+            }
             case 'kot_variables': {
                 if (args.action === 'set') {
                     this.executeAllowed(); if (!args.name || args.value === undefined) { throw new Error('Setting a variable requires name and value.'); }
@@ -352,21 +371,30 @@ export class AgentService {
                 this.executeAllowed();
                 if (args.action === 'update' && this.ports.repair.policy() !== 'all') {
                     const repair = args.repairId ? await this.store.get(args.repairId as string) : undefined;
-                    const approved = repair?.kind === 'repair' && repair.status === 'completed' && repair.events.some(event => event.kind === 'user_decision' && (event.data as { approved: boolean }).approved);
+                    const applied = getAppliedRepair(repair);
+                    const approved = repair?.events.some(event => event.kind === 'user_decision' && (event.data as { approved: boolean }).approved);
                     const source = args.source ? await this.workspace.resolve(args.source as string) : undefined;
-                    if (!approved || !source || args.sourceKind !== 'sources' || !((repair!.request.changes as AgentChange[]).every(change => {
+                    if (!approved || !source || args.sourceKind !== 'sources' || !applied?.configuration || !applied.files.length || !applied.files.every(change => {
                         const relative = path.relative(source, change.path); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-                    }))) { throw new Error('Configuration updates require the all policy or an approved, applied repair within these configuration sources.'); }
+                    })) { throw new Error('Configuration updates require the all policy or an approved, applied repair within these configuration sources.'); }
                 }
                 return textReply(agentPublicRecord(await this.infobases.start(args as unknown as AgentEnvironmentRequest)));
             }
             case 'kot_repair_propose': return textReply(agentPublicRecord(await this.repairs.propose(args as unknown as Parameters<AgentRepairs['propose']>[0])));
+            case 'kot_repair_review': {
+                const repair = await this.store.get(id);
+                if (repair.kind !== 'repair' || repair.status !== 'awaiting_approval') { throw new Error('This repair is not awaiting a user decision.'); }
+                if (!this.ports.reviewRepair) { throw new Error('Repair review is not available in this host.'); }
+                await this.ports.reviewRepair(repair);
+                return textReply({ id, status: repair.status, reviewOpened: true });
+            }
             case 'kot_repair_apply': this.executeAllowed(); return textReply(agentPublicRecord(await this.repairs.apply(id)));
             case 'kot_repair_verify': {
                 this.executeAllowed(); const repair = await this.store.get(id);
-                if (repair.kind !== 'repair' || repair.status !== 'completed') { throw new Error('Apply the repair before verifying it.'); }
-                for (const change of repair.request.changes as AgentChange[]) {
-                    if (agentHash(await fs.readFile(await this.workspace.resolve(change.path), 'utf8')) !== agentHash(change.text)) { throw new Error('Repair sources changed before verification.'); }
+                const applied = getAppliedRepair(repair);
+                if (!applied?.files.length) { throw new Error('Apply the repair before verifying it.'); }
+                for (const change of applied.files) {
+                    if (agentHash(await fs.readFile(await this.workspace.resolve(change.path), 'utf8')) !== change.after) { throw new Error('Repair sources changed before verification.'); }
                 }
                 const tests = await this.selected(args.tests as string[]);
                 return textReply(await this.background('review', { action: 'repair_verification', repairId: id, tests: args.tests }, 'verify:' + args.requestKey, async operationId => {
@@ -441,6 +469,8 @@ export class AgentService {
         return textReply({ operationId: task.id, artifactId: artifact.id, preview: text.slice(0, 24000), truncated: text.length > 24000 });
     }
     async initialize() { await this.store.recover(); }
-    workflows() { return agentWorkflows; }
+    workflows() {
+        return Object.fromEntries(Object.entries(agentWorkflows).map(([name, instructions]) => [name, instructions + agentWorkflowEnvironment]));
+    }
     async dispose() { this.closed = true; await this.actions?.dispose(); await this.execution.dispose(); await Promise.all(this.pending); await this.infobases.idle(); await this.store.idle(); }
 }

@@ -191,6 +191,7 @@ body {
     display: grid;
     min-width: 0;
 }
+.infobase-menu:has(.infobase-submenu) > :not(.infobase-submenu-container) { opacity: .55; }
 
 .infobase-submenu-toggle .codicon:last-child {
     margin-inline-start: auto;

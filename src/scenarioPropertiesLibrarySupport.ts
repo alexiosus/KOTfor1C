@@ -14,7 +14,9 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 export interface PropertiesLibrarySupport {
     favorite(uri: string): { canFavorite: boolean; favorite: boolean };
     toggleFavorite(uri: string): Promise<void>;
-    sourceForGenerated(uri: vscode.Uri): Promise<vscode.Uri | undefined>;
+    isCompiledFeature(uri: vscode.Uri): Promise<boolean>;
+    compiledFeatureSources?(uri: vscode.Uri): Promise<vscode.Uri[]>;
+    compiledFeatureForSource?(uri: vscode.Uri): vscode.Uri | undefined;
     createFeatureController(documents: Pick<FeaturePropertiesHost, 'readDocument' | 'replaceDocument' | 'saveDocument'>): FeaturePropertiesController;
     onDidChange(listener: () => void): vscode.Disposable;
 }
@@ -22,7 +24,9 @@ interface Options {
     favoriteItems(uri: vscode.Uri): Promise<readonly StepLibraryItem[]>;
     onDidChangeIndex(listener: () => void): vscode.Disposable;
     favorites: StepLibraryFavoritesService; standalone: StandaloneFeatureService;
-    sourceForGenerated(uri: vscode.Uri): Promise<vscode.Uri | undefined>;
+    isCompiledFeature(uri: vscode.Uri): Promise<boolean>;
+    compiledFeatureSources?(uri: vscode.Uri): Promise<vscode.Uri[]>;
+    compiledFeatureForSource?(uri: vscode.Uri): vscode.Uri | undefined;
     renameExport(uri: vscode.Uri, line: number): Promise<boolean>;
 }
 export function createPropertiesLibrarySupport(options: Options): PropertiesLibrarySupport {
@@ -51,7 +55,8 @@ export function createPropertiesLibrarySupport(options: Options): PropertiesLibr
         await options.favorites.toggle(item);
     };
     return {
-        favorite, toggleFavorite, sourceForGenerated: options.sourceForGenerated,
+        favorite, toggleFavorite, isCompiledFeature: options.isCompiledFeature,
+        compiledFeatureSources: options.compiledFeatureSources, compiledFeatureForSource: options.compiledFeatureForSource,
         onDidChange: listener => {
             listeners.add(listener);
             const subscriptions = [options.onDidChangeIndex(() => { generation++; items.clear(); loading.clear(); listener(); }), options.favorites.onDidChange(listener), options.standalone.onDidChange(listener), options.standalone.onDidRefresh(listener)];
@@ -60,6 +65,7 @@ export function createPropertiesLibrarySupport(options: Options): PropertiesLibr
         createFeatureController: documents => new FeaturePropertiesController({
             ...documents,
             decorate: async document => {
+                if (await options.isCompiledFeature(vscode.Uri.parse(document.uri, true))) { return { compiled: true }; }
                 const feature = options.standalone.find(document.uri);
                 return { ...favorite(document.uri), ...(feature ? { standalone: { groupId: feature.groupId,
                     groups: options.standalone.getSnapshot().groups.filter(group => {
@@ -71,6 +77,14 @@ export function createPropertiesLibrarySupport(options: Options): PropertiesLibr
                 const uri = vscode.Uri.parse(document.uri, true);
                 if (action === 'favorite') { await toggleFavorite(document.uri); return; }
                 if (action === 'copyPath') { await vscode.env.clipboard.writeText(uri.fsPath); return; }
+                if (action === 'runScenario') {
+                    await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.runScenario', uri, { line, version: document.version });
+                    return;
+                }
+                if (action === 'applyCompiledSettings') {
+                    await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.applyCompiledSettings', uri, document.version);
+                    return;
+                }
                 if (action === 'structure') {
                     await vscode.commands.executeCommand(FEATURE_EDITOR_COMMAND, { uri: document.uri, version: document.version, line, kind: value as FeatureEditorActionKind }); return;
                 }

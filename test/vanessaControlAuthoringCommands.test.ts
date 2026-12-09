@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import * as authoring from '../src/vanessaControlAuthoring';
 import * as insertion from '../src/gherkinInsertionContext';
+import * as scenarioFormat from '../src/spprScenarioFormat';
 
 function harness(formatChecks?: (text: string) => Promise<string>) {
     const commands = new Map<string, (...args: any[]) => any>(); const contexts = new Map<string, unknown>();
@@ -55,7 +56,7 @@ function harness(formatChecks?: (text: string) => Promise<string>) {
     const sourceFilesModule = { exports: {} as any };
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/spprScenarioFiles.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
         { module: sourceFilesModule, exports: sourceFilesModule.exports, Buffer,
-            require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === 'node:path' ? path : {}) });
+            require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === 'node:path' ? path : name === './spprScenarioFormat' ? scenarioFormat : {}) });
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/vanessaControlAuthoringCommands.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
         { module, exports: module.exports, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === './spprScenarioFiles' ? sourceFilesModule.exports : name.endsWith('Authoring') ? authoring : insertion) });
     const session: any = { snapshot: { generation: 1, capabilities: { recording: { supported: true } } },
@@ -78,6 +79,15 @@ test('form-generated steps appear in the bottom output without modifying the sce
     assert.equal(h.output.text, 'And own form check'); assert.equal(h.output.shown, true); assert.equal(h.edits.length, 0);
     assert.equal(h.contexts.get('kotTestToolkit.vanessaDraftAvailable'), true);
     await h.run('insertHere'); assert.equal(h.edits.length, 1);
+});
+
+test('form tool details reach the authoring notification', async () => {
+    const h = harness();
+    h.session.withAuthoringControl = async () => {
+        throw new authoring.VanessaAuthoringError('The Vanessa form response was not confirmed. Refresh the form.', false, undefined, 'Element not found.');
+    };
+    await h.generate();
+    assert.deepEqual(h.errors, ['The Vanessa form response was not confirmed. Refresh the form.\n\nElement not found.']);
 });
 
 test('the API reads the shared generated buffer without consuming it and retains the last inserted result', async () => {

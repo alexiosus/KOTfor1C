@@ -54,6 +54,28 @@ const packageManifest = JSON.parse(require('node:fs').readFileSync(
     'utf8'
 ));
 
+test('nested feature scenarios and compiled files expose their own context actions', () => {
+    const start = phaseSwitcherWebviewSource.indexOf('    function handleScenarioResourceContext(');
+    const end = phaseSwitcherWebviewSource.indexOf('    function compiledFeatureMenu(', start);
+    const actions: Array<{ onClick(): void }> = [];
+    const messages: unknown[] = [];
+    const node = { dataset: { itemId: 'feature', kind: 'featureScenario', resourceId: 'child', relativePath: '' } };
+    const row = { closest: () => node, getBoundingClientRect: () => ({ left: 0, bottom: 42 }), querySelector: () => ({ disabled: false }) };
+    const showMenu = vm.runInNewContext(`${phaseSwitcherWebviewSource.slice(start, end)}\nhandleScenarioResourceContext`, {
+        window: {}, vscode: { postMessage: (value: unknown) => messages.push(JSON.parse(JSON.stringify(value))) },
+        showContextMenuAt: (_x: number, _y: number, items: typeof actions) => actions.splice(0, actions.length, ...items),
+        postCompiledFeatureScenario: (item: typeof node, action: string) => messages.push({ id: item.dataset.resourceId, action })
+    });
+    const event = { currentTarget: row, preventDefault() {}, stopPropagation() {}, clientX: 20, clientY: 40 };
+    showMenu(event);
+    actions.forEach(action => action.onClick());
+    assert.deepEqual(messages.splice(0), [{ id: 'child', action: 'openFeatureScenario' }, { id: 'child', action: 'runFeatureScenario' }]);
+    node.dataset.kind = 'file'; node.dataset.relativePath = 'Fixtures/Data.xlsx';
+    showMenu(event);
+    actions.forEach(action => action.onClick());
+    assert.deepEqual(messages, ['openScenarioFile', 'revealScenarioFile'].map(command => ({ command, itemId: 'feature', relativePath: 'Fixtures/Data.xlsx' })));
+});
+
 const protocol = require(path.join(process.cwd(), 'media', 'phaseSwitcherProtocol.js')) as {
     getScenarioKey(testInfo: unknown): string;
     createScenarioCommand(
@@ -374,7 +396,7 @@ test('compiled scenario resources reuse the shared tree row, disclosure, and ope
     );
     assert.match(
         phaseSwitcherWebviewSource,
-        /class="scenario-resource-file-icon scenario-file-icon"/u
+        /class="scenario-resource-file-icon"/u
     );
     assert.match(phaseSwitcherWebviewSource, /open-scenario-icon-idle/u);
     assert.match(phaseSwitcherWebviewSource, /open-scenario-icon-action/u);

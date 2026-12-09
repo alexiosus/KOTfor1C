@@ -32,6 +32,7 @@ npm run compile
 | `npm run verify:demo` | Связи, синтаксис, исходники, настройки запуска и ссылки мастерской |
 | `npm run docs:reference` | Обновление справочников из manifest |
 | `npm run docs:check` | Локальные ссылки, изображения и fragment anchors |
+| `.\tools\Measure-KotStartup.ps1 -Seconds 60` | Замер CPU/памяти Windows и семейства процессов Code после сообщения Ready; результат в CSV |
 | `npm run check:test-codes -- examples/kot-workshop/tests` | Пример read-only проверки кодов учебных исходников |
 | `npm run build:step-catalog-tool` | Сборка инструмента каталога шагов |
 | `vsce ls` | Файлы будущего VSIX |

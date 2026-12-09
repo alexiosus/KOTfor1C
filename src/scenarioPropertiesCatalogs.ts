@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +13,8 @@ import { assertProjectMetadataSaved, projectLibraryEnvironment } from './project
 import { getCachedProjectLibrarySnapshot, resolveProjectLibraryRoot } from './projectLibraryMetadata';
 import { getTranslator } from './localization';
 import { loadProjectSystemFunctions, projectSystemFunctionStore } from './projectSystemFunctions';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -76,7 +78,7 @@ function location(source: ScenarioPropertiesSource) {
     return { uri, root, environment };
 }
 function legacySystemFunctions(uri: vscode.Uri): { name: string; uid: string }[] {
-    const config = vscode.workspace.getConfiguration('kotTestToolkit', uri);
+    const config = workspaceSettings.getConfiguration('kotTestToolkit', uri);
     const raw = config.get<{ name?: unknown; uid?: unknown }[]>('newScenarioDefaults.systemFunctions', []);
     // Preserve duplicate identities here so selection can reject them instead of silently choosing the first.
     const valid = Array.isArray(raw) ? raw.filter(value => typeof value?.name === 'string' && value.name.trim() && typeof value.uid === 'string' && guid.test(value.uid.trim()))
@@ -142,7 +144,7 @@ export async function loadScenarioPropertiesCatalogs(context: vscode.ExtensionCo
     sourceHeader(source);
     const { uri, root, environment } = location(source);
     const configurationUri = vscode.Uri.file(await parameterWorkspace(uri));
-    const defaults = getNewScenarioDefaults(vscode.workspace.getConfiguration('kotTestToolkit', configurationUri));
+    const defaults = getNewScenarioDefaults(workspaceSettings.getConfiguration('kotTestToolkit', configurationUri));
     const metadata = getCachedProjectLibrarySnapshot(root)?.metadata ?? {};
     const [stored, etalon, functions] = await Promise.all([
         new ProjectPropertyCatalogStore(root).read(),

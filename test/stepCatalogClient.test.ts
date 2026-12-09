@@ -160,7 +160,18 @@ test('does not fall forward when the exact version is absent', async () => {
     const client = new VersionedStepCatalogClient(new MemoryStorage(), transport, () => 1_000);
 
     assert.equal(await client.getExactCatalog(INDEX_URL, VERSION), null);
+    assert.equal(await client.isVersionMissingFromIndex(INDEX_URL, VERSION), true);
     assert.equal(transport.calls, 1);
+});
+
+test('a network failure with an expired index does not confirm a Vanessa version is missing', async () => {
+    let now = 1_000;
+    const client = new VersionedStepCatalogClient(new MemoryStorage(), new FakeTransport([
+        Promise.resolve(indexResponse({}))
+    ]), () => now);
+    assert.equal(await client.isVersionMissingFromIndex(INDEX_URL, VERSION), true);
+    now += 48 * 60 * 60 * 1000;
+    assert.equal(await client.isVersionMissingFromIndex(INDEX_URL, VERSION), false);
 });
 
 test('latest-version lookup selects the numerically newest catalog from the index', async () => {

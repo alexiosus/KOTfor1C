@@ -9,13 +9,21 @@ export async function withLocalStepTemplate<T>(epf: string | undefined, executab
     run: (args: readonly string[], cwd: string) => Promise<DirectProcessResult>, token: DirectProcessCancellationToken,
     consume: (templatePath: string, sourceDirectory: string) => Promise<T>, sourceEpfs: readonly string[] = [],
     report?: (completed: number, total: number) => void): Promise<T | undefined> {
+    return withLocalExternalProcessorSources(epf, executable, run, token,
+        (dump, sources) => consume(path.join(dump, 'Templates', 'en', 'Ext', 'Template.xml'), sources), sourceEpfs, report);
+}
+
+export async function withLocalExternalProcessorSources<T>(epf: string | undefined, executable: string,
+    run: (args: readonly string[], cwd: string) => Promise<DirectProcessResult>, token: DirectProcessCancellationToken,
+    consume: (dumpDirectory: string, sourceDirectory: string) => Promise<T>, sourceEpfs: readonly string[] = [],
+    report?: (completed: number, total: number) => void): Promise<T | undefined> {
     if (token.isCancellationRequested) { return; }
     const work = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-local-catalog-'));
     try {
         const base = path.join(work, 'base'); const dump = path.join(work, 'dump');
         const sources = path.join(work, 'sources');
         const commands = [
-            ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(base, { trailingSemicolon: true }), '/Out', path.join(work, 'create.log')],
+            ['CREATEINFOBASE', buildFileInfobaseConnectionArgument(base, { trailingSemicolon: true, commandLine: true }), '/Out', path.join(work, 'create.log')],
             ...(epf ? [['DESIGNER', '/F', base, '/DumpExternalDataProcessorOrReportToFiles', dump, epf,
                 '/DisableStartupDialogs', '/DisableStartupMessages', '/Out', path.join(work, 'dump.log')]] : []),
             ...sourceEpfs.filter(file => !epf || path.resolve(file) !== path.resolve(epf)).map((file, index) =>
@@ -30,11 +38,11 @@ export async function withLocalStepTemplate<T>(epf: string | undefined, executab
             if (result.cancelled || token.isCancellationRequested) { return; }
             if (result.exitCode !== 0) {
                 const log = await fs.readFile(args.at(-1)!, 'utf8').catch(() => '');
-                throw new Error(`Local Vanessa template export failed (${path.basename(executable)}): ${log.slice(-2000) || result.stderr || result.exitCode}`);
+                throw new Error(`External processor source export failed (${path.basename(executable)}): ${log.slice(-2000) || result.stderr || result.exitCode}`);
             }
             report?.(++completed, commands.length);
         }
-        return await consume(path.join(dump, 'Templates', 'en', 'Ext', 'Template.xml'), sources);
+        return await consume(dump, sources);
     } finally {
         // Only this operation's mkdtemp directory may be removed.
         const target = path.resolve(work);

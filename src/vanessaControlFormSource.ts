@@ -2,7 +2,7 @@ import type { FormExplorerSnapshot } from './formExplorerTypes';
 import type { VanessaFormStepCache, VanessaFormStepResult } from './vanessaControlFormSteps';
 import { VanessaFormContextChangedError, VanessaFormControlError, type VanessaFormWindows, type VanessaRuntimeForms } from './vanessaControlForms';
 export interface VanessaFormSourcePorts {
-    snapshot(): { generation: number; ready: boolean; supported: boolean; busy?: boolean; windowsSupported?: boolean; elementStepsSupported?: boolean };
+    snapshot(): { generation: number; ready: boolean; supported: boolean; busy?: boolean; windowsSupported?: boolean; elementStepsSupported?: boolean; hyperlinkSupported?: boolean };
     run<T>(work: (forms: VanessaRuntimeForms) => Promise<T>, isCurrent: () => boolean): Promise<T>;
     enrich?(snapshot: FormExplorerSnapshot): Promise<FormExplorerSnapshot>;
     completionEnabled?(): boolean;
@@ -23,6 +23,7 @@ export class VanessaFormExplorerSource {
     get inspectionReady() { const state = this.ports.snapshot(); return !!this.cached() && !this.pending && !state.busy; }
     get windowControlsAvailable() { return this.available && this.ports.snapshot().windowsSupported !== false; }
     get elementChecksAvailable() { return this.available && !!this.ports.snapshot().elementStepsSupported; }
+    get hyperlinkAvailable() { return this.inspectionReady && !!this.ports.snapshot().hyperlinkSupported; }
     constructor(private readonly ports: VanessaFormSourcePorts) { this.sessionChanged(); }
     onDidChange(listener: () => void) { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; }
     sessionChanged(): void {
@@ -75,6 +76,14 @@ export class VanessaFormExplorerSource {
         const snapshot = this.cached();
         if (!snapshot || this.pending) { return Promise.resolve(undefined); }
         return this.perform(forms => forms.element(snapshot, path), 'element');
+    }
+    async clickHyperlink(expected: FormExplorerSnapshot, path: string, isSelected: () => boolean): Promise<boolean> {
+        if (!this.hyperlinkAvailable || this.cached() !== expected || !isSelected()) { return false; }
+        const generation = this.ports.snapshot().generation;
+        const revision = this.revision;
+        const current = () => !this.disposed && this.revision === revision && this.ports.snapshot().generation === generation && isSelected();
+        await this.ports.run(forms => forms.clickHyperlink(expected, path), current);
+        return current();
     }
     /** Resolve only the selected suggestion; repeated editor requests share a short-lived value cache. */
     async completionElement(expected: FormExplorerSnapshot, path: string, isCurrent: () => boolean): Promise<FormExplorerSnapshot | undefined> {

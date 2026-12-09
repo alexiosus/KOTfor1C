@@ -78,17 +78,6 @@ window.KOT_SETTINGS_MODEL = {
       "hint": "Автоматически сворачивать секции 'ВложенныеСценарии' и 'ПараметрыСценария' при открытии файла."
     },
     {
-      "key": "kotTestToolkit.editor.autoOpenTestProperties",
-      "label": "Открывать свойства выбранного теста",
-      "section": "editor",
-      "advanced": false,
-      "type": "boolean",
-      "default": true,
-      "description": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT. Фокус остаётся в редакторе.",
-      "preferredScope": "user",
-      "hint": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT."
-    },
-    {
       "key": "kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml",
       "label": "Редактировать текст YAML как Gherkin",
       "section": "editor",
@@ -516,7 +505,7 @@ window.KOT_SETTINGS_MODEL = {
       "section": "editor",
       "advanced": true,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "description": "Автоматически проверять связанные родительские сценарии при открытии/сохранении файла сценария.",
       "preferredScope": "user",
       "hint": "Автоматически проверять связанные родительские сценарии при открытии/сохранении файла сценария."
@@ -707,7 +696,7 @@ window.KOT_SETTINGS_MODEL = {
       "section": "vanessa",
       "advanced": false,
       "type": "string",
-      "default": "inherit",
+      "default": "ru",
       "description": "Язык интерфейса Vanessa Automation для новых сеансов встроенного запуска KOT. Значение `inherit` использует текущий язык пользователя служебной базы. Выбор языка сохраняет его в профиле этого пользователя.",
       "preferredScope": "user",
       "enum": [
@@ -1151,6 +1140,48 @@ window.KOT_SETTINGS_MODEL = {
       "type": "integer",
       "default": 3,
       "description": "Максимальное число применённых исправлений в одном расследовании до запроса решения."
+    },
+    {
+      "key": "kotTestToolkit.project.spprEnabled",
+      "label": "Использовать СППР",
+      "labelEn": "Use SPPR",
+      "section": "project",
+      "preferredScope": "folder",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "kotTestToolkit.paths.featureSourceDirectory",
+      "label": "Папка самостоятельных feature",
+      "labelEn": "Standalone feature folder",
+      "section": "project",
+      "pathKind": "directory",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "kotTestToolkit.paths.definitionSearchDirectories",
+      "label": "Папки для поиска шагов и сценариев",
+      "labelEn": "Step and scenario discovery folders",
+      "section": "project",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "array",
+      "default": []
+    },
+    {
+      "key": "kotTestToolkit.runVanessa.libraryDirectories",
+      "label": "Каталоги библиотек Vanessa",
+      "labelEn": "Vanessa library folders",
+      "section": "vanessa",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "array",
+      "default": []
     }
   ]
 };

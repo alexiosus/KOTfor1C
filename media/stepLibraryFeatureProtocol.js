@@ -21,7 +21,8 @@
     function createController(options) {
         const labels = { ...DEFAULT_LABELS, ...(options.labels || {}) };
         let menu = null;
-        function closeMenu() { menu?.remove(); menu = null; }
+        let openNode = null;
+        function closeMenu() { menu?.remove(); menu = null; openNode = null; }
         function canRename(node) {
             return Boolean(node?.itemId || node?.id) && node.navigable === true
                 && ['main', 'process', 'nested', 'export'].includes(node.sourceGroup);
@@ -85,7 +86,12 @@
             return ['createFeature', 'createGroup'];
         }
         function showMenu(event, node) {
-            event.preventDefault(); event.stopPropagation(); closeMenu();
+            event.preventDefault(); event.stopPropagation();
+            options.beforeMenu?.();
+            const toggle = openNode === node;
+            closeMenu();
+            if (toggle) { return; }
+            openNode = node;
             const element = document.createElement('div');
             element.className = 'scenario-resource-context-menu';
             element.setAttribute('role', 'menu');
@@ -192,7 +198,7 @@
                 });
             }
         }
-        document.addEventListener('pointerdown', event => { if (menu && !menu.contains(event.target)) { closeMenu(); } });
+        document.addEventListener('pointerdown', event => { if (event.button !== 2 && menu && !menu.contains(event.target)) { closeMenu(); } });
         document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeMenu(); } });
         return Object.freeze({ install, send, canRename, canRenameGroup, appendMenuButton, appendTreeActionButton, closeMenu });
     }

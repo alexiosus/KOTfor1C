@@ -55,6 +55,29 @@ test('optional automatic transfer adds only absent saved profiles and never conn
     h.live([{ ...profile(), connection: 'File="/foreign/base";' }]); await h.service.refresh(); assert.deepEqual(h.writes, ['add:own']);
 });
 
+test('deleting from the live session keeps the saved client and suppresses automatic re-add', async () => {
+    const h = setup();
+    const state = h.ports.connection;
+    h.ports.connection = () => ({ ...state(), profileGet: true, profileDelete: true });
+    h.ports.autoAdd = () => true;
+    const own = { ...profile(), synonym: 'Own alias' };
+    const other = { ...profile(client, 'This client'), connected: false, synonym: '' };
+    h.live([own, other]);
+    h.runtime.get = async name => { assert.equal(name, own.synonym); return own; };
+    h.runtime.delete = async expected => { assert.equal(expected, own); h.writes.push('delete:' + expected.name); h.live([other]); };
+    await h.service.refresh();
+    assert.equal(h.service.stateFor(client.infobase).rows[0].deletable, true);
+    await h.service.deleteRemoteProfile(client.infobase, client.id, async () => false);
+    assert.deepEqual(h.writes, []);
+    await h.service.deleteRemoteProfile(client.infobase, client.id, async name => { assert.equal(name, own.name); return true; });
+    await h.service.refresh(true);
+    assert.deepEqual(h.writes, ['delete:Own']);
+    assert.deepEqual(h.catalog(), [client]);
+    assert.equal(h.service.stateFor(client.infobase).rows[0].state, 'local');
+    await h.service.operate(client.infobase, [client.id], 'add');
+    assert.deepEqual(h.writes, ['delete:Own', 'add:own']);
+});
+
 test('automatic transfer observes an external rename before deciding which profiles are absent', async () => {
     const h = setup(); h.ports.autoAdd = () => true; h.live([profile()]); await h.service.refresh();
     h.live([profile(client, 'Renamed')]); await h.service.refresh(); assert.equal(h.catalog()[0].name, 'Renamed'); assert.deepEqual(h.writes, []);
@@ -252,6 +275,21 @@ test('Save to KOT imports an observed live profile with authentication without m
     assert.ok(saved); assert.equal(saved.username, 'Other'); assert.equal(saved.password, 'secret');
     assert.match(saved.additionalParameters, /DisableStartupMessages/u); assert.notEqual(saved.port, client.port);
     assert.deepEqual(h.writes, []); assert.equal(h.service.stateFor(client.infobase).rows.some(value => value.remoteOnly), false);
+});
+
+test('Save to KOT exposes the masked password status without saving the mask or changing Vanessa', async () => {
+    const h = setup([]);
+    h.live([{ ...profile(), additionalParameters: '/N"Tester" /P"*****" /Lru' }]);
+    await h.service.refresh();
+    const [remote] = h.service.stateFor(client.infobase).rows;
+    assert.equal(remote.remotePasswordMasked, true);
+    await h.service.saveRemoteClient(client.infobase, remote.id);
+    const [saved] = h.service.stateFor(client.infobase).rows;
+    assert.equal(saved.remotePasswordMasked, true);
+    assert.equal(saved.hasPassword, false);
+    assert.equal(h.catalog()[0].password, '');
+    assert.equal(h.catalog()[0].additionalParameters, '/Lru');
+    assert.deepEqual(h.writes, []);
 });
 
 test('Save to KOT allocates a free port on the observed client computer', async () => {

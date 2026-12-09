@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { TestNumberingStore, validateNewTestCode, type TestNumberingSeries } from './testNumberingStore';
@@ -7,6 +7,8 @@ import { projectLibraryEnvironment } from './projectLibraryIntegration';
 import { resolveProjectLibraryRoot } from './projectLibraryMetadata';
 import { scanWorkspaceForScenarioCatalog } from './workspaceScanner';
 import { getTranslator, type Translator } from './localization';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -71,7 +73,7 @@ async function addSeries(store: TestNumberingStore, target: vscode.Uri, t: Trans
 async function chooseSeries(context: vscode.ExtensionContext, target: vscode.Uri, store: TestNumberingStore, root: string, t: Translator, manage = false): Promise<TestNumberingSeries | 'manual' | undefined> {
     assertSaved(store.filePath);
     const catalog = await store.read();
-    const configuration = vscode.workspace.getConfiguration('kotTestToolkit', target);
+    const configuration = workspaceSettings.getConfiguration('kotTestToolkit', target);
     const configured = configuration.get<string>('numbering.prefix', '').trim();
     if (!/^(?:|manual|[0-9]{6})$/u.test(configured)) { throw new Error(t('A numbering prefix must contain exactly six digits.')); }
     const remembered = configured || context.workspaceState.get<string>(stateKey(root));

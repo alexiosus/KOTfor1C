@@ -1,7 +1,9 @@
 import { nativeInteraction } from './helpers/kotInteraction';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as syntax from '../src/scenarioCompilerSyntax';
@@ -10,6 +12,12 @@ import * as yaml from '../src/scenarioYamlDocument';
 import * as blockKeywords from '../src/blockKeywordParser';
 import * as headerFields from '../src/yamlHeaderFields';
 import * as phaseMetadata from '../src/phaseSwitcherMetadata';
+import * as catalog from '../src/scenarioCatalog';
+import * as descriptor from '../src/scenarioDescriptor';
+import * as spprFormat from '../src/spprScenarioFormat';
+import * as agentWorkspace from '../src/agentWorkspace';
+import { AgentRepairs } from '../src/agentRepair';
+import { AgentStore } from '../src/agentStore';
 import type * as vscode from 'vscode';
 
 const ts = require(path.join(process.cwd(), 'node_modules/typescript')) as typeof import('typescript');
@@ -23,6 +31,7 @@ class MarkdownString {
 const edits: Array<{ range: Range; text: string }> = [];
 const host = {
     Position, Range, MarkdownString,
+    Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, path: new URL(pathToFileURL(fsPath)).pathname, toString: () => pathToFileURL(fsPath).href }) },
     WorkspaceEdit: class { replace(_uri: unknown, range: Range, text: string): void { edits.push({ range, text }); } },
     InlayHint: class { constructor(public position: Position, public label: string) {} }, InlayHintKind: { Type: 1 },
     InlayHintLabelPart: class { constructor(public value: string) {} },
@@ -44,6 +53,7 @@ function load(file: string, extra: Record<string, unknown> = {}): any {
     const dependencies: Record<string, unknown> = {
         vscode: host, './scenarioCompilerSyntax': syntax, './scenarioParameterUtils': parameters,
         './scenarioYamlDocument': yaml, './blockKeywordParser': blockKeywords,
+        './scenarioCatalog': catalog, './scenarioDescriptor': descriptor, './spprScenarioFormat': spprFormat,
         './localization': { getTranslator: async () => host.l10n.t }, './appContext': { getExtensionUri: () => null },
         './phaseSwitcherMetadata': phaseMetadata,
         './projectLibraryIntegration': { projectedProjectScenario: () => null },
@@ -70,6 +80,60 @@ function document(source: string): vscode.TextDocument {
         }
     } as unknown as vscode.TextDocument;
 }
+
+test('an applied repair synchronizes native metadata and preserves an explicitly rejected companion', async t => {
+    const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'kot-repair-native-metadata-')));
+    t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+    const paths = (name: string) => ({ script: path.join(root, name, 'scen.feature'), meta: path.join(root, name, 'meta.yaml') });
+    const first = paths('first'); const second = paths('second'); const child = paths('child');
+    const metadata = 'ТипФайла: "Сценарий"\r\nДанныеСценария:\r\n    Имя: "Parent"\r\n    UID: "parent"\r\n' +
+        'ПараметрыСценария:\r\n    - ПараметрыСценария1:\r\n        НомерСтроки: "1"\r\n        Имя: "Keep"\r\n' +
+        '        Значение: "saved default"\r\n        ТипПараметра: "Строка"\r\n        ИсходящийПараметр: "Нет"\r\nВложенныеСценарии:\r\n';
+    const before = '#language: en\r\nAnd I select "[Keep]"\r\n';
+    const after = before + 'And Child\r\n    Input = [Added]\r\n';
+    for (const pair of [first, second]) {
+        await fs.promises.mkdir(path.dirname(pair.meta));
+        await fs.promises.writeFile(pair.meta, metadata);
+        await fs.promises.writeFile(pair.script, before);
+    }
+
+    const workspace = new agentWorkspace.AgentWorkspace(root);
+    const store = new AgentStore(path.join(root, 'operations'));
+    const { prepareAgentSpprMetadata } = load('agentSpprMetadata.ts', {
+        'node:fs/promises': fs.promises, 'node:path': path, './agentWorkspace': agentWorkspace, './commandHandlers': load('commandHandlers.ts')
+    }) as typeof import('../src/agentSpprMetadata');
+    let dirty = true;
+    let changed: readonly string[] = [];
+    const repairs = new AgentRepairs(store, workspace, {
+        policy: () => 'tests', classify: async () => 'test', busy: () => false,
+        assertEditable: files => { if (dirty && files.includes(first.meta)) { throw new Error('Save affected sources'); } },
+        prepareCompanionChanges: (selected, proposed) => prepareAgentSpprMetadata(workspace, selected, proposed, async () => catalog.buildScenarioCatalog([])),
+        changed: async files => { changed = files; }
+    });
+    const repair = await repairs.propose({ changes: [
+        { path: first.script, expectedSha256: agentWorkspace.agentHash(before), text: after },
+        { path: second.script, expectedSha256: agentWorkspace.agentHash(before), text: after },
+        { path: second.meta, expectedSha256: agentWorkspace.agentHash(metadata), text: metadata.replace('saved default', 'rejected') },
+        { path: child.meta, expectedSha256: null, text: metadata.replace('"Parent"', '"Child"').replace('"parent"', '"child"') }
+    ], reason: 'Call the new child from both scenarios.', evidence: ['test:companion-metadata'] });
+    await assert.rejects(repairs.decide(repair.id, [0, 1, 3]), /Save affected/);
+    assert.equal(await fs.promises.readFile(first.script, 'utf8'), before);
+    assert.equal(await fs.promises.readFile(first.meta, 'utf8'), metadata);
+
+    dirty = false;
+    const completed = await repairs.decide(repair.id, [0, 1, 3]);
+    const updated = await fs.promises.readFile(first.meta, 'utf8');
+    assert.match(updated, /Имя: "Keep"\r\n\s+Значение: "saved default"/u);
+    assert.match(updated, /Имя: "Added"/u);
+    assert.match(updated, /UIDВложенныйСценарий: "child"\r\n\s+ИмяСценария: "Child"/u);
+    assert.doesNotMatch(updated, /ТекстСценария|(?<!\r)\n/u);
+    assert.equal(await fs.promises.readFile(first.script, 'utf8'), after);
+    assert.equal(await fs.promises.readFile(second.meta, 'utf8'), metadata);
+    assert.ok(changed.includes(first.meta));
+    assert.deepEqual((completed.result as { rejected: string[] }).rejected, [second.meta]);
+    assert.equal((completed.result as { applied: { path: string; after: string }[] }).applied.find(file => file.path === first.meta)?.after,
+        agentWorkspace.agentHash(updated));
+});
 
 test('refilling parameters preserves tables without importing return variable aliases or commented parameters', async () => {
     edits.length = 0;

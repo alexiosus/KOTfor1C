@@ -68,7 +68,7 @@ export class McpComponentProvisioner {
 export function buildMcpExtensionInstallArgs(base: string, artifact: string,
     auth: { username: string; password: string } | null): string[] {
     return ['DESIGNER', '/DisableStartupDialogs', '/DisableStartupMessages',
-        '/IBConnectionString', buildFileInfobaseConnectionArgument(base),
+        '/IBConnectionString', buildFileInfobaseConnectionArgument(base, { commandLine: true }),
         ...(auth ? ['/N', auth.username, '/P', auth.password] : []),
         '/LoadCfg', artifact, '-Extension', VANESSA_MCP_COMPONENT.name, '/UpdateDBCfg'];
 }

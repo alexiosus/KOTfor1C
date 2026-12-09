@@ -86,7 +86,7 @@ export async function buildUserStepLibrary(
     const args = [
         'DESIGNER',
         '/IBConnectionString',
-        buildFileInfobaseConnectionArgument(startup.infobaseDirectory, { trailingSemicolon: true }),
+        buildFileInfobaseConnectionArgument(startup.infobaseDirectory, { trailingSemicolon: true, commandLine: true }),
         ...authenticationArgs,
         '/LoadExternalDataProcessorOrReportFromFiles',
         request.rootXmlPath,

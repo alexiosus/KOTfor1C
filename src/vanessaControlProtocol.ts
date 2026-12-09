@@ -1,17 +1,23 @@
-export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'stop' | 'results' | 'breakpoints'
-    | 'clientProfilesRead' | 'clientProfilesWrite' | 'clientConnect' | 'clientDisconnect' | 'clientClose'
+import type { VanessaVariableValueType } from './vanessaControlVariables';
+
+export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
+    | 'clientProfilesRead' | 'clientProfilesWrite' | 'clientProfileGet' | 'clientProfileDelete' | 'clientConnect' | 'clientDisconnect' | 'clientClose'
     | 'variablesRead' | 'variablesWrite' | 'formTree' | 'formWindow' | 'formElement' | 'formWindows' | 'formActivateWindow' | 'recording' | 'formChecks' | 'formSuggestions'
-    | 'environment' | 'runtimeSyntax' | 'runtimeSearch' | 'managerLog' | 'clientLog' | 'screenshotWindows' | 'screenshot'
+    | 'environment' | 'runtimeSyntax' | 'runtimeSearch' | 'managerLog' | 'mcpTrace' | 'clientLog' | 'screenshotWindows' | 'screenshot' | 'screenshotDesktop'
     | 'stateJson' | 'resultsJson' | 'runAsync' | 'elementSteps' | 'activeFormElement' | 'recordingResult' | 'clientProfilePort' | 'settingsRead' | 'settingsWrite' | 'settingsPreserveCi' | 'mxlOpen';
 export interface VanessaControlCapabilityStatus { readonly supported: boolean; readonly reason?: 'missingTool' | 'incompatibleSchema' }
-export type VanessaControlCapabilities = Readonly<Record<VanessaControlCapability, VanessaControlCapabilityStatus>>;
+export type VanessaControlCapabilities = Readonly<Record<VanessaControlCapability, VanessaControlCapabilityStatus>> & {
+    readonly variablesWrite: VanessaControlCapabilityStatus & { readonly valueTypes?: readonly VanessaVariableValueType[] };
+};
 export type VanessaControlReply =
     | { readonly kind: 'state'; readonly state: 'running' | 'idle'; readonly recording?: boolean; readonly featurePath?: string; readonly lineNumber?: number; readonly stepStatus?: VanessaStepStatus }
     | { readonly kind: 'stepResult'; readonly status: 'passed' }
+    | { readonly kind: 'detailedStepResult'; readonly requestedLine: number; readonly executedLine: number; readonly featurePath: string }
     | { readonly kind: 'runResult'; readonly status: 'passed'; readonly scenarioCount: number }
+    | { readonly kind: 'runFailure'; readonly lineNumber?: number; readonly message?: string }
     | { readonly kind: 'failureResult'; readonly featurePath: string; readonly lineNumber: number }
     | { readonly kind: 'runtimeResult'; readonly status: 'passed' | 'failed' | 'pending'; readonly message?: string }
-    | { readonly kind: 'editor'; readonly featurePath: string; readonly lineNumber: number; readonly dirty: boolean; readonly content?: string }
+    | { readonly kind: 'editor'; readonly featurePath: string; readonly lineNumber: number; readonly dirty: boolean; readonly content?: string; readonly dirtyTabs?: readonly string[] }
     | { readonly kind: 'breakpoints'; readonly lines: readonly number[] }
     | { readonly kind: 'breakpointsUnavailable' }
     | { readonly kind: 'toolError' }
@@ -72,9 +78,28 @@ function parseVanessaStructuredReply(tool: string, text: string): VanessaControl
     return { kind: 'unknown' };
 }
 
+const schemaCombinators = ['allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else'];
+const hasSchemaCombinator = (schema: Record<string, unknown>) => schemaCombinators.some(key => Object.hasOwn(schema, key));
+
+function variableValueTypes(field: Record<string, unknown>): readonly VanessaVariableValueType[] {
+    const alternatives = field.anyOf ?? field.oneOf;
+    let types: unknown[];
+    if (hasSchemaCombinator(field)) {
+        if (field.type !== undefined || !Array.isArray(alternatives) || schemaCombinators.filter(key => Object.hasOwn(field, key)).length !== 1) { return []; }
+        const branches = alternatives.map(object);
+        if (branches.some(branch => !branch || Object.keys(branch).some(key => !['type', 'title', 'description'].includes(key)))) { return []; }
+        types = branches.map(branch => branch?.type);
+        if (field.oneOf && (new Set(types).size !== types.length || types.includes('number') && types.includes('integer'))) { return []; }
+    } else {
+        types = Array.isArray(field.type) ? field.type : [field.type];
+    }
+    return Object.freeze(types.filter((type): type is VanessaVariableValueType =>
+        type === 'string' || type === 'number' || type === 'integer' || type === 'boolean'));
+}
+
 /** Validate the actual tools/list contract, including new mandatory arguments we cannot supply. */
 export function assessVanessaControlCapabilities(tools: readonly unknown[]): VanessaControlCapabilities {
-    const contracts: Record<VanessaControlCapability, { tool: string; fields: Record<string, string>; literals?: Record<string, readonly unknown[]> }> = {
+    const contracts: Record<VanessaControlCapability, { tool: string; fields: Record<string, string>; literals?: Record<string, readonly unknown[]>; requireAdvertised?: string }> = {
         state: { tool: 'get_vanessa_automation_state', fields: {} },
         stateJson: { tool: 'get_vanessa_automation_state', fields: { format: 'string' }, literals: { format: ['json'] } },
         resultsJson: { tool: 'get_test_results', fields: { format: 'string' }, literals: { format: ['json'] } },
@@ -97,6 +122,8 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         runAsync: { tool: 'run_scenario', fields: { mode: 'string', wait: 'boolean' }, literals: { mode: ['reloadAndRun'], wait: [false] } },
         runCurrent: { tool: 'run_scenario', fields: { mode: 'string' }, literals: { mode: ['fromCurrentStep'] } },
         oneStep: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer' } },
+        oneStepExact: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer', details: 'boolean', reload: 'boolean' },
+            literals: { details: [true], reload: [false] } },
         mxlOpen: { tool: 'execute_step_from_text', fields: { stepText: 'string' } },
         stop: { tool: 'stop_scenario', fields: {} },
         results: { tool: 'get_test_results', fields: { scenarioId: 'string' } },
@@ -104,6 +131,8 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         clientProfilesRead: { tool: 'manage_test_client_profiles', fields: { action: 'string' }, literals: { action: ['get_list'] } },
         clientProfilesWrite: { tool: 'manage_test_client_profiles', fields: { action: 'string', name: 'string', synonym: 'string', infobase_path: 'string',
             additional_parameters: 'string', client_type: 'string', computer_name: 'string' }, literals: { action: ['add', 'edit'] } },
+        clientProfileGet: { tool: 'manage_test_client_profiles', fields: { action: 'string', name: 'string' }, literals: { action: ['get'] }, requireAdvertised: 'confirm' },
+        clientProfileDelete: { tool: 'manage_test_client_profiles', fields: { action: 'string', name: 'string', confirm: 'boolean' }, literals: { action: ['delete'], confirm: [true] } },
         clientConnect: { tool: 'manage_test_client', fields: { action: 'string', profileName: 'string' }, literals: { action: ['connect'] } },
         clientDisconnect: { tool: 'manage_test_client', fields: { action: 'string' }, literals: { action: ['disconnect'] } },
         clientClose: { tool: 'close_test_client', fields: { profileName: 'string' } },
@@ -118,9 +147,12 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         environment: { tool: 'get_environment_data', fields: {} },
         screenshotWindows: { tool: 'get_window_list_os', fields: {} },
         screenshot: { tool: 'get_window_screenshot_os', fields: { window_title: 'string', color_mode: 'string', file_name: 'string' }, literals: { color_mode: ['color'] } },
+        screenshotDesktop: { tool: 'get_window_screenshot_os', fields: { mode: 'string', color_mode: 'string', file_name: 'string' }, literals: { mode: ['desktop'], color_mode: ['color'] } },
         runtimeSyntax: { tool: 'check_syntax', fields: { filePath: 'string' } },
         runtimeSearch: { tool: 'search_for_steps_by_keywords', fields: { search_name: 'string', limit: 'number' } },
         managerLog: { tool: 'get_event_log_manager', fields: { limit: 'number', scan_limit: 'number', columns: 'string', display_order: 'string' }, literals: { display_order: ['desc'] } },
+        mcpTrace: { tool: 'get_event_log_manager', fields: { limit: 'number', scan_limit: 'number', columns: 'string', display_order: 'string', event: 'string', event_match_type: 'string' },
+            literals: { display_order: ['desc'], event_match_type: ['exact'] } },
         clientLog: { tool: 'get_event_log_test_client', fields: { limit: 'number', scan_limit: 'number', columns: 'string', display_order: 'string' }, literals: { display_order: ['desc'] } },
         variablesRead: { tool: 'manage_variables', fields: { action: 'string' }, literals: { action: ['get'] } },
         variablesWrite: { tool: 'manage_variables', fields: { action: 'string', name: 'string', value: 'string', is_global: 'boolean' }, literals: { action: ['set', 'delete'] } }
@@ -131,18 +163,23 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         const schema = matches.length === 1 ? object(matches[0]?.inputSchema) : undefined;
         const properties = object(schema?.properties) ?? {};
         const required = schema?.required ?? [];
-        const unsupported = (value: Record<string, unknown>) => ['allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else'].some(key => Object.hasOwn(value, key));
-        const compatible = schema?.type === 'object' && !unsupported(schema) && !Object.hasOwn(schema, 'const') && !Object.hasOwn(schema, 'enum') && Array.isArray(required)
+        const variableValue = capability === 'variablesWrite' ? object(properties.value) : undefined;
+        const valueTypes = variableValue ? variableValueTypes(variableValue) : undefined;
+        const compatible = schema?.type === 'object' && !hasSchemaCombinator(schema) && !Object.hasOwn(schema, 'const') && !Object.hasOwn(schema, 'enum') && Array.isArray(required)
+            && (!contract.requireAdvertised || object(properties[contract.requireAdvertised])?.type === 'boolean')
             && required.every(name => typeof name === 'string' && Object.hasOwn(contract.fields, name))
             && Object.entries(contract.fields).every(([name, expected]) => {
                 const field = object(properties[name]);
-                if (!field || unsupported(field) || !(field.type === expected || expected === 'number' && field.type === 'integer')) { return false; }
+                if (!field) { return false; }
+                const acceptsType = capability === 'variablesWrite' && name === 'value' ? valueTypes?.includes('string')
+                    : !hasSchemaCombinator(field) && (field.type === expected || expected === 'number' && field.type === 'integer');
+                if (!acceptsType) { return false; }
                 const literals = contract.literals?.[name];
                 if (Object.hasOwn(field, 'const') && (!literals || !literals.every(value => value === field.const))) { return false; }
                 if (Object.hasOwn(field, 'enum') && (!Array.isArray(field.enum) || !literals || !literals.every(value => (field.enum as unknown[]).includes(value)))) { return false; }
                 return true;
             });
-        return [capability, Object.freeze(compatible ? { supported: true } : { supported: false, reason: 'incompatibleSchema' })];
+        return [capability, Object.freeze(compatible ? { supported: true, ...(valueTypes && { valueTypes }) } : { supported: false, reason: 'incompatibleSchema' })];
     })) as unknown as VanessaControlCapabilities);
 }
 
@@ -160,6 +197,13 @@ export function normalizeVanessaControlEndpoint(value: string, allowRemote = fal
     return url.toString();
 }
 
+export function readVanessaMarkdownResultRows(section: string): readonly { name: string; status: string }[] {
+    const count = /^([1-9]\d*)\)\n/u.exec(section)?.[1];
+    const rows = [...section.matchAll(/^([1-9]\d*)\. ([^\n]+) → \*\*(Success|Failed|Broken|Pending|Skipped)\*\*(?: \([^\n]* (?:мс|ms)\))?(?: \[(?:(?:Строка|Line) [1-9]\d*(?:, id [1-9]\d*)?|id [1-9]\d*)\])?$/gmu)];
+    if (!count || Number(count) !== rows.length || rows.some((row, index) => Number(row[1]) !== index + 1)) { return []; }
+    return rows.map(([, , name, status]) => ({ name, status }));
+}
+
 /** Only verified formatter output establishes state; run/stop prose is never evidence of pass/pause. */
 export function parseVanessaControlReply(tool: string, value: unknown): VanessaControlReply {
     const result = object(value);
@@ -175,6 +219,12 @@ export function parseVanessaControlReply(tool: string, value: unknown): VanessaC
     if (tool === 'execute_feature_step' && ['Шаг в строке фича файла успешно выполнен', 'Step in feature file line completed successfully'].includes(text)) {
         return { kind: 'stepResult', status: 'passed' };
     }
+    if (tool === 'execute_feature_step') {
+        const step = /^# (?:Шаг выполнен|Step completed)\n- mode: [^\n]+\n- reloaded: (?:true|false)\n- requestedLine: ([1-9]\d*)\n- executedLine: ([1-9]\d*)\n- featureFile: ([^\n]+\.feature)\n- treeFile: ([^\n]+\.feature)$/u.exec(text);
+        if (step && sameVanessaFeaturePath(step[3], step[4]) && [step[1], step[2]].every(line => Number.isSafeInteger(Number(line)))) {
+            return { kind: 'detailedStepResult', requestedLine: Number(step[1]), executedLine: Number(step[2]), featurePath: step[3] };
+        }
+    }
     if (tool === 'get_editor_state' && /^# (?:Состояние редактора|Editor state)\n/u.test(text)) {
         const english = text.startsWith('# Editor state\n');
         const tabsHeading = english ? 'Open tabs' : 'Открытые вкладки';
@@ -187,39 +237,46 @@ export function parseVanessaControlReply(tool: string, value: unknown): VanessaC
         if (!tabs?.startsWith(tabsHeading + '\n') || !document?.startsWith(documentHeading + '\n')) { return { kind: 'unknown' }; }
         const counts = [...tabs.matchAll(/^(?:Количество|Quantity): ([1-9]\d*)$/gmu)];
         const items = [...tabs.matchAll(/^- .+$/gmu)];
-        const active = [...tabs.matchAll(/^- \*\*→\*\* (.+?)( \*\(изменена\)\*)?$/gmu)];
+        const active = [...tabs.matchAll(/^- \*\*→\*\* (.+?)( \*\((?:изменена|changed)\)\*)?$/gmu)];
         const lines = [...document.matchAll(/^- (?:Строка|Line): ([1-9]\d*)$/gmu)];
         if (counts.length === 1 && items.length === Number(counts[0][1]) && active.length === 1 && /\.feature$/iu.test(active[0][1]) &&
             lines.length === 1 && Number.isSafeInteger(Number(lines[0][1]))) {
             const content = /^### (?:Содержимое|Contents)\n```gherkin\n([\s\S]*?)\n```(?:\n|$)/mu.exec(document);
             if (document.includes(contentHeading) && (!content || document.indexOf(contentHeading) !== document.lastIndexOf(contentHeading))) { return { kind: 'unknown' }; }
-            return { kind: 'editor', featurePath: active[0][1], lineNumber: Number(lines[0][1]), dirty: !!active[0][2], ...(content ? { content: content[1] } : {}) };
+            const dirtyTabs = [...tabs.matchAll(/^- (?!\*\*→\*\* )(.+\.feature) \*\((?:изменена|changed)\)\*$/gimu)].map(tab => tab[1]);
+            return { kind: 'editor', featurePath: active[0][1], lineNumber: Number(lines[0][1]), dirty: !!active[0][2],
+                ...(content ? { content: content[1] } : {}), ...(dirtyTabs.length ? { dirtyTabs } : {}) };
         }
         return { kind: 'unknown' };
     }
-    if (tool === 'run_scenario' && /^## (?:Результат выполнения сценариев: все сценарии выполнены успешно|Result of script execution: all scripts executed successfully)\n(?:Идентификатор прогона: [\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\n)?\n(?:Имя сценария: [^\n]+\n(?:Результат прохождения сценария|Scenario execution result): Success\n?)+$/u.test(text)) {
+    if (tool === 'run_scenario' && /^## (?:Результат выполнения сценариев: все сценарии выполнены успешно|Result of script execution: all scripts executed successfully)\n(?:Идентификатор прогона: [\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\n)?\n(?:(?:Имя сценария|Script name): [^\n]+\n(?:Результат прохождения сценария|Scenario execution result): Success\n?)+$/u.test(text)) {
         return { kind: 'runResult', status: 'passed', scenarioCount: [...text.matchAll(/^(?:Результат прохождения сценария|Scenario execution result): Success$/gmu)].length };
+    }
+    if (tool === 'run_scenario' && /^## (?:Результат выполнения сценариев: были ошибки|Result of script execution: there were errors)\n/u.test(text)) {
+        const failure = text.split(/\n(?:Имя сценария|Script name): /u).slice(1)
+            .find(scenario => /^[^\n]+\n(?:Результат прохождения сценария|Scenario execution result): (?:Failed|Broken)$/mu.test(scenario));
+        if (failure) {
+            const line = Number(/^Номер строки упавшего шага в feature файле: ([1-9]\d*)$/mu.exec(failure)?.[1]);
+            const message = /^(?:Текст ошибки|Error text): ([^\n]+)/mu.exec(failure)?.[1];
+            return { kind: 'runFailure', ...(Number.isSafeInteger(line) ? { lineNumber: line } : {}), ...(message ? { message } : {}) };
+        }
     }
     if (tool === 'get_test_results' && text.startsWith('# Результаты тестов\n')) {
         const sections = text.split(/\n## (?:Шаги|Steps) \(/u);
-        const header = sections[0].split('\n\nТехнические данные:\n');
-        if (sections.length === 2 && header.length === 2 && /^- Статус: Failed$/mu.test(header[0])) {
-            const count = /^([1-9]\d*)\)\n/u.exec(sections[1])?.[1];
-            const steps = [...sections[1].matchAll(/^([1-9]\d*)\. [^\n]+ → \*\*(Success|Failed|Broken|Pending|Skipped)\*\*(?: \(\d+ (?:мс|ms)\))?$/gmu)];
+        const header = sections[0].split(/\n\n(?:Технические данные|Technical data):\n/u);
+        const rows = sections.length === 2 ? readVanessaMarkdownResultRows(sections[1]) : [];
+        const status = /^- (?:Статус|Status): (Success|Failed|Broken|Pending)$/mu.exec(header[0])?.[1];
+        if (rows.length && header.length === 2 && status === 'Failed') {
             const paths = [...header[1].matchAll(/^        ПолныйПутьКФиче: ([^\n]+\.feature)$/gmu)];
             const lines = [...header[1].matchAll(/^        НомерСтрокиФичи: ([1-9]\d*)$/gmu)];
-            if (count && steps.length === Number(count) && steps.every((step, index) => Number(step[1]) === index + 1) &&
-                steps.some(step => step[2] === 'Failed') && paths.length === 1 && lines.length === 1 && Number.isSafeInteger(Number(lines[0][1]))) {
+            if (rows.some(row => row.status === 'Failed') && paths.length === 1 && lines.length === 1 && Number.isSafeInteger(Number(lines[0][1]))) {
                 return { kind: 'failureResult', featurePath: paths[0][1], lineNumber: Number(lines[0][1]) };
             }
         }
-        const status = /^- Статус: (Success|Failed|Broken|Pending)$/mu.exec(sections[0])?.[1];
-        const count = sections.length === 2 ? /^([1-9]\d*)\)\n/u.exec(sections[1])?.[1] : undefined;
-        const rows = sections.length === 2 ? [...sections[1].matchAll(/^([1-9]\d*)\. [^\n]+ → \*\*(Success|Failed|Broken|Pending|Skipped)\*\*(?: \([^\n]* (?:мс|ms)\))?$/gmu)] : [];
-        if (!text.includes('Технические данные:') && count && status && rows.length === Number(count) && rows.every((row, index) => Number(row[1]) === index + 1)) {
-            const errors = [...text.matchAll(/^- Ошибка: ([^\n]+)$/gmu)];
-            if (status === 'Success' && rows.every(row => row[2] === 'Success')) { return { kind: 'runtimeResult', status: 'passed' }; }
-            if (status !== 'Success' && rows.some(row => row[2] !== 'Success')) {
+        if (!/(?:Технические данные|Technical data):/u.test(text) && status && rows.length) {
+            const errors = [...header[0].matchAll(/^- (?:Ошибка|Error): ([^\n]+)$/gmu)];
+            if (status === 'Success' && rows.every(row => row.status === 'Success')) { return { kind: 'runtimeResult', status: 'passed' }; }
+            if (status !== 'Success' && rows.some(row => row.status !== 'Success')) {
                 return { kind: 'runtimeResult', status: status === 'Pending' ? 'pending' : 'failed', ...(errors.length ? { message: errors[0][1] } : {}) };
             }
         }

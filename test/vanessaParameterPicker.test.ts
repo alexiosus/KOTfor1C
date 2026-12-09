@@ -14,7 +14,7 @@ test('native parameter picker supports searchable source keys, alias deduplicati
     const ts = require(path.join(process.cwd(), 'node_modules/typescript')) as typeof import('typescript');
     const module = { exports: {} as any }; const messages: any[] = [];
     let mode = 'known'; let requestedFolder = '';
-    const host = { workspace: {}, window: {
+    const host = { workspace: { getConfiguration: () => ({ get: () => undefined }) }, window: {
         showQuickPick: async (items: any[], options: any) => {
             assert.equal(options.matchOnDescription, true); assert.equal(options.matchOnDetail, true);
             assert.equal(items.some(item => item.label === 'ИспользоватьКомпонентуVanessaExt'), false);
@@ -36,7 +36,9 @@ test('native parameter picker supports searchable source keys, alias deduplicati
     }).outputText, { module, exports: module.exports, console, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (dependencies[name] ?? {}) });
     const manager = Object.create(module.exports.YamlParametersManager.prototype);
     manager.t = (message: string) => message;
-    manager.loadActiveProfileSnapshot = async () => ({ buildParameters: [{ key: 'VanessaFolder', value: '/tools/vanessa' }] });
+    manager.loadParametersState = async () => ({ activeProfileId: 'current', profiles: [
+        { id: 'current', buildParameters: [{ key: 'VanessaFolder', value: '/tools/vanessa' }] }
+    ] });
     const panel = { webview: { postMessage: async (message: unknown) => messages.push(message) } };
     await manager.selectAdditionalParameter(panel, ['useaddin']);
     assert.equal(requestedFolder, '/tools/vanessa');

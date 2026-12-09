@@ -9,13 +9,18 @@ import { translatorFor } from './helpers/localization';
 
 test('an already visible variables view loads when attach becomes ready and has no permanent runtime disclaimer', async () => {
     const listeners: Array<() => void> = []; let provider: any; let reads = 0;
+    const commands = new Map<string, () => Promise<void>>();
+    const executed: string[] = [];
     let snapshot = { generation: 1, status: 'detached', capabilities: { variablesRead: { supported: true }, variablesWrite: { supported: true } } };
     const view: any = { visible: true, dispose() {}, onDidChangeVisibility: () => ({ dispose() {} }) };
     class Emitter { listeners = new Set<() => void>(); event = (listener: () => void) => { this.listeners.add(listener); return { dispose() {} }; }; fire() { for (const listener of this.listeners) { listener(); } } dispose() {} }
     const vscode = { EventEmitter: Emitter, l10n: { t: (value: string) => value },
         TreeItem: class { constructor(public label: string) {} }, TreeItemCollapsibleState: { None: 0, Expanded: 2 },
         window: { createTreeView: (_id: string, options: any) => { provider = options.treeDataProvider; return view; } },
-        commands: { registerCommand: () => ({ dispose() {} }) } };
+        commands: {
+            registerCommand: (id: string, run: () => Promise<void>) => { commands.set(id, run); return { dispose() {} }; },
+            executeCommand: async (id: string) => { executed.push(id); if (id === 'kotTestToolkit.vanessaVariables.focus') { view.visible = true; } }
+        } };
     const module = { exports: {} as any }; const ts = require('typescript') as typeof import('typescript');
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/vanessaControlVariableCommands.ts', 'utf8'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
@@ -32,6 +37,10 @@ test('an already visible variables view loads when attach becomes ready and has 
     const deadline = Date.now() + 1000;
     while (!provider.getChildren({ scope: 'local' }).length && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 5)); }
     assert.equal(reads, 1); assert.equal(provider.getChildren({ scope: 'local' }).length, 1); assert.equal(view.message, undefined);
+    view.visible = false;
+    await commands.get('kotTestToolkit.vanessaControl.variables')!();
+    assert.deepEqual(executed, ['kotTestToolkit.vanessaVariables.focus']);
+    assert.equal(view.visible, true);
     const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
     assert.equal(manifest.contributes.commands.find((command: any) => command.command === 'kotTestToolkit.vanessaControl.variables.set').icon, '$(edit)');
 });

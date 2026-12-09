@@ -71,7 +71,7 @@ function harness(source: string, autoMigrate = false) {
     const compiled = ts.transpileModule(`({ save: ${save.getText(sourceFile)}, repair: ${repair.getText(sourceFile)} })`, {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
     }).outputText;
-    const handlers = vm.runInNewContext('const kotUi = vscode.window;\n' + compiled, state) as { save(document: unknown): Promise<void>; repair(mode: 'all'): Promise<void> };
+    const handlers = vm.runInNewContext('const kotUi = vscode.window;\nconst workspaceSettings = vscode.workspace;\n' + compiled, state) as { save(document: unknown): Promise<void>; repair(mode: 'all'): Promise<void> };
     return { document, errors, savedSnapshots, handlers, state, saves: () => saves };
 }
 

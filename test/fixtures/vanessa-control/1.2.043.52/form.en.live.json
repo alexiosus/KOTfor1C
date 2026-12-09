@@ -1,0 +1,26 @@
+{
+  "form_elements_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Analysis of the current form\n\n## Form elements\n```text\n- KOTMcpPermissions [] {Tested client application window} {Видимость:No}\n-- KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] {Tested form} {Видимость:No}\n--- Command bar [FormCommandBar] {Tested form group} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Customize form... [FormCustomizeForm] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Help [FormHelp] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- FixtureText [FixtureText] {Tested form field} {Видимость:Yes} {Видимость с учетом родителей:No}\n```"
+      }
+    ]
+  },
+  "form_checks_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Analysis of the current form\n\n## Gherkin form state\n```gherkin\n\tThen the form attribute named \"FixtureText\" became equal to \"Example\"\n\n```\n"
+      }
+    ]
+  },
+  "form_suggestions_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Analysis of the current form\n\n## Gherkin form state\n```gherkin\n\tThen the form attribute named \"FixtureText\" became equal to \"Example\"\n\n```\n\n## Form elements\n```text\n- KOTMcpPermissions [] {Tested client application window} {Видимость:No}\n-- KOTMcpPermissions [ExternalDataProcessor.KOTMcpPermissions.Form.Settings] {Tested form} {Видимость:No}\n--- Command bar [FormCommandBar] {Tested form group} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Customize form... [FormCustomizeForm] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n---- Help [FormHelp] {Tested form button} {Видимость:Yes} {Видимость с учетом родителей:No}\n--- FixtureText [FixtureText] {Tested form field} {Видимость:Yes} {Видимость с учетом родителей:No}\n```\n\n## Frequently used steps for the current element\n```gherkin\nThen \"FixtureText\" form attribute became equal to \"Example\"\nThen the form attribute named \"FixtureText\" became equal to \"Example\"\n\nAnd the attribute named \"FixtureText\" presentation became equal to \"Example\"\n\nAnd I wait \"Example\" value of the attribute named \"FixtureText\" for 60 seconds\n\nAnd I save the value of the field named \"FixtureText\" as \"FixtureText\"\nAnd I input \"Example\" text in the field named \"FixtureText\"\nAnd I input \"FixtureText\" variable value in the field named \"FixtureText\"\n\nAnd I activate \"FixtureText\" field\nAnd I activate the field named \"FixtureText\"\n\n```\nWindow <KOTMcpPermissions> has no messages for the user."
+      }
+    ]
+  }
+}

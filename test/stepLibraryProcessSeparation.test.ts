@@ -28,8 +28,8 @@ test('Library separates main scenarios and processes without changing existing i
     assert.deepEqual(process.categoryPath, ['Sales']);
     assert.equal(scenarioFilesAvailable(process), true);
     const index = StepLibrarySidebarIndex.fromSnapshot(result, 'en');
-    assert.equal(index.roots().find(node => node.sourceGroup === 'main')?.label, 'Main scenarios');
-    assert.equal(index.roots().find(node => node.sourceGroup === 'process')?.label, 'Processes');
+    assert.equal(index.roots().find(node => node.sourceGroup === 'main')?.label, 'SPPR main scenarios');
+    assert.equal(index.roots().find(node => node.sourceGroup === 'process')?.label, 'SPPR processes');
     assert.equal(index.children('category:main:Sales').nodes[0]?.label, 'Invoice');
     assert.equal(index.children('category:process:Sales').nodes[0]?.label, 'Sales chain');
 });

@@ -12,6 +12,7 @@ import { StepLibraryActionService } from '../src/stepLibraryActions';
 import { StepLibrarySnapshotService } from '../src/stepLibrarySnapshotService';
 import type { ProjectDefinition } from '../src/projectDefinition';
 import type { ProjectDefinitionView } from '../src/projectDefinition';
+import { sameProjectDefinitionSource } from '../src/projectDefinition';
 import type { TestInfo } from '../src/types';
 import { parseScenarioDescriptor } from '../src/scenarioDescriptor';
 
@@ -202,6 +203,7 @@ function loadPanelModule(
         exports: moduleObject.exports,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === './projectDefinition') { return { sameProjectDefinitionSource }; }
             if (specifier === 'vscode') {
                 return vscode;
             }
@@ -267,7 +269,7 @@ function createHarness(
     const runtime = createRuntime(activeEditor);
     const moduleExports = loadPanelModule(fakePanel, runtime);
     const Panel = moduleExports.StepLibraryPanel as new (services: unknown) => {
-        open(resource?: unknown): Promise<void>;
+        open(resource?: unknown, definitionId?: string, location?: ProjectDefinition['definitionLocation']): Promise<void>;
         dispose(): void;
     };
     const changes = new EventHub<unknown>();
@@ -433,6 +435,37 @@ test('full Library routes native standalone group actions and publishes groups i
     assert.equal(snapshot.standaloneGroups[0]?.name, 'Added group');
     assert.equal(messages.some(message => message.command === 'standaloneFeatures'), false);
     harness.panel.dispose();
+});
+
+test('opening the library from the editor reveals its exact item on the ready snapshot', async () => {
+    const definition = projectDefinition({ id: 'clipboard', kind: 'builtInStep', template: 'And I place "Example" text to the clipboard' });
+    const h = createHarness(async () => ({ ...view('reveal-editor-item'), all: [definition], byId: new Map([[definition.id, definition]]) }));
+    await h.panel.open(undefined, definition.id);
+    const first = h.fakePanel.webview.messages.find((message: any) => message.command === 'snapshot') as any;
+    const item = first.snapshot.items.find((candidate: { definitionId: string }) => candidate.definitionId === definition.id);
+    assert.ok(item);
+    assert.equal(first.revealItemId, undefined);
+    await sendWebviewMessage(h, { command: 'ready' });
+    assert.equal((h.fakePanel.webview.messages.at(-1) as any).revealItemId, item.id);
+    await sendWebviewMessage(h, { command: 'ready' });
+    assert.equal((h.fakePanel.webview.messages.at(-1) as any).revealItemId, undefined);
+    h.panel.dispose();
+});
+
+test('opens the nested scenario card in its own project when the editor and Library use different URI spellings', async () => {
+    const range = { start: { line: 4, character: 4 }, end: { line: 4, character: 16 } };
+    const target = 'file:///C:/Drive/Tests/Shared/meta.yaml';
+    const indexed = 'file:///c%3A/drive/tests/shared/meta.yaml';
+    const nested = projectDefinition({ id: indexed, kind: 'nestedScenario', template: 'Select line', definitionLocation: { uri: indexed, range } });
+    const h = createHarness(async resource => String(resource) === target ? definitionView('target-project', [nested]) : view('caller-project'));
+    const caller = uri('file:///C:/Caller/Tests/scen.feature');
+    await h.panel.open(caller);
+    await sendWebviewMessage(h, { command: 'ready' });
+    await h.panel.open(caller, target, { uri: target, range });
+    const update = h.fakePanel.webview.messages.filter((message: any) => message.command === 'snapshot').at(-1) as any;
+    assert.ok(update.revealItemId);
+    assert.equal(update.revealItemId, update.snapshot.items.find((item: any) => item.definitionId === indexed)?.id);
+    h.panel.dispose();
 });
 
 test('process move messages reject stale snapshots and forged URIs before saving and refresh after a guarded edit', async () => {

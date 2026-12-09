@@ -85,9 +85,9 @@ test('VA .47 connects before any feature has been run using its JSON state contr
     await session.detach();
 });
 
-test('the live .47 tools/list supports captured operations but does not advertise text-step MXL opening', () => {
+test('the live .47 tools/list keeps the existing capabilities and excludes the newer profile operations', () => {
     for (const [name, capability] of Object.entries(assessVanessaControlCapabilities(liveTools47))) {
-        assert.equal(capability.supported, name !== 'mxlOpen', name);
+        assert.equal(capability.supported, !['mxlOpen', 'clientProfileGet', 'clientProfileDelete', 'screenshotDesktop'].includes(name), name);
     }
     const reply = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.47/state.before-run.live.json', 'utf8'));
     assert.deepEqual(parseVanessaControlReply('get_vanessa_automation_state', reply), { kind: 'state', state: 'idle' });
@@ -144,6 +144,27 @@ test('an externally stopped .47 recording is read once by capture id without ano
     assert.equal(await authoring.stop({ generation: 1, client: 'own-client', previousCaptureId: 11 }), 'And I wait');
     assert.deepEqual(calls, [{ action: 'status' }, { action: 'get_result', capture_id: 12 }]);
     await assert.rejects(authoring.stop({ generation: 1, client: 'own-client', previousCaptureId: 12 }));
+});
+
+test('VA .47 starts and stops recording with English status values', async () => {
+    const statusHeading = '# Результат записи действий пользователя\n\n';
+    const replies = [
+        ['status', statusHeading + '- Запись идёт: No\n- Есть завершённый результат: No'],
+        ['status', statusHeading + '- Запись идёт: No\n- Есть завершённый результат: No'],
+        ['start', '# Запись действий начата\n\n- Статус: запись включена'],
+        ['status', statusHeading + '- Запись идёт: Yes\n- Есть завершённый результат: No'],
+        ['status', statusHeading + '- Запись идёт: Yes\n- Есть завершённый результат: No'],
+        ['stop', statusHeading + '- Запись идёт: No\n- Есть завершённый результат: Yes\n- Идентификатор захвата: 1\n\n' +
+            '## Записанные шаги (Turbo Gherkin)\nДействий не обнаружено: запись завершена, текст пуст.']
+    ];
+    const authoring = new VanessaRuntimeAuthoring({ generation: 1, supportsRecordingResult: true, isCurrent: () => true,
+        client: async () => 'own-client', formIdentity: async () => 'own-form', request: async (_tool, args) => {
+            const [action, body] = replies.shift() ?? [];
+            assert.equal(args.action, action);
+            return text(body);
+        } });
+    assert.equal(await authoring.stop(await authoring.start()), '');
+    assert.equal(replies.length, 0);
 });
 
 test('settings apply sends an explicit preview, relative path base and optimistic revision', async () => {

@@ -17,6 +17,9 @@ import { ScenarioRelationshipIndex } from '../src/scenarioRelationshipIndex';
 import { findExportScenarioBuildCallers } from '../src/scenarioBuildDependencies';
 import { createProjectDefinitionView } from '../src/projectDefinition';
 import * as vanessaLaunchJson from '../src/vanessaLaunchJson';
+import * as standaloneFeatureLaunch from '../src/standaloneFeatureLaunch';
+import * as projectLibraryRoots from '../src/projectLibraryRoots';
+import * as boundedConcurrency from '../src/boundedConcurrency';
 
 test('refreshing combined run artifacts validates every configured path before writing', async () => {
     const Provider = loadPhaseSwitcherProvider({ fsPath: process.cwd() });
@@ -65,6 +68,7 @@ function loadPhaseSwitcherProvider(workspaceUri: object, dependencies: Record<st
             }
             if (specifier === 'node:crypto') { return require(specifier); }
             if (specifier === './compilerArtifacts') { return compilerArtifacts; }
+            if (specifier === './boundedConcurrency') { return boundedConcurrency; }
             if (specifier === './scenarioRuntimeIdentity') { return runtimeIdentity; }
             if (specifier === './deferredLoader') {
                 return { createDeferredLoader: (factory: () => Promise<unknown>) => factory };
@@ -165,6 +169,33 @@ test('managed Test Manager run keeps authored settings and reports the confirmed
         assert.equal(await provider.runScenarioInVanessaManaged('Own', 'feature', feature, artifact), 'failed');
         assert.equal(launched, 1);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the compiled editor finds the matching combined JSON and rejects stale or ambiguous settings', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-compiled-settings-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const featurePath = path.join(root, 'built.feature'); const jsonPath = path.join(root, 'built.json');
+    const combinedJsonPath = path.join(root, 'built.combined.json');
+    const uri = { scheme: 'file', fsPath: featurePath };
+    fs.writeFileSync(featurePath, 'Feature: Own\nScenario: Own\n    And Delay 1\n');
+    fs.writeFileSync(jsonPath, '{"old":true}');
+    fs.writeFileSync(combinedJsonPath, '\uFEFF{"stoponerror":true}');
+    const Provider = loadPhaseSwitcherProvider({ fsPath: root });
+    const provider = Object.create(Provider.prototype) as Record<string, any>;
+    const artifact = { scenarioKey: 'own', scenarioName: 'Own', featurePath, jsonPath, combinedJsonPath };
+    Object.assign(provider, { t: (text: string) => text, _scenarioBuildArtifacts: new Map([['own', artifact]]),
+        ensureFreshScenarioCatalog: async () => {}, restoreScenarioBuildArtifactsFromDiskIfNeeded: async () => {},
+        normalizeFilePathForComparison: (file: string) => file.toLowerCase(),
+        getScenarioBuildArtifact: (_name: string, key: string) => provider._scenarioBuildArtifacts.get(key) });
+    const captured = await provider.readCompiledVanessaSettings(uri);
+    assert.equal(captured.settings.parameters, '{"stoponerror":true}');
+    assert.equal(captured.isCurrent(), true);
+    fs.writeFileSync(combinedJsonPath, '{"stoponerror":false}');
+    assert.equal(captured.isCurrent(), false);
+    provider._scenarioBuildArtifacts.set('other', { ...artifact, scenarioKey: 'other', combinedJsonPath: undefined });
+    assert.equal(await provider.readCompiledVanessaSettings(uri), undefined);
+    await assert.rejects(provider.readCompiledVanessaSettings(uri, true), /Multiple tests share/u);
+    assert.equal(await provider.readCompiledVanessaSettings({ ...uri, fsPath: path.join(root, 'standalone.feature') }), undefined);
 });
 
 test('Test Manager uses MCP by default while an explicit process setting keeps the compatibility launch', async () => {
@@ -277,13 +308,18 @@ test('managed full launch reuses normal infobase preparation and keeps the autho
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-managed-launch-'));
     try {
         const platform = path.join(root, '1c.exe'); const epf = path.join(root, 'va.epf'); const json = path.join(root, 'own.json');
-        for (const file of [platform, epf]) { fs.writeFileSync(file, ''); }
-        const authored = { ExecuteScenarios: true, CloseSystemOnComplete: true, Custom: 'keep', TestClient: { datatestclients: [{ Name: 'OwnClient' }] } };
+        const feature = path.join(root, 'own.feature');
+        const requestedLibrary = path.join(root, 'exports');
+        const requestedVanessa = path.join(root, 'va52', 'vanessa-automation.epf');
+        fs.mkdirSync(path.dirname(requestedVanessa));
+        for (const file of [platform, epf, requestedVanessa, feature]) { fs.writeFileSync(file, ''); }
+        const authored = { ExecuteScenarios: true, CloseSystemOnComplete: true, Custom: 'keep', instrpath: path.dirname(requestedVanessa),
+            librarycatalogs: ['#SourcesPath/common'], TestClient: { datatestclients: [{ Name: 'OwnClient' }] } };
         fs.writeFileSync(json, JSON.stringify(authored));
         let provisioned = 0; let prepared = 0; let command: string[] = []; let runtime: unknown;
         let appliedLanguage: string | undefined;
         const Provider = loadPhaseSwitcherProvider({ fsPath: root }, {
-            vscode: { EventEmitter: class {}, ProgressLocation: { Notification: 1 }, workspace: { workspaceFolders: [{ uri: { fsPath: root } }],
+            vscode: { EventEmitter: class {}, ProgressLocation: { Notification: 1 }, Uri: { file: (file: string) => ({ toString: () => localFileUri(file) }) }, workspace: { workspaceFolders: [{ uri: { fsPath: root } }],
                 getConfiguration: () => ({ get: (key: string) => key === 'runVanessa.interfaceLanguage' ? 'en' : epf }) },
                 window: { withProgress: async (_options: unknown, work: () => Promise<unknown>) => work() } },
             './oneCPlatform.js': { resolveOneCPlatformForLaunch: async () => ({ clientExePath: platform }), resolveOneCDesignerExePath: () => platform },
@@ -297,12 +333,20 @@ test('managed full launch reuses normal infobase preparation and keeps the autho
                 }
             },
             './infobaseManager.js': { updateManagedInfobaseMetadata: async () => undefined },
-            './vanessaControlLaunch': { managedVanessaCommandParts }
+            './yamlParametersManager.js': { YamlParametersManager: { getInstance: () => ({ loadVanessaEpfPath: async () => epf }) } },
+            './vanessaControlLaunch': { managedVanessaCommandParts }, './standaloneFeatureLaunch.js': standaloneFeatureLaunch,
+            './projectLibraryRoots.js': projectLibraryRoots
         });
         const provider = Object.create(Provider.prototype) as Record<string, any>;
         provider.t = (value: string) => value; provider._context = {};
         provider.resolvePathFromWorkspaceSetting = (value: string) => value;
         provider.ensureSharedStartupInfobaseReady = async () => ({ infobaseDirectory: path.join(root, 'service') });
+        provider.checkProjectLibraries = async (sources: Array<{ uri: string }>, roots: readonly string[], add: (folders: readonly string[]) => Promise<boolean>) => {
+            assert.equal(prepared, 0);
+            assert.equal(sources[0].uri, localFileUri(feature));
+            assert.deepEqual(roots, [path.join(root, 'common')]);
+            return add([requestedLibrary]);
+        };
         provider.prepareVanessaLaunchContext = async () => { prepared++; return { startupInfobasePath: path.join(root, 'service'), scenarioInfobasePath: path.join(root, 'client'), vaParamsJsonPath: json, jsonWasPatched: false }; };
         provider.resolveVanessaDebugClientsForLaunch = () => { throw new Error('Saved Debug clients must not replace authored clients'); };
         provider.writeVanessaManualDebugJson = async (value: any, selected: any) => { runtime = applyVanessaManualDebugOverlay(value, selected); return path.join(root, 'runtime.json'); };
@@ -314,11 +358,12 @@ test('managed full launch reuses normal infobase preparation and keeps the autho
             assert.equal(appliedLanguage, 'en');
             command = args;
         };
-        const result = await provider.runScenarioInVanessaBuiltIn('Own', 'feature', 'own.feature', { scenarioKey: 'own', jsonPath: json }, { mcpPort: 9877 });
+        const result = await provider.runScenarioInVanessaBuiltIn('Own', 'feature', feature, { scenarioKey: 'own', featurePath: feature, jsonPath: json }, { mcpPort: 9877 });
         assert.equal(result, 'started'); assert.equal(prepared, 1); assert.equal(provisioned, 1);
         const params = command[command.indexOf('/C') + 1];
         assert.match(params, /runMcp;mcpPort=9877;/u); assert.match(params, /UseEditor/u); assert.doesNotMatch(params, /StartFeaturePlayer|QuitSystemOnComplete=true/u);
-        assert.deepEqual(runtime, { ...authored, ExecuteScenarios: false, CloseSystemOnComplete: false });
+        assert.equal(command[command.indexOf('/Execute') + 1], requestedVanessa);
+        assert.deepEqual(runtime, { ...authored, librarycatalogs: ['#SourcesPath/common', requestedLibrary], ExecuteScenarios: false, CloseSystemOnComplete: false });
         assert.deepEqual(JSON.parse(fs.readFileSync(json, 'utf8')), authored);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -352,27 +397,33 @@ test('compiler control capture follows the current profile, complete source fold
     assert.equal(captured.configuration.profile.id, 'other', 'the final comparison reloads the active profile');
 });
 
-test('Test Manager attachment search indexes source files for unbuilt scenarios under their stable keys', async () => {
+test('Test Manager attachment search bounds parallel reads and retains stable keys for unbuilt scenarios', async () => {
     const Provider = loadPhaseSwitcherProvider({ fsPath: path.resolve("/workspace") });
     const provider = Object.create(Provider.prototype) as Record<string, any>;
-    const scenarios = ['first', 'second'].map(folder => ({
+    const scenarios = ['first', 'second', ...Array.from({ length: 30 }, (_, index) => `extra-${index}`)].map(folder => ({
         name: 'Duplicate', tabName: 'Smoke', relativePath: folder,
         yamlFileUri: { toString: () => localFileUri(`/workspace/${folder}/scen.yaml`) }
     }));
     provider.getMainScenariosFromCatalog = () => scenarios;
     provider.compiledScenarioFileItem = () => null;
+    let active = 0;
+    let maxActive = 0;
     provider._scenarioFilesService = {
         listAttachmentPaths: async (item: { capturedLocation?: { uri: string } }) => {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise(resolve => setImmediate(resolve));
+            active--;
             if (item.capturedLocation?.uri === localFileUri("/workspace/first/scen.yaml")) { return ['Fixtures/Input.xlsx']; }
             if (item.capturedLocation?.uri === localFileUri("/workspace/second/scen.yaml")) { return ['Other.csv']; }
             return [];
         }
     };
     const result = await provider.buildScenarioAttachmentSearchPaths();
-    assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-        [localFileUri("/workspace/first/scen.yaml")]: ['Fixtures/Input.xlsx'],
-        [localFileUri("/workspace/second/scen.yaml")]: ['Other.csv']
-    });
+    assert.equal(maxActive, 4);
+    assert.equal(Object.keys(result).length, 32);
+    assert.deepEqual([...result[localFileUri("/workspace/first/scen.yaml")]], ['Fixtures/Input.xlsx']);
+    assert.deepEqual([...result[localFileUri("/workspace/second/scen.yaml")]], ['Other.csv']);
 });
 
 test('Test Manager shows its catalog before waiting for runtime artifacts or attachment indexing', async () => {

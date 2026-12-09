@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
-    buildInfobaseConnectionArgument, normalizeInfobaseReference, parseInfobaseConnectionString
+    buildInfobaseConnectionArgument, normalizeInfobaseReference, parseInfobaseConnectionString, readInfobaseConnectionProperties
 } from './oneCInfobaseConnection';
 import { findObjectKeyByAlias, getVanessaParameterAliases, type JsonValue } from './vanessaLaunchJson';
 
@@ -233,11 +233,7 @@ export function getVanessaDebugClientAuthentication(client: Pick<VanessaDebugCli
     let username: string | undefined; let password: string | undefined;
     if (client.username || client.password) { username = client.username; password = client.password; }
     else if (parseInfobaseConnectionString(client.infobase)) {
-        // Consume whole quoted properties so semicolons and doubled quotes in passwords stay intact.
-        const properties = /(?:^|;)\s*([^;=\s]+)\s*=\s*(?:"((?:[^"]|"")*)"|([^;]*))/gu;
-        for (const match of client.infobase.matchAll(properties)) {
-            const key = match[1].toLowerCase();
-            const value = match[2] !== undefined ? match[2].replace(/""/gu, '"') : match[3].trim();
+        for (const [key, value] of readInfobaseConnectionProperties(client.infobase)) {
             if (['usr', 'user', 'username'].includes(key)) { username = value; }
             if (['pwd', 'password'].includes(key)) { password = value; }
         }
@@ -245,11 +241,21 @@ export function getVanessaDebugClientAuthentication(client: Pick<VanessaDebugCli
     return { username, password };
 }
 
+const launchKeyPattern = /(?:[^\s"]+|"(?:[^"]|"")*")+/gu;
+function normalizeVanessaLaunchKeys(parameters: string): string {
+    // /NoSplash is parsed as /N with username oSplash by the platform.
+    return parameters.replace(launchKeyPattern, token => /^\/NoSplash$/iu.test(token) ? '/DisableSplash' : token);
+}
+
+export function vanessaLaunchKeyTokens(parameters: string): string[] {
+    return normalizeVanessaLaunchKeys(parameters).match(launchKeyPattern) ?? [];
+}
+
 function clientLaunchParameters(client: VanessaDebugClient): string {
     const { username, password } = getVanessaDebugClientAuthentication(client);
     const authentication = username !== undefined || password !== undefined
         ? `/N${quoteConnectionValue(username ?? '')} /P${quoteConnectionValue(password ?? '')}` : '';
-    return [authentication, client.additionalParameters].filter(value => !!value.trim()).join(' ');
+    return [authentication, normalizeVanessaLaunchKeys(client.additionalParameters)].filter(value => !!value.trim()).join(' ');
 }
 
 /** Only launch sections are edited; global variables and unrelated custom objects are business data. */

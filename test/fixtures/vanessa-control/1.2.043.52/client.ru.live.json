@@ -1,0 +1,34 @@
+{
+  "form_elements_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Анализ текущей формы\n\n## Элементы формы\n```text\n- Configuration [] {Тестируемое окно клиентского приложения} {Видимость:Да}\n```"
+      }
+    ]
+  },
+  "windows_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "В клиенте тестирования найдено 1 окон:\n   -Configuration\n\n## Окна клиента тестирования с точки зрения ОС (для снятия скриншотов) найдено 1:\n   -Configuration"
+      }
+    ]
+  },
+  "os_windows_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Для снятия скриншотов найдено 1 окон:\n  -Configuration"
+      }
+    ]
+  },
+  "os_screenshot_connected": {
+    "content": [
+      {
+        "type": "text",
+        "text": "# Скриншот клиента тестирования\nСкриншот клиента тестирования сделан успешно.\n## Окна клиента тестирования доступные для снятия скриншота:\n  -Configuration\nСкриншот окна записан в файл: C:\\KOT\\capture.png"
+      }
+    ]
+  }
+}

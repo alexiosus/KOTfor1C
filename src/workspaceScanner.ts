@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import type { TestInfo } from './types';
 import { getScenarioScanRootPath, resolveScenarioScanRootFsPath, resolveProcessScanRootFsPath } from './scenarioScanRoot';
 import { buildScenarioCatalog, type ScenarioCatalog } from './scenarioCatalog';
-import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit } from './boundedConcurrency';
+import { collectTreeWithConcurrencyLimit, mapWithConcurrencyLimit, yieldBackgroundWork } from './boundedConcurrency';
 import { parseTestInfoFromScenarioSource, parseTestSettingsTarget, type ParsedTestSettingsTarget } from './scenarioDescriptor';
 import { loadProjectScenarioMetadata, resolveProjectLibraryRoot } from './projectLibraryMetadata';
 import { assertProjectMetadataSaved, loadSingleProjectScenario } from './projectLibraryIntegration';
@@ -13,8 +13,9 @@ import type { ProjectFileProgress } from './projectLibraryStore';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
-const SCENARIO_READ_CONCURRENCY = 32;
-const SCENARIO_DIRECTORY_CONCURRENCY = 16;
+const SCENARIO_READ_CONCURRENCY = 8;
+const SCENARIO_DIRECTORY_CONCURRENCY = 4;
+const SCAN_YIELD_OPTIONS = { yieldEvery: 1, yieldControl: yieldBackgroundWork };
 
 interface ScenarioScanMetrics {
     readonly directoryReadLatenciesMs: number[];
@@ -138,7 +139,8 @@ async function collectFilesFromScanDirectory(
             }
             return { children, values };
         },
-        () => token?.isCancellationRequested ?? false
+        () => token?.isCancellationRequested ?? false,
+        SCAN_YIELD_OPTIONS
     );
 
     const results = filePaths.map(filePath => buildWorkspaceUriFromFsPath(workspaceRootUri, filePath));
@@ -310,7 +312,8 @@ export async function scanWorkspaceForScenarioCatalog(
             const result = (await readScenarioDefinitions([fileUri], scanDirUri, token, metrics, true, legacySourceTexts, settingsTargets))[0] || null;
             onProgress?.({ label: 'Reading scenario source files…', completed: ++readCount, total: descriptors.length });
             return result;
-        }
+        },
+        SCAN_YIELD_OPTIONS
     );
     const readAndParseMs = Date.now() - startedAt - enumerationMs;
     if (token?.isCancellationRequested) {

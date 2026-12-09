@@ -65,6 +65,16 @@ test('archive notices are preserved and an existing or changed distribution is n
     await assert.rejects(another.install(), /already exists/u); assert.equal(another.requests.length, 0);
 });
 
+test('download installs in a user-selected directory outside the project', async t => {
+    const h = await fixture(t);
+    const destinationFolder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kot-va-destination-')));
+    t.after(() => fs.rm(destinationFolder, { recursive: true, force: true }));
+    const epf = await installVanessaRelease(h.project, h.release, { signal: signal(), fetch: h.fetcher, destinationFolder });
+    assert.equal(epf, path.join(destinationFolder, tag, 'vanessa-automation.epf'));
+    assert.equal(await fs.readFile(epf, 'utf8'), 'EPF');
+    assert.deepEqual(await fs.readdir(h.project), []);
+});
+
 test('checksum failures, unsafe paths and an unavailable license leave no partial installation', async t => {
     for (const failure of ['checksum', 'path', 'license'] as const) {
         const h = await fixture(t, failure === 'path' ? { '../escape.txt': 'not allowed' } : {});

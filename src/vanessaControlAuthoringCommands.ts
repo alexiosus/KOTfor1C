@@ -53,7 +53,11 @@ export function registerVanessaAuthoringCommands(context: vscode.ExtensionContex
         if (working) { void kotUi.showInformationMessage(vscode.l10n.t('A Vanessa request is still in progress.')); return; }
         working = true;
         try { await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t(title) }, work); }
-        catch (error) { void kotUi.showErrorMessage(vscode.l10n.t(error instanceof VanessaAuthoringError ? error.message : 'Vanessa authoring was not confirmed. Refresh the session and retry.')); }
+        catch (error) {
+            const message = error instanceof VanessaAuthoringError ? vscode.l10n.t(error.message)
+                : vscode.l10n.t('Vanessa authoring was not confirmed. Refresh the session and retry.');
+            void kotUi.showErrorMessage(error instanceof VanessaAuthoringError && error.details ? message + '\n\n' + error.details : message);
+        }
         finally { working = false; render(); }
     };
     const insert = async () => {

@@ -18,9 +18,18 @@ export function normalizeVanessaVersion(value: string): string | null {
     return /^\d+\.\d+\.\d+\.\d+$/.test(normalized) ? normalized : null;
 }
 
+export function compareVanessaVersions(left: string, right: string): number {
+    const rightParts = right.split('.').map(Number);
+    for (const [index, part] of left.split('.').map(Number).entries()) {
+        const difference = part - rightParts[index];
+        if (difference) { return difference; }
+    }
+    return 0;
+}
+
 export function extractVanessaVersionFromChangelog(source: string): string | null {
     for (const line of source.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
-        const match = line.match(/^\s*##\s+v?(\d+\.\d+\.\d+\.\d+)\s*$/i);
+        const match = line.match(/^\s*##\s+v?(\d+\.\d+\.\d+\.\d+)(?:\s+\([^()\r\n]*\))?\s*$/i);
         if (match) {
             return match[1];
         }

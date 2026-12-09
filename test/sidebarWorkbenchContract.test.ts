@@ -198,7 +198,7 @@ test('Test Manager reuses Library overflow labels and renders a static selected-
     assert.match(script, /countElement\.className\s*=\s*'phase-test-count kot-tree-count'/u);
     assert.match(read('media/stepLibrarySidebar.js'), /count\.className\s*=\s*'step-count kot-tree-count'/u);
     assert.match(read('media/kotSidebar.css'), /\.kot-tree-count\s*\{[^}]*descriptionForeground[^}]*font-size:\s*11px/isu);
-    assert.match(script, /countElement\.textContent\s*=\s*`\$\{enabledCount\}\/\$\{totalInPhase\}`/u);
+    assert.match(script, /countElement\.textContent\s*=\s*enabledCount \? `\$\{enabledCount\}\/\$\{totalInPhase\}` : String\(totalInPhase\)/u);
     assert.doesNotMatch(stabilizedCss, /\.phase-test-count:hover\s*\{/u);
 });
 
@@ -274,19 +274,23 @@ test('Test Manager uses the leading file icon as the open action without occupyi
     assert.doesNotMatch(actionsMarkup, /openButtonHtml/u);
     assert.ok(actionsMarkup.indexOf('${viewState.runLogButtonHtml}') < actionsMarkup.indexOf('${viewState.progressHtml}'));
     assert.ok(actionsMarkup.indexOf('${viewState.progressHtml}') < actionsMarkup.indexOf('${viewState.runButtonHtml}'));
+    assert.match(actionsMarkup, /class="phase-compiled-indicator"[^\n]*\$\{viewState\.hasRunArtifact \? '' : ' hidden'\}/u);
 
     const openButtonStart = script.indexOf('        const openButtonHtml =');
     const runButtonStart = script.indexOf('        const runButtonHtml =', openButtonStart);
     const openButtonSource = script.slice(openButtonStart, runButtonStart);
     assert.match(openButtonSource, /<button type="button" class="open-scenario-btn scenario-file-icon"/u);
     assert.match(openButtonSource, /aria-label="\$\{escapedIconTitle\}"/u);
-    assert.match(openButtonSource, /codicon-\$\{fileIcon\} open-scenario-icon-idle/u);
-    assert.match(openButtonSource, /codicon-go-to-file open-scenario-icon-action/u);
-    assert.doesNotMatch(openButtonSource, /codicon-edit/u);
+    assert.match(openButtonSource, /codicon \$\{fileIcon\} open-scenario-icon-idle/u);
+    assert.match(script, /const fileIcon = testInfo\.kind === 'process' \? 'codicon-list-ordered' : 'codicon-code'/u);
+    assert.match(script, /runButtonHtml: hasCompiledResources \? '' : runButtonHtml/u);
+    assert.match(script, /renderCompiledScenarioResources\(scenarioKey, runInfo, runButtonHtml\)/u);
+    assert.match(openButtonSource, /'codicon-go-to-file' : 'codicon-edit-code'/u);
 
     const refreshStart = script.indexOf('    function updateVisibleScenarioRunState()');
     const refreshEnd = script.indexOf('\n    function ', refreshStart + 20);
     const refresh = script.slice(refreshStart, refreshEnd);
+    assert.match(refresh, /compiledIndicator\.hidden = !viewState\.hasRunArtifact/u);
     assert.match(
         refresh,
         /syncScenarioActionButton\(label, '\.run-scenario-log-btn', viewState\.runLogButtonHtml, '\.scenario-run-progress, \.run-scenario-btn'\)/u
@@ -324,7 +328,8 @@ test('Library matches compact tree rhythm without persistent click selection', (
     const stepCss = read('media/stepLibrarySidebar.css');
     const compactScript = read('media/stepLibrarySidebar.js');
 
-    assert.match(stepCss, /\.step-row\s*\{[^}]*var\(--step-depth,\s*0\)\s*\*\s*10px/isu);
+    assert.match(stepCss, /\.step-row\s*\{[^}]*var\(--step-depth,\s*0\)\s*\*\s*var\(--kot-tree-indent\)/isu);
+    assert.match(stepCss, /\.step-children::before\s*\{[^}]*var\(--step-depth,\s*0\)\s*\*\s*var\(--kot-tree-indent\)/isu);
     assert.doesNotMatch(
         stepCss,
         /\.step-row\[data-kind="(?:definition|directory|file)"\][^{]*\{[^}]*padding-left/isu
@@ -352,7 +357,7 @@ test('Library definition titles have type icons and preserve compact layout', ()
         compactScript,
         /const nodeIcon = document\.createElement\('span'\);[\s\S]*?row\.appendChild\(nodeIcon\);/u
     );
-    assert.match(compactScript, /process:\s*'list-ordered',\s*mainScenario:\s*'file'/u);
+    assert.match(compactScript, /process:\s*'list-ordered',\s*mainScenario:\s*'code'/u);
     assert.doesNotMatch(compactScript, /node\.kind\s*===\s*'definition'[\s\S]{0,80}corner-down-right/u);
 });
 
@@ -609,24 +614,28 @@ test('compact Infobase menu exposes one configuration update path and nests seco
     assert.match(compactScript, /maintenanceHeading\(loc\.kotHeading\)[\s\S]*maintenanceItem\(loc\.openFormExplorer/u);
 });
 
-test('Test Manager overflow menu starts with create and groups settings with build tools', () => {
+test('the Test Manager settings icon groups secondary commands in the view toolbar', () => {
     const manifest = JSON.parse(read('package.json')) as {
         contributes: {
-            submenus: Array<{ id: string }>;
-            menus: Record<string, Array<{ command?: string; submenu?: string; when?: string }>>;
+            submenus: Array<{ id: string; icon?: string }>;
+            menus: Record<string, Array<{ command?: string; submenu?: string; when?: string; group?: string }>>;
         };
     };
-    const phaseActions = manifest.contributes.menus['view/title']
-        .filter(item => item.when?.includes('view == kotTestToolkit.phaseSwitcherView'))
-        .filter(item => !String((item as { group?: string }).group || '').startsWith('navigation'));
-    assert.deepEqual(phaseActions.map(item => item.command || item.submenu), [
-        'kotTestToolkit.phaseSwitcher.create',
+    const phaseActions = manifest.contributes.menus['view/title'].filter(item => item.when?.includes('view == kotTestToolkit.phaseSwitcherView'));
+    const settings = 'kotTestToolkit.phaseSwitcher.settings';
+    assert.ok(phaseActions.every(item => item.group?.startsWith('navigation')));
+    assert.equal(phaseActions.at(-1)?.submenu, settings);
+    assert.equal(manifest.contributes.submenus.find(item => item.id === settings)?.icon, '$(settings)');
+    assert.deepEqual(manifest.contributes.menus[settings].map(item => item.command || item.submenu), [
         'kotTestToolkit.openSettings',
-        'kotTestToolkit.openYamlParametersManager',
-        'kotTestToolkit.managePlatforms',
+        'kotTestToolkit.phaseSwitcher.create',
         'kotTestToolkit.phaseSwitcher.maintenance',
-        'kotTestToolkit.phaseSwitcher.ai',
-        'kotTestToolkit.vanessaControl.connectionSettings'
+        'kotTestToolkit.phaseSwitcher.ai'
+    ]);
+    assert.deepEqual(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.ai'].map(item => item.command), [
+        'kotTestToolkit.agent.setup',
+        'kotTestToolkit.agent.report',
+        'kotTestToolkit.agent.approveRepair'
     ]);
     assert.deepEqual(
         manifest.contributes.menus['kotTestToolkit.phaseSwitcher.create'].map(item => item.command),

@@ -106,6 +106,28 @@ function harness(sidebar: boolean) {
     return { body, window, elements, messages, shell, get activeElement() { return activeElement; }, focusOptions, receive: (message: unknown) => window.fire('message', { data: message }), runTimers: () => { while (timers.length) { timers.shift()!(); } } };
 }
 
+test('revealing a nested scenario replaces the selection and opens its card with the categories overlay closed', () => {
+    const h = harness(false);
+    const item = { ...snapshot.items[0], id: 'nested-card', kind: 'nestedScenario', sourceGroup: 'nested',
+        featureId: undefined, groupId: undefined, language: undefined, displayText: 'PO.Common.Table.SelectLine' };
+    const data = { ...snapshot, items: [...snapshot.items, item] };
+    h.receive({ command: 'snapshot', snapshot: data });
+    h.elements.get('searchInput')!.value = 'Zulu';
+    h.elements.get('searchInput')!.fire('input');
+    h.runTimers();
+    h.elements.get('categoryToggle')!.click();
+    const details = h.elements.get('detailsContent')!;
+    details.scrollTop = 180;
+    assert.ok(h.shell.classList.contains('categories-open'));
+    h.receive({ command: 'snapshot', snapshot: data, revealItemId: item.id });
+    assert.equal(h.elements.get('searchInput')!.value, '');
+    assert.equal(h.shell.classList.contains('categories-open'), false);
+    assert.ok(h.shell.classList.contains('details-open'));
+    assert.equal(details.scrollTop, 0);
+    assert.equal(text(details.querySelector('h3')!).trim(), item.displayText);
+    assert.equal(h.elements.get('definitionListContent')!.querySelector('[aria-selected="true"]')?.dataset.itemId, item.id);
+});
+
 for (const sidebar of [true, false]) {
     test(`${sidebar ? 'sidebar' : 'full'} Library withholds copy and insertion but routes EPF actions for an uncompiled step`, () => {
         const h = harness(sidebar);
@@ -217,7 +239,7 @@ test('Library labels and icons distinguish a process from a main scenario in sep
     assert.equal(text(process.querySelector('.definition-type')!).trim(), 'Process');
     assert.equal(text(scenario.querySelector('.definition-type')!).trim(), 'Main scenario');
     assert.ok(process.querySelector('.codicon-list-ordered'));
-    assert.ok(scenario.querySelector('.codicon-file'));
+    assert.ok(scenario.querySelector('.codicon-code'));
     const index = StepLibrarySidebarIndex.fromSnapshot(mixed, 'en');
     const nodes = [...index.children('category:main:Sales').nodes, ...index.children('category:process:Sales').nodes];
     assert.equal(nodes.find(node => node.itemId === 'mainScenario#file:///process.yaml')?.definitionType, 'process');
@@ -241,8 +263,8 @@ test('sidebar background refresh keeps the displayed tree and does not flash the
 
 test('every Library definition type has an icon while steps keep syntax highlighting', () => {
     const kinds = [['builtIn', 'builtInStep', 'extensions'], ['user', 'userStep', 'symbol-method'],
-        ['export', 'exportScenario', 'package'], ['nested', 'nestedScenario', 'references'],
-        ['main', 'mainScenario', 'file'], ['standalone', 'standaloneFeature', 'file-code']] as const;
+        ['export', 'exportScenario', 'symbol-method'], ['nested', 'nestedScenario', 'code'],
+        ['main', 'mainScenario', 'code'], ['standalone', 'standaloneFeature', 'file-code']] as const;
     const mixed = { ...snapshot, items: kinds.map(([sourceGroup, kind]) => ({ ...snapshot.items[0], id: sourceGroup,
         sourceGroup, kind, featureId: undefined, categoryPath: [], displayText: 'And ready' })) };
     const full = harness(false); full.receive({ command: 'snapshot', snapshot: mixed, insertionTarget: { available: false } });
@@ -532,7 +554,7 @@ test('full Library uses the sidebar icons for source groups and every category l
         assert.ok(row.querySelector(`.codicon-${icon}`), `${nodeId} uses the sidebar source icon`);
     }
     for (const row of rows.filter(value => Number(value.getAttribute('aria-level')) > 1)) {
-        assert.ok(row.querySelector('.codicon-folder'), `${row.dataset.nodeId} uses the sidebar category icon`);
+        assert.ok(row.querySelector('.codicon-folder-compact, .codicon-folder-opened-compact'), `${row.dataset.nodeId} uses the sidebar category icon`);
         assert.equal(row.querySelector('.tree-node-icon')!.getAttribute('aria-hidden'), 'true');
         assert.ok(row.children.indexOf(row.querySelector('.tree-node-icon')!) < row.children.indexOf(row.querySelector('.tree-label')!));
     }

@@ -82,6 +82,14 @@ export function scanCompilerLines(lines: readonly string[]): CompilerLine[] {
     });
 }
 
+export function stepHasDocString(lines: readonly string[], scanned: readonly CompilerLine[], line: number): boolean {
+    for (let next = line + 1; next < lines.length; next++) {
+        if (!lines[next].trim() || scanned[next].kind === 'comment') { continue; }
+        return scanned[next].kind === 'docString' && /^\s*(?:"""|```)/u.test(lines[next]);
+    }
+    return false;
+}
+
 /** Structural checks only; expressions are evaluated by the external 1C compiler. */
 export function validPreprocessorExpression(expression: string): boolean {
     let quote = '';

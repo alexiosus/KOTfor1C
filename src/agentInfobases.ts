@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { AgentStore } from './agentStore';
 import { AgentWorkspace, agentContains, agentHash, agentFileHash } from './agentWorkspace';
-import type { AgentChange } from './agentRepair';
+import { getAppliedRepair } from './agentRepair';
 import { VANESSA_CLIENT_EXTENSION } from './vanessaControlProvisioning';
 import { buildFileInfobaseConnectionArgument } from './oneCInfobaseConnection';
 import type { RegisterLauncherInfobaseResult } from './infobasePicker';
@@ -58,12 +58,11 @@ export class AgentInfobases {
         if (!request.repairId) { return undefined; }
         if (request.sourceKind !== 'sources' || !source) { throw new Error('Bind a configuration repair to its source directory.'); }
         const repair = await this.store.get(request.repairId);
-        if (repair.kind !== 'repair' || repair.status !== 'completed' || !(repair.request.risks as string[] | undefined)?.includes('configuration')) {
-            throw new Error('Select an applied configuration repair.');
-        }
-        const changes = (repair.request.changes as AgentChange[]).filter(change => agentContains(source, change.path));
+        const applied = getAppliedRepair(repair);
+        if (!applied?.configuration) { throw new Error('Select an applied configuration repair.'); }
+        const changes = applied.files.filter(change => agentContains(source, change.path));
         if (!changes.length) { throw new Error('The repaired configuration sources are outside this installation directory.'); }
-        const deployment = { operationId: id, repairId: repair.id, files: changes.map(change => ({ path: change.path, sha256: agentHash(change.text) })) };
+        const deployment = { operationId: id, repairId: repair.id, files: changes.map(change => ({ path: change.path, sha256: change.after })) };
         await this.assertDeploymentSources(deployment); return deployment;
     }
     private async assertDeploymentSources(deployment: AgentConfigurationDeployment): Promise<void> {
@@ -140,7 +139,7 @@ export class AgentInfobases {
                 const inherited = checkpoint?.result as { sha256?: string; configurationDeployment?: AgentConfigurationDeployment } | undefined;
                 if (inherited?.sha256 && inherited.sha256 !== sourceSha256) { throw new Error('The owned checkpoint checksum changed.'); }
                 infobase = path.join(directory, 'infobase'); await fs.mkdir(infobase);
-                await this.ports.execute(['CREATEINFOBASE', buildFileInfobaseConnectionArgument(infobase, { trailingSemicolon: true }), '/DisableStartupDialogs', '/DisableStartupMessages'], log, false);
+                await this.ports.execute(['CREATEINFOBASE', buildFileInfobaseConnectionArgument(infobase, { trailingSemicolon: true, commandLine: true }), '/DisableStartupDialogs', '/DisableStartupMessages'], log, false);
                 if (kind !== 'empty') {
                     const operation = kind === 'dt' ? ['/RestoreIB', source!] : kind === 'cf' ? ['/LoadCfg', source!, '/UpdateDBCfg'] : ['/LoadConfigFromFiles', source!, '/UpdateDBCfg'];
                     await this.ports.execute(['DESIGNER', '/F', infobase, '/DisableStartupDialogs', '/DisableStartupMessages', ...operation], log, false);

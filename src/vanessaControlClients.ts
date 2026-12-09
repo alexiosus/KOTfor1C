@@ -1,9 +1,9 @@
-import { applyVanessaManualDebugOverlay, getVanessaDebugClientAuthentication, type VanessaDebugClient } from './vanessaDebugClients';
+import { applyVanessaManualDebugOverlay, getVanessaDebugClientAuthentication, vanessaLaunchKeyTokens, type VanessaDebugClient } from './vanessaDebugClients';
 import { normalizeInfobaseConnectionIdentity } from './oneCInfobaseConnection';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 import type { JsonValue } from './vanessaLaunchJson';
 
-export type VanessaClientOperation = 'list' | 'add' | 'edit' | 'connect' | 'disconnect' | 'close';
+export type VanessaClientOperation = 'list' | 'get' | 'add' | 'edit' | 'delete' | 'connect' | 'disconnect' | 'close';
 export interface VanessaClientProfile {
     readonly name: string;
     readonly synonym: string;
@@ -22,8 +22,15 @@ export interface PreparedVanessaClientProfile {
 }
 export interface VanessaRuntimeClientPorts {
     readonly supportsPort?: boolean;
-    request(operation: VanessaClientOperation, fields?: Readonly<Record<string, string | number>>): Promise<unknown>;
+    request(operation: VanessaClientOperation, fields?: Readonly<Record<string, string | number | boolean>>): Promise<unknown>;
     isCurrent?(): boolean;
+}
+
+export const isMaskedVanessaPassword = (value: string) => value === '*****';
+const maskedPasswordClearError = 'Vanessa cannot clear a masked password through MCP. Edit the client profile in Vanessa to clear it.';
+
+export function canDeleteVanessaClientProfile(profile: VanessaClientProfile, count: number): boolean {
+    return !profile.connected && count > 1 && !/^(?:Этот клиент|This client)$/iu.test(profile.name);
 }
 
 export function sameVanessaClientProfile(left: VanessaClientProfile, right: VanessaClientProfile): boolean {
@@ -60,12 +67,12 @@ function clientError(reply?: unknown, secrets: readonly string[] = [], message =
 /** 1C accepts both /N"User" and /N "User"; quoted arguments may themselves contain launch-like text. */
 export function parseVanessaClientLaunchSettings(connection: string, parameters: string) {
     const authentication = getVanessaDebugClientAuthentication({ infobase: connection, username: '', password: '' });
-    const tokens = parameters.match(/(?:[^\s"]+|"(?:[^"]|"")*")+/gu) ?? [];
+    const tokens = vanessaLaunchKeyTokens(parameters);
     const other: string[] = [];
     for (let index = 0; index < tokens.length; index++) {
         const token = tokens[index];
-        const attached = /^\/([NP])(?:"((?:[^"]|"")*)"|([^\s"]+))$/iu.exec(token);
-        const separate = /^\/([NP])$/iu.exec(token);
+        const separate = /^\/(Pwd|[NP])$/iu.exec(token);
+        const attached = separate ? null : /^\/(Pwd|[NP])=?(?:"((?:[^"]|"")*)"|([^\s"]+))$/iu.exec(token);
         let key = attached?.[1]; let value = attached?.[2]?.replace(/""/gu, '"') ?? attached?.[3];
         if (separate && tokens[index + 1] !== undefined && !tokens[index + 1].startsWith('/')) {
             key = separate[1]; const argument = tokens[++index];
@@ -83,7 +90,8 @@ export function matchesVanessaClientSettings(client: VanessaDebugClient, row: Va
     const actual = parseVanessaClientLaunchSettings(row.connection, row.additionalParameters);
     return normalizeInfobaseConnectionIdentity(row.connection) === normalizeInfobaseConnectionIdentity(client.infobase) &&
         row.clientType === fields.client_type && row.computerName.trim().toLocaleLowerCase() === fields.computer_name.trim().toLocaleLowerCase() &&
-        actual.username === expected.username && actual.password === expected.password && actual.additionalParameters === expected.additionalParameters &&
+        actual.username === expected.username && (actual.password === expected.password || isMaskedVanessaPassword(actual.password)) &&
+        actual.additionalParameters === expected.additionalParameters &&
         row.synonym === fields.synonym && (!comparePort || row.port === client.port);
 }
 
@@ -106,18 +114,20 @@ function confirmsClosedClient(reply: unknown, name: string): boolean {
         statuses.length === 1 && statuses[0][1] === 'закрыт успешно';
 }
 
-/** Read the .45/.47 Markdown table by field identity; extra metadata and prose are not data. */
-export function parseVanessaClientProfiles(reply: unknown): readonly VanessaClientProfile[] {
+/** Read Vanessa's Markdown profile tables by field identity. */
+export function parseVanessaClientProfiles(reply: unknown, single = false): readonly VanessaClientProfile[] {
     const invalid = () => new VanessaClientControlError('Unknown Vanessa client profile list. Refresh the session before retrying.');
     const result = record(reply);
     if (result?.isError || !Array.isArray(result?.content) || result.content.length !== 1) { throw invalid(); }
     const content = record(result.content[0]);
     if (content?.type !== 'text' || typeof content.text !== 'string' || content.text.length > 1_000_000) { throw invalid(); }
     const text = content.text.replace(/\r\n/gu, '\n').trim();
-    if (text === '# Список профилей клиентов тестирования\n\nПрофили не настроены. Добавьте профиль на вкладке \'Клиенты тестирования\' в настройках VA.') { return []; }
+    if (!single && text === '# Список профилей клиентов тестирования\n\nПрофили не настроены. Добавьте профиль на вкладке \'Клиенты тестирования\' в настройках VA.') { return []; }
     const sections = text.split(/\n(?=## Профиль: )/u);
-    const count = /^# Список профилей клиентов тестирования\n\nНайдено профилей: ([^\n]+)\s*$/u.exec(sections.shift() ?? '');
-    if (!count || formattedInteger(count[1].trim()) !== sections.length || !sections.length || sections.length > 1_000) { throw invalid(); }
+    const header = sections.shift()?.trim() ?? '';
+    const count = /^# Список профилей клиентов тестирования\n\nНайдено профилей: ([^\n]+)(?:\n\nПароль не показан \(маска \*{5}\)\.[^\n]*)?$/u.exec(header);
+    if (single ? header !== '# Профиль клиента тестирования' || sections.length !== 1
+        : !count || formattedInteger(count[1].trim()) !== sections.length || !sections.length || sections.length > 1_000) { throw invalid(); }
     const keys = ['Имя', 'Синоним', 'Строка подключения', 'Дополнительные параметры', 'Тип клиента', 'Имя компьютера', 'Дескриптор окна', 'PID', 'Статус'];
     const identities = new Map<string, number>();
     return Object.freeze(sections.map((section, index) => {
@@ -158,6 +168,9 @@ export function prepareVanessaClientProfile(client: VanessaDebugClient, supports
     const types: Record<string, string> = { Thin: 'Тонкий', Thick: 'Толстый', Тонкий: 'Тонкий', Толстый: 'Толстый' };
     const fields = { name: String(row.Name), synonym: String(row.Synonym), infobase_path: String(row.PathToInfobase),
         additional_parameters: String(row.AddItionalParameters), client_type: types[String(row.ClientType)], computer_name: String(row.ComputerName) };
+    if (isMaskedVanessaPassword(parseVanessaClientLaunchSettings(fields.infobase_path, fields.additional_parameters).password)) {
+        throw new VanessaClientControlError('Enter the actual password instead of its Vanessa mask.');
+    }
     if (!fields.client_type || Object.values(fields).some(value => /[\r\n|]/u.test(value) || value !== value.trim())) {
         throw new VanessaClientControlError('These client fields cannot be verified through the Vanessa MCP profile format. Use the saved set for a managed launch.');
     }
@@ -170,7 +183,26 @@ export class VanessaRuntimeClients {
 
     async list(): Promise<readonly VanessaClientProfile[]> { return parseVanessaClientProfiles(await this.request('list')); }
 
-    async apply(client: VanessaDebugClient, acknowledgeUnsupportedPort: boolean, expected?: VanessaClientProfile | null): Promise<{ applied: true; unsupportedFields: readonly 'port'[] }> {
+    async get(nameOrSynonym: string): Promise<VanessaClientProfile> {
+        const [profile] = parseVanessaClientProfiles(await this.request('get', { name: nameOrSynonym }), true);
+        if (![profile.name, profile.synonym].some(value => value && value.toLocaleLowerCase() === nameOrSynonym.toLocaleLowerCase())) { throw clientError(); }
+        return profile;
+    }
+
+    async delete(expected: VanessaClientProfile): Promise<void> {
+        const profiles = await this.list();
+        const profile = profiles.find(row => row.name === expected.name);
+        if (!profile || !sameVanessaClientProfile(profile, expected)) { throw new VanessaClientControlError('The Vanessa client profile changed. Refresh the client list.'); }
+        if (!canDeleteVanessaClientProfile(profile, profiles.length)) {
+            throw new VanessaClientControlError('Vanessa only deletes disconnected, non-service profiles when at least two profiles exist.');
+        }
+        await this.request('delete', { name: profile.name, confirm: true });
+        if ((await this.list()).some(row => row.name === profile.name)) { throw clientError(); }
+    }
+
+    async apply(client: VanessaDebugClient, acknowledgeUnsupportedPort: boolean, expected?: VanessaClientProfile | null, clearPassword = false): Promise<{
+        applied: true; unsupportedFields: readonly 'port'[]; passwordVerified?: false
+    }> {
         const prepared = prepareVanessaClientProfile(client, this.ports.supportsPort);
         if (prepared.unsupportedFields.length && !acknowledgeUnsupportedPort) { throw new VanessaClientControlError('Vanessa MCP cannot set or verify the saved client port. Acknowledge applying only supported fields, or use a managed launch.'); }
         const profiles = await this.list();
@@ -182,10 +214,28 @@ export class VanessaRuntimeClients {
             [client.name, client.synonym].filter(Boolean).some(value => value.toLocaleLowerCase() === name.toLocaleLowerCase())))) {
             throw new VanessaClientControlError('Another Vanessa client already uses this name or synonym.');
         }
-        await this.request(existing ? 'edit' : 'add', prepared.fields);
+        const saved = parseVanessaClientLaunchSettings(prepared.fields.infobase_path, prepared.fields.additional_parameters);
+        let fields = prepared.fields;
+        if (existing && !saved.password) {
+            const previous = parseVanessaClientLaunchSettings(existing.connection, existing.additionalParameters);
+            if (isMaskedVanessaPassword(previous.password)) {
+                if (clearPassword || previous.username !== saved.username ||
+                    normalizeInfobaseConnectionIdentity(existing.connection) !== normalizeInfobaseConnectionIdentity(prepared.fields.infobase_path)) {
+                    throw new VanessaClientControlError(maskedPasswordClearError);
+                }
+                fields = { ...prepared.fields, additional_parameters: [saved.username ? `/N"${saved.username.replaceAll('"', '""')}"` : '',
+                    '/P"*****"', saved.additionalParameters].filter(Boolean).join(' ') };
+            } else if (previous.password && !fields.additional_parameters) {
+                // Legacy Vanessa ignores an empty additional_parameters value on edit.
+                fields = { ...prepared.fields, additional_parameters: '/P""' };
+            }
+        }
+        await this.request(existing ? 'edit' : 'add', fields);
         const actual = (await this.list()).find(profile => profile.name === client.name);
         if (!actual || !matchesVanessaClientSettings(client, actual, !!this.ports.supportsPort)) { throw clientError(); }
-        return { applied: true, unsupportedFields: prepared.unsupportedFields };
+        const hidden = isMaskedVanessaPassword(parseVanessaClientLaunchSettings(actual.connection, actual.additionalParameters).password);
+        if (clearPassword && hidden) { throw new VanessaClientControlError(maskedPasswordClearError); }
+        return { applied: true, unsupportedFields: prepared.unsupportedFields, ...(hidden ? { passwordVerified: false as const } : {}) };
     }
 
     async connect(name: string, expected?: VanessaClientProfile): Promise<void> { await this.change('connect', name, expected); }
@@ -210,7 +260,7 @@ export class VanessaRuntimeClients {
         }
     }
 
-    private async request(operation: VanessaClientOperation, fields?: Readonly<Record<string, string | number>>, secrets: readonly string[] = []): Promise<unknown> {
+    private async request(operation: VanessaClientOperation, fields?: Readonly<Record<string, string | number | boolean>>, secrets: readonly string[] = []): Promise<unknown> {
         const assertCurrent = () => { if (this.ports.isCurrent && !this.ports.isCurrent()) { throw new VanessaClientControlError('The Vanessa session changed. Refresh the client list.'); } };
         assertCurrent();
         let result: unknown;

@@ -56,6 +56,23 @@ test('run from a tree group starts at its first executable descendant, never at 
     await assert.rejects(control.run('runFromLine'), /group has no executable steps/u); assert.equal(sent, false);
 });
 
+test('VA .52 runs an exact group or outline data row and rejects branch and example headers', async () => {
+    const text = '# language: en\nFeature: Safe\nScenario: Group\n    * Group\n        And Delay 1\n    If condition Then\n        And Delay 2\n    Else\n        And Delay 3\nScenario Outline: Example\n    And Delay <Seconds>\nExamples:\n    | Seconds |\n    | 0 |\n';
+    let line = 3;
+    const sent: number[] = [];
+    const control = new VanessaFeatureControl({ current: () => ({ ...document(), text, line }), exists: async () => true, save: async () => true,
+        supportsExactRunLines: () => true, execute: async (_mode, _file, row) => { sent.push(row); } });
+    await control.run('runFromLine');
+    line = 13;
+    await control.run('runFromLine');
+    await assert.rejects(control.run('oneStep'), /executable step/u);
+    for (const rejected of [7, 11, 12]) {
+        line = rejected;
+        await assert.rejects(control.run('runFromLine'), /executable step/u);
+    }
+    assert.deepEqual(sent, [4, 14]);
+});
+
 test('cancelled save, changed file/tab and missing path never send a command', async () => {
     for (const mode of ['cancel', 'changed', 'switched', 'missing'] as const) {
         let current = { ...document(), dirty: true }; let sent = 0;

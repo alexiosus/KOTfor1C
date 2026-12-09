@@ -133,6 +133,34 @@ function normalizeDefinitionUri(value: string): string {
     );
 }
 
+export function capturedLocation(value: unknown): ProjectDefinitionLocation | undefined {
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+    const candidate = value as {
+        uri?: unknown;
+        range?: {
+            start?: { line?: unknown; character?: unknown };
+            end?: { line?: unknown; character?: unknown };
+        };
+    };
+    const positions = [candidate.range?.start, candidate.range?.end];
+    if (
+        typeof candidate.uri !== 'string'
+        || candidate.uri.trim().length === 0
+        || positions.some(position =>
+            !position
+            || !Number.isInteger(position.line)
+            || !Number.isInteger(position.character)
+            || Number(position.line) < 0
+            || Number(position.character) < 0
+        )
+    ) {
+        return undefined;
+    }
+    return value as ProjectDefinitionLocation;
+}
+
 /** The local index uses WHATWG file URLs; VS Code also percent-encodes drive colons. */
 export function sameProjectDefinitionSource(left: string | undefined, right: string | undefined): boolean {
     if (!left || !right) { return false; }

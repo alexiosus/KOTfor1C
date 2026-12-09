@@ -138,6 +138,12 @@ export class VersionedStepCatalogClient {
         return this.shareRequest(indexUrl, version, false, signal);
     }
 
+    public async isVersionMissingFromIndex(indexUrl: string, version: string): Promise<boolean> {
+        const url = normalizedIndexUrl(indexUrl);
+        const index = await this.resolveIndex(url, getStepCatalogCachePaths(url, version), false, undefined, false);
+        return index !== null && !Object.hasOwn(index.catalogs, version);
+    }
+
     public async getCachedExactCatalog(
         indexUrl: string,
         version: string
@@ -386,7 +392,8 @@ export class VersionedStepCatalogClient {
         indexUrl: string,
         paths: StepCatalogCachePaths,
         refresh: boolean,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        allowStale = true
     ): Promise<StepCatalogIndex | null> {
         const cached = await this.loadCachedIndex(paths);
         if (
@@ -411,7 +418,7 @@ export class VersionedStepCatalogClient {
                 return cached.index;
             }
             if (response.status !== 200) {
-                return cached?.index ?? null;
+                return allowStale ? cached?.index ?? null : null;
             }
 
             const index = parseStepCatalogIndex(parseJsonBytes(response.body));
@@ -422,7 +429,7 @@ export class VersionedStepCatalogClient {
             } satisfies IndexCacheMetadata));
             return index;
         } catch {
-            return cached?.index ?? null;
+            return allowStale ? cached?.index ?? null : null;
         }
     }
 }

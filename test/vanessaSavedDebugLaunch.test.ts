@@ -35,6 +35,7 @@ function fixture(t: TestContext) {
         EventEmitter: class {}, Uri: { file: (value: string) => ({ fsPath: value, scheme: 'file', toString: () => `file://${value}` }) },
         workspace: {
             workspaceFolders: [{ uri: { fsPath: root } }],
+            getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
             getConfiguration: () => ({ get: (key: string) => key === 'runVanessa.vanessaEpfPath' ? epf : undefined })
         },
         window: {
@@ -75,6 +76,7 @@ function fixture(t: TestContext) {
                 ensureSharedStartupInfobaseMcpReady: async () => undefined
             }; }
             if (name === './infobaseManager.js') { return { updateManagedInfobaseMetadata: async () => undefined }; }
+            if (name === './yamlParametersManager.js') { return { YamlParametersManager: { getInstance: () => ({ loadVanessaEpfPath: async () => epf }) } }; }
             return {};
         }
     });

@@ -1,3 +1,4 @@
+import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
 import type { VanessaFormExplorerSource } from './vanessaControlFormSource';
 import * as fs from 'node:fs';
@@ -11,6 +12,8 @@ import {
     FormExplorerSnapshot,
     parseFormExplorerSnapshotText
 } from './formExplorerTypes';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const DEFAULT_ADAPTER_RUNTIME_STATE_FILE_NAME = 'adapter-runtime-state.json';
 
@@ -29,7 +32,7 @@ export function registerFormExplorerMcpSource(source: EditorFormSource) {
 export async function loadLiveFormExplorerElement(expected: FormExplorerSnapshot, elementPath: string, isCurrent: () => boolean): Promise<FormExplorerSnapshot | undefined> {
     if (expected.source?.adapter !== 'MCP') { return isCurrent() ? expected : undefined; }
     const source = mcpSource;
-    if (!isCurrent() || vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto') === 'snapshot'
+    if (!isCurrent() || workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto') === 'snapshot'
         || !source?.available || !source.completionElement) { return; }
     const snapshot = await source.completionElement(expected, elementPath, isCurrent);
     return source === mcpSource && isCurrent() ? snapshot : undefined;
@@ -126,7 +129,7 @@ async function resolveActualLiveSnapshotPath(): Promise<string | null> {
 }
 
 export async function loadLiveFormExplorerSnapshot(): Promise<LoadedFormExplorerLiveSnapshot | null> {
-    const mode = vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto');
+    const mode = workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>('source', 'auto');
     if (mode === 'mcp' || mode !== 'snapshot' && mcpSource?.available) {
         const source = mcpSource;
         const snapshot = source?.completionSnapshot ? await source.completionSnapshot() : source?.cached();

@@ -27,11 +27,11 @@ test('the group ordering gripper fits before the disclosure without reserving a 
     const handle = root.querySelector('.project-order-drag-handle')!;
     const handleStart = Number.parseFloat(cssValue(handle, 'inset-inline-start')!);
     const handleEnd = handleStart + Number.parseFloat(cssValue(handle, 'width')!);
-    const disclosureStart = Number.parseFloat(cssValue(row, 'padding-inline-start') ?? cssValue(row, 'padding-inline')!);
+    const disclosureStart = Number.parseFloat(cssValue(root.firstChild as HTMLElement, '--test-tree-start')!);
     assert.ok(handleStart >= 0, 'the drag target must be inside the row background and hover area');
     assert.ok(handleEnd <= disclosureStart - 4, 'the drag target must end before the disclosure with a gap');
-    assert.equal(Number.parseFloat(cssValue(root.firstChild as HTMLElement, 'padding-inline-start') ?? '0')
-        + Number.parseFloat(cssValue(row, 'margin-inline-start') ?? '0') + disclosureStart, 22, 'the disclosure keeps its original position in the section');
+    assert.equal(disclosureStart, 22);
+    assert.equal(cssValue(row, 'padding-inline-start'), 'var(--test-tree-disclosure, 22px)');
     assert.equal(cssValue(handle, 'position'), 'absolute');
     assert.equal(cssValue(row, 'grid-template-columns'), '18px 18px minmax(0, 1fr) auto');
 });
@@ -49,10 +49,11 @@ test('nested row backgrounds share the group edge while their content remains in
     assert.equal(cssValue(root.firstChild as HTMLElement, 'padding-inline-start'), '0');
     assert.equal(Number.parseFloat(cssValue(group, 'margin-inline-start') ?? '0'), 0);
     assert.equal(Number.parseFloat(cssValue(item, 'margin-inline-start') ?? '0'), 0);
-    assert.equal(cssValue(item, 'padding-inline-start'), '66px', 'only the contents carry the test hierarchy indentation');
-    assert.equal(cssValue(root.querySelector('.scenario-resource-toggle')!, 'inset-inline-start'), '40px');
-    assert.equal(cssValue(root.querySelector('label .project-order-drag-handle')!, 'inset-inline-start'), '18px');
-    assert.equal(cssValue(root.querySelector('.scenario-resource-row')!, 'padding-inline-start'), 'calc(63px + (var(--resource-depth, 1) * 15px))');
+    assert.equal(cssValue(root.querySelector('.item-container')!, '--test-tree-disclosure'), 'calc(var(--test-tree-start) + var(--kot-tree-indent))');
+    assert.equal(cssValue(item, 'padding-inline-start'), 'calc(var(--test-tree-disclosure) + var(--test-tree-control-width) + var(--test-tree-control-gap))');
+    assert.equal(cssValue(root.querySelector('.scenario-resource-toggle')!, 'inset-inline-start'), 'var(--test-tree-disclosure)');
+    assert.equal(cssValue(root.querySelector('label .project-order-drag-handle')!, 'inset-inline-start'), '4px');
+    assert.equal(cssValue(root.querySelector('.scenario-resource-row')!, 'padding-inline-start'), 'var(--test-tree-disclosure)');
 });
 
 test('clicking the ordering overlay preserves the underlying native disclosure action', () => {
@@ -180,6 +181,31 @@ test('text that fits the label does not acquire a fade or scroll distance', () =
     }
 });
 
+test('feature and scenario labels only make room for actions on hover or keyboard focus', () => {
+    for (const tag of ['div', 'label']) {
+        const row = parse(`<${tag} class="kot-tree-row ${tag === 'label' ? 'checkbox-item standalone-feature-row' : 'scenario-resource-row'}" data-focus-within>
+            <button class="file-icon"></button><span class="kot-tree-label"></span>
+            <span class="scenario-resource-actions ${tag === 'label' ? 'kot-row-actions' : ''}"><button class="run-scenario-btn"></button></span>
+        </${tag}>`).firstChild as HTMLElement;
+        const actions = row.querySelector('.scenario-resource-actions')!;
+        const fileIcon = row.querySelector('.file-icon')!;
+        assert.equal(cssValue(actions, 'display'), 'none', `${tag} after a mouse click and mouseout`);
+        for (const [element, state] of [[row, 'data-hover'], [row, 'data-focus-visible'], [fileIcon, 'data-focus-visible']] as const) {
+            element.setAttribute(state, '');
+            assert.equal(cssValue(actions, 'display'), 'inline-flex', `${tag} ${state}`);
+            element.removeAttribute(state);
+        }
+        if (tag === 'label') {
+            actions.insertAdjacentHTML('afterbegin', '<span class="scenario-run-progress"></span>');
+            assert.equal(cssValue(actions, 'display'), 'inline-flex', 'progress stays visible while a test runs');
+            assert.equal(cssValue(actions.querySelector('button')!, 'display'), 'none', 'progress does not reveal actions');
+        }
+        row.setAttribute('data-hover', '');
+        actions.set_content('');
+        assert.equal(cssValue(actions, 'display'), 'none', `${tag} without a run action`);
+    }
+});
+
 test('real label overflow scrolls past its clipped edge and clears when space grows', () => {
     const h = overflowHarness();
     h.content.scrollWidth = 130;
@@ -192,27 +218,33 @@ test('real label overflow scrolls past its clipped edge and clears when space gr
     assert.equal(h.label.properties.get('--kot-overflow-distance'), '0px');
 });
 
-test('keyboard focus updates label overflow as creation controls reveal and hide', () => {
+test('keyboard focus updates label overflow in both trees as controls reveal and hide', () => {
     const h = overflowHarness();
     const row = new OverflowElement();
     row.labels = [h.label];
     h.label.row = row;
     h.content.scrollWidth = 150;
-    const listeners = new Map<string, (event: { target: OverflowElement }) => void>();
-    const phaseTreeContainer = { addEventListener: (event: string, listener: (event: { target: OverflowElement }) => void) => { listeners.set(event, listener); } };
-    const start = script.indexOf('    if (phaseTreeContainer) {\n        const refreshHoveredScenarioOverflow');
+    const createTree = () => {
+        const listeners = new Map<string, (event: { target: OverflowElement }) => void>();
+        return { listeners, addEventListener: (event: string, listener: (event: { target: OverflowElement }) => void) => listeners.set(event, listener) };
+    };
+    const phaseTreeContainer = createTree();
+    const standaloneFeatureContainer = createTree();
+    const start = script.indexOf('    for (const tree of [phaseTreeContainer, standaloneFeatureContainer]) {');
     const end = script.indexOf('    if (openVanessaBtn instanceof HTMLButtonElement)', start);
     assert.ok(start >= 0 && end > start);
     vm.runInNewContext(script.slice(start, end), {
-        phaseTreeContainer, Element: OverflowElement,
+        phaseTreeContainer, standaloneFeatureContainer, Element: OverflowElement,
         requestAnimationFrame: (callback: () => void) => callback(), updateScenarioLabelOverflowFor: h.update
     });
-    h.label.clientWidth = 135;
-    assert.ok(listeners.has('focusin'), 'keyboard entry into the group schedules overflow refresh');
-    listeners.get('focusin')!({ target: h.label });
-    assert.equal(h.label.classes.has('is-overflowing'), true);
-    h.label.clientWidth = 163;
-    assert.ok(listeners.has('focusout'), 'keyboard exit from the group schedules overflow refresh');
-    listeners.get('focusout')!({ target: h.label });
-    assert.equal(h.label.classes.has('is-overflowing'), false);
+    for (const { listeners } of [phaseTreeContainer, standaloneFeatureContainer]) {
+        h.label.clientWidth = 135;
+        assert.ok(listeners.has('focusin'), 'keyboard entry into the row schedules overflow refresh');
+        listeners.get('focusin')!({ target: h.label });
+        assert.equal(h.label.classes.has('is-overflowing'), true);
+        h.label.clientWidth = 163;
+        assert.ok(listeners.has('focusout'), 'keyboard exit from the row schedules overflow refresh');
+        listeners.get('focusout')!({ target: h.label });
+        assert.equal(h.label.classes.has('is-overflowing'), false);
+    }
 });

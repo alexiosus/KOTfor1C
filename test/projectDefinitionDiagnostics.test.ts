@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import * as realBlockParser from '../src/blockKeywordParser';
 import * as compilerSyntax from '../src/scenarioCompilerSyntax';
 import * as scenarioParameterUtils from '../src/scenarioParameterUtils';
+import { AGENT_REPAIR_DIFF_SCHEME_PREFIX } from '../src/agentRepair';
 
 type DefinitionKind = 'builtInStep' | 'userStep' | 'exportScenario' | 'nestedScenario';
 
@@ -155,6 +156,7 @@ function loadDiagnosticsModule(ignoredDiagnosticCodes: readonly string[] = [], n
         exports: moduleObject.exports,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === './agentRepair') { return { AGENT_REPAIR_DIFF_SCHEME_PREFIX }; }
             if (specifier === 'vscode') {
                 return vscodeApi;
             }
@@ -344,6 +346,49 @@ const fullValidation = {
     includeScenarioSuggestions: true
 };
 
+test('startup validation waits for local definitions before reporting unknown Feature or YAML calls', async () => {
+    for (const document of [featureDocumentWithLine('And I refill TestClient connections table'), documentWithLine('And I refill TestClient connections table')]) {
+        let complete!: (view: object) => void;
+        let started!: () => void;
+        const indexingStarted = new Promise<void>(resolve => { started = resolve; });
+        const ready = new Promise<object>(resolve => { complete = resolve; });
+        const item = definition('exportScenario');
+        let partialViews = 0;
+        const { provider, published } = createProvider({
+            getView: async () => { partialViews++; return { all: [] }; },
+            ensureReady: () => { started(); return ready; },
+            resolve: async () => ({ kind: 'unique', match: match(item) })
+        });
+        const validation = provider.validateDocument(document, fullValidation);
+        await indexingStarted;
+        assert.equal(published.has(document.uri.toString()), false);
+        complete({ all: [item] });
+        await validation;
+        assert.equal(partialViews, 0);
+        assert.equal((published.get(document.uri.toString()) ?? []).some(item => item.code === 'kotTestToolkit.unknownStep'), false);
+    }
+});
+
+test('startup validation discards results when the document changes during indexing', async () => {
+    let complete!: (view: object) => void;
+    let started!: () => void;
+    const indexingStarted = new Promise<void>(resolve => { started = resolve; });
+    const ready = new Promise<object>(resolve => { complete = resolve; });
+    const { provider, published } = createProvider({
+        ensureReady: () => { started(); return ready; },
+        getView: async () => ({ all: [] }),
+        resolve: async () => ({ kind: 'missing' })
+    });
+    const document = featureDocumentWithLine('And missing');
+    const version = document.version;
+    const validation = provider.validateDocument(document, fullValidation, () => document.version !== version);
+    await indexingStarted;
+    document.version++;
+    complete({ all: [] });
+    await validation;
+    assert.equal(published.has(document.uri.toString()), false);
+});
+
 test('native SPPR scripts validate missing call parameters, extra bindings and compiler blocks at feature lines', async () => {
     const nested = { ...definition('nestedScenario'), template: 'Child', parameters: [{ name: 'Required' }] };
     const { provider, published } = createProvider({ getView: async () => ({ all: [nested] }),
@@ -357,6 +402,13 @@ test('native SPPR scripts validate missing call parameters, extra bindings and c
     assert.equal(items.find(item => item.code === 'kotTestToolkit.missingScenarioParameter')?.range.start.line, line);
     assert.equal(items.find(item => item.code === 'kotTestToolkit.extraScenarioParameter')?.range.start.line, line + 1);
     assert.ok(items.some(item => item.code === 'kotTestToolkit.unclosedIf'));
+
+    const scheme = AGENT_REPAIR_DIFF_SCHEME_PREFIX + 'preview';
+    const snapshot = { ...doc, fileName: '/0/scen.feature', uri: { ...doc.uri, scheme,
+        fsPath: '/0/scen.feature', toString: () => `${scheme}:/0/scen.feature?after` } };
+    await provider.validateDocument(snapshot as ReturnType<typeof documentWithLine>, fullValidation);
+    assert.equal(published.has(snapshot.uri.toString()), false);
+    assert.equal((await provider.provideCodeActions(snapshot, new Range(0, 0, 0, 0), { diagnostics: items }, { isCancellationRequested: false })).length, 0);
 });
 
 test('native diagnostics read parameter declarations from adjacent metadata and ignore references in comments', async () => {

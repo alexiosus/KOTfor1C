@@ -1,6 +1,9 @@
+import { kotWorkspace } from './kotInteraction';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 export interface FormExplorerResolvedPaths {
     workspaceRootPath: string | null;
@@ -28,7 +31,7 @@ function normalizeConfiguredPath(rawPath: string): string {
 
 export function resolveFormExplorerPathSetting(settingKey: FormExplorerPathSettingKey): string | null {
     const rawValue = (
-        vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<string>(settingKey)
+        workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<string>(settingKey)
         || ''
     ).trim();
 

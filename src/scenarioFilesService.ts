@@ -214,6 +214,12 @@ export class ScenarioFilesService implements ScenarioFilesDisposable {
         return Object.freeze([...new Set(paths.flat())].sort(compareName));
     }
 
+    invalidateAttachmentPaths(): void {
+        this.attachmentPathLoads.clear();
+        for (const subscription of this.attachmentIndexWatches.values()) { subscription.dispose(); }
+        this.attachmentIndexWatches.clear();
+    }
+
     private attachmentPathsForRoot(root: ResourceRoot, itemId: string): Promise<readonly string[]> {
         const key = this.rootCacheKey(root);
         const current = this.attachmentPathLoads.get(key);

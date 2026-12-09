@@ -57,6 +57,7 @@ function textHarness(count: number) {
         getBoundingClientRect() { events.push(`read:${roots.indexOf(this.parentNode ?? this)}`); return { left: 0, right: this.parentNode ? 200 : 100 }; }
         replaceChildren(child: Element) { this.children = [child]; child.parentNode = this; }
         addEventListener() { /* Captions have no input interaction in this test. */ }
+        hasAttribute() { return false; }
         querySelectorAll(selector: string) { return selector === '.caption' ? roots : []; }
         contains(element: Element) { return roots.includes(element); }
     }

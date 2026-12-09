@@ -14,6 +14,9 @@
     const DRAG_TYPE = 'application/vnd.kot.property-record';
     let state = null;
     let showingFeature = false;
+    let hasCompiledTab = false;
+    let sourceTab = 'properties';
+    let pendingLinkedTab;
     let labels = protocol.DEFAULT_LABELS;
     let status = null;
     let nextId = 0;
@@ -236,6 +239,28 @@
             else { client.action(action, value); }
         }, options);
     }
+    function sourceToolbar(title, kind, options, createAction) {
+        const toolbar = node('header', 'properties-toolbar');
+        const titleRow = node('div', 'properties-title-row');
+        const heading = node('div', 'properties-heading');
+        heading.append(node('h1', '', title));
+        const meta = node('div', 'properties-meta-row');
+        const separator = node('span', 'properties-meta-separator'); separator.setAttribute('aria-hidden', 'true');
+        const status = scrollText(label(options.dirty ? 'unsaved' : 'saved'), `properties-status${options.dirty ? ' is-dirty' : ''}`);
+        status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+        meta.append(node('span', 'properties-kind', label(kind)), separator, status); heading.append(meta); titleRow.append(heading);
+        const actions = node('div', 'properties-actions');
+        const favorite = createAction('favorite', { icon: options.favorite ? 'star-full' : 'star-empty', iconOnly: true,
+            title: label(options.favorite ? 'unfavorite' : 'favorite'), disabled: !options.canFavorite });
+        favorite.setAttribute('aria-pressed', String(!!options.favorite));
+        const pin = createAction('pin', { icon: options.pinned ? 'pinned' : 'pin', iconOnly: true, title: label(options.pinned ? 'unpin' : 'pin') });
+        pin.classList.toggle('is-active', !!options.pinned); pin.setAttribute('aria-pressed', String(!!options.pinned));
+        actions.append(createAction('save', { primary: true, icon: 'save' }));
+        if (options.canCreateSettings) { actions.append(createAction('run', { icon: 'play' })); }
+        actions.append(favorite, createAction('openText', { icon: 'fold', iconOnly: true }), pin);
+        toolbar.append(titleRow, actions);
+        return { toolbar, status };
+    }
     function closeConversions(focus = false) {
         if (!openConversions) { return; }
         const current = openConversions; openConversions = null;
@@ -292,6 +317,10 @@
             return draft && draft.value !== draft.baseValue;
         });
         root.setAttribute('aria-busy', String(pending));
+        if (!pending && pendingLinkedTab) {
+            const request = pendingLinkedTab; pendingLinkedTab = undefined;
+            if (request.sourceUri === state?.source?.uri) { vscode.postMessage(request); }
+        }
         if (status) {
             status.classList.toggle('is-dirty', Boolean(dirty));
             status.children[0].textContent = dirty ? `${label('unsaved')}${pending ? ` · ${label('applying')}` : ''}`
@@ -638,24 +667,10 @@
             updatePending(); return;
         }
         document.title = label('title');
-        const toolbar = node('header', 'properties-toolbar');
-        const titleRow = node('div', 'properties-title-row'); const heading = node('div', 'properties-heading');
-        heading.append(node('h1', '', state.source.model.title));
-        const meta = node('div', 'properties-meta-row');
-        const separator = node('span', 'properties-meta-separator'); separator.setAttribute('aria-hidden', 'true');
-        status = scrollText('', `properties-status${state.dirty ? ' is-dirty' : ''}`); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-        meta.append(node('span', 'properties-kind', label(state.source.model.kind)), separator, status); heading.append(meta);
-        const pin = actionButton('pin', undefined, { icon: state.pinned ? 'pinned' : 'pin', iconOnly: true, title: label(state.pinned ? 'unpin' : 'pin') });
-        pin.classList.toggle('is-active', Boolean(state.pinned)); pin.setAttribute('aria-pressed', String(state.pinned));
-        titleRow.append(heading);
-        const actions = node('div', 'properties-actions');
-        const favorite = actionButton('favorite', undefined, { icon: state.favorite ? 'star-full' : 'star-empty', iconOnly: true, title: label(state.favorite ? 'unfavorite' : 'favorite') });
-        favorite.disabled = !state.canFavorite; favorite.setAttribute('aria-pressed', String(!!state.favorite));
-        actions.append(actionButton('save', undefined, { primary: true, icon: 'save' }));
-        if (state.canCreateSettings) { actions.append(actionButton('run', undefined, { icon: 'play' })); }
-        actions.append(favorite, actionButton('openText', undefined, { icon: 'fold', iconOnly: true }), pin);
-        toolbar.append(titleRow, actions);
-        const children = [toolbar];
+        const kind = state.source.model.kind === 'process' ? 'process' : hasCompiledTab || state.canCreateSettings ? 'spprMainScenario' : 'spprNestedScenario';
+        const headerBar = sourceToolbar(state.source.model.title, kind, state, (action, options) => actionButton(action, undefined, options));
+        status = headerBar.status;
+        const children = [headerBar.toolbar];
         if (state.error) { children.push(errorNode(state.error)); }
         const tabs = node('div', 'properties-tabs'); tabs.setAttribute('role', 'tablist');
         const properties = node('div'); properties.setAttribute('role', 'tabpanel'); properties.id = 'properties-tab-content';
@@ -683,9 +698,10 @@
         const hasSettings = state.settings.length || state.canCreateSettings !== false || state.loading;
         if (hasSettings) { settings.append(settingsSection()); } else if (activeTab === 'testSettings') { activeTab = 'properties'; }
         const tabPanels = { properties, ...(hasSettings ? { testSettings: settings } : {}), files };
-        const tabNames = Object.keys(tabPanels);
+        const tabNames = [...Object.keys(tabPanels), ...(hasCompiledTab ? ['feature'] : [])];
         const tabButtons = [];
         const selectTab = name => {
+            if (name === 'feature') { requestLinkedTab('feature', state.source.uri); return; }
             activeTab = tabNames.includes(name) ? name : 'properties';
             for (const [key, panel] of Object.entries(tabPanels)) { panel.hidden = key !== activeTab; }
             for (const control of tabButtons) {
@@ -695,9 +711,13 @@
             persistViewState();
         };
         for (const name of tabNames) {
-            const control = button(name, () => selectTab(name)); control.setAttribute('role', 'tab');
-            control.id = `${name}-tab`; control.setAttribute('aria-controls', tabPanels[name].id);
-            tabPanels[name].setAttribute('aria-labelledby', control.id);
+            const control = button(name === 'feature' ? 'compiledFeature' : name, () => selectTab(name));
+            control.dataset.action = name; control.setAttribute('role', 'tab');
+            control.id = `${name}-tab`;
+            if (tabPanels[name]) {
+                control.setAttribute('aria-controls', tabPanels[name].id);
+                tabPanels[name].setAttribute('aria-labelledby', control.id);
+            }
             if (name === 'files') { filesCount = node('span', 'properties-tab-count', 0); control.append(filesCount); updateFiles(); }
             control.addEventListener('keydown', event => {
                 if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
@@ -709,7 +729,7 @@
             });
             tabButtons.push(control); tabs.append(control);
         }
-        selectTab(activeTab);
+        selectTab(activeTab === 'feature' ? 'properties' : activeTab);
         children.push(tabs, properties, ...(hasSettings ? [settings] : []), files, node('div', 'properties-footer'));
         root.replaceChildren(...children);
         window.requestAnimationFrame?.(measureTitles);
@@ -720,6 +740,44 @@
             }
         }
         updatePending();
+    }
+    function requestLinkedTab(tab, uri, nextSourceTab = 'properties', sourceAction) {
+        const request = { command: 'switchTestPropertiesTab', tab, sourceUri: uri, ...(sourceAction ? { sourceAction } : {}) };
+        if (tab === 'source') { sourceTab = nextSourceTab; }
+        else {
+            for (const commit of committers.values()) { commit(); }
+            if (client.isPending()) { pendingLinkedTab = request; return; }
+        }
+        vscode.postMessage(request);
+    }
+
+    let linkedFilesCount;
+    function compiledTabNavigation(message, body) {
+        const tabs = node('div', 'properties-tabs');
+        tabs.setAttribute('role', 'tablist');
+        body.id = 'feature-tab-content';
+        body.setAttribute('role', 'tabpanel');
+        body.setAttribute('aria-labelledby', 'feature-tab');
+        const names = ['properties', 'testSettings', 'files', 'feature'];
+        for (const name of names) {
+            const item = button(name === 'feature' ? 'compiledFeature' : name, () => {
+                if (name !== 'feature') { requestLinkedTab('source', message.state.uri, name); }
+            });
+            item.id = name + '-tab';
+            item.tabIndex = name === 'feature' ? 0 : -1;
+            item.setAttribute('role', 'tab'); item.setAttribute('aria-selected', String(name === 'feature'));
+            if (name === 'feature') { item.setAttribute('aria-controls', body.id); }
+            if (name === 'files' && linkedFilesCount !== undefined) { item.append(node('span', 'properties-tab-count', linkedFilesCount)); }
+            item.addEventListener('keydown', event => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { return; }
+                event.preventDefault();
+                const index = names.indexOf(name); const offset = event.key === 'ArrowLeft' ? -1 : 1;
+                const target = event.key === 'Home' ? names[0] : event.key === 'End' ? names.at(-1) : names[(index + offset + names.length) % names.length];
+                if (target !== 'feature') { requestLinkedTab('source', message.state.uri, target); }
+            });
+            tabs.append(item);
+        }
+        return tabs;
     }
     window.addEventListener('message', event => {
         const message = event.data;
@@ -732,11 +790,29 @@
             for (const file of message.files || []) { fileTransferSources.set(file.transferId, message.sourceUri); }
         }
         if (message?.command === 'featureState' && featureView) {
-            if (!showingFeature) { client.setState({ source: null, settings: [], pinned: false, dirty: false, metadata: null, groups: [] }); }
+            if (!showingFeature) {
+                linkedFilesCount = message.linkedSourceUri === state?.source?.uri ? filesCount?.textContent : undefined;
+                client.setState({ source: null, settings: [], pinned: false, dirty: false, metadata: null, groups: [] });
+            }
             showingFeature = true;
-            featureView.accept(message.state, message.acknowledgement); return;
+            labels = message.state.labels || protocol.DEFAULT_LABELS;
+            featureView.accept(message.state, message.acknowledgement, message.linkedTab ? {
+                title: message.linkedSourceTitle,
+                kind: message.linkedSourceKind === 'process' ? 'process' : 'spprMainScenario',
+                ...(message.linkedSourceUri ? { toolbar: (createFeatureAction) => sourceToolbar(message.linkedSourceTitle,
+                    message.linkedSourceKind === 'process' ? 'process' : 'spprMainScenario',
+                    { ...message.linkedSourceState, pinned: message.state.pinned, canCreateSettings: true },
+                    (action, options) => action === 'pin' ? createFeatureAction(action, options)
+                        : button(action, () => requestLinkedTab('source', message.state.uri, 'properties', action), options)).toolbar } : {}),
+                navigation: body => compiledTabNavigation(message, body)
+            } : undefined);
+            return;
         }
-        if (message?.command === 'state') { showingFeature = false; featureView?.clear(); client.setState(message.state, message.acknowledgement !== false); }
+        if (message?.command === 'state') {
+            hasCompiledTab = message.linkedTab === 'source';
+            if (showingFeature) { activeTab = sourceTab; sourceTab = 'properties'; }
+            showingFeature = false; featureView?.clear(); client.setState(message.state, message.acknowledgement !== false);
+        }
         else if (message?.command === 'scenarioPropertiesFiles' && message.sourceUri === state?.source?.uri) {
             filesState = { ...message, paths: Array.isArray(message.paths) ? message.paths.filter(path => typeof path === 'string') : [] }; updateFiles();
         } else if (fileTransfers?.handleMessage(message) && message.command === 'scenarioFileTransferFailed' && message.sourceUri === state?.source?.uri) {

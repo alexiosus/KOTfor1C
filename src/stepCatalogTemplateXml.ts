@@ -16,6 +16,7 @@ import {
     StepTextVariant
 } from './stepCatalog';
 import type { StepCategoryEnrichmentReport } from './stepCatalogCategories';
+import { compareVanessaVersions } from './vanessaVersion';
 
 const SPREADSHEET_NAMESPACE = 'http://v8.1c.ru/8.2/data/spreadsheet';
 const CORE_NAMESPACE = 'http://v8.1c.ru/8.1/data/core';
@@ -162,18 +163,6 @@ function validatePatternPlaceholders(pattern: string, language: 'ru' | 'en'): vo
             );
         }
     }
-}
-
-function compareVersions(left: string, right: string): number {
-    const leftParts = left.split('.').map(Number);
-    const rightParts = right.split('.').map(Number);
-    for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index++) {
-        const difference = (leftParts[index] || 0) - (rightParts[index] || 0);
-        if (difference !== 0) {
-            return difference;
-        }
-    }
-    return 0;
 }
 
 export function parseVanessaStepTemplateXml(xml: string): VanessaTemplateParseResult {
@@ -395,8 +384,8 @@ export async function writeCatalogPublication(
         ? parseStepCatalogIndex(JSON.parse(existingIndexBytes.toString('utf8')))
         : undefined;
     const precedingVersion = Object.keys(existingIndex?.catalogs || {})
-        .filter(version => compareVersions(version, validatedCatalog.vanessaVersion) < 0)
-        .sort(compareVersions)
+        .filter(version => compareVanessaVersions(version, validatedCatalog.vanessaVersion) < 0)
+        .sort(compareVanessaVersions)
         .at(-1);
     if (precedingVersion) {
         const precedingEntry = existingIndex!.catalogs[precedingVersion];

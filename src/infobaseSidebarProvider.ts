@@ -158,7 +158,7 @@ export function createDeferredInfobaseSidebarOperations(
         cached ??= import('./infobaseManager.js').then(manager => Object.freeze({
             vanessaClients: (infobase: ManagedInfobaseRecord) => Promise.resolve(vscode.commands.executeCommand('kotTestToolkit.vanessaControl.clients', infobase.infobasePath)),
             openVanessa: (infobase: ManagedInfobaseRecord) => Promise.resolve(vscode.commands.executeCommand('kotTestToolkit.openVanessaForInfobase', infobase.infobasePath)),
-            createInfobase: () => manager.createInfobaseInteractive(context),
+            createInfobase: () => manager.createOrAddInfobaseInteractive(context),
             openEnterprise: (infobase: ManagedInfobaseRecord) => manager.openInfobaseInEnterprise(context, infobase, {
                 forcePlatformPicker: true
             }),

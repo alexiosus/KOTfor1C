@@ -6,20 +6,27 @@ import type { VanessaControlFailure, VanessaControlSession } from './vanessaCont
 import { acquireVanessaControl } from './vanessaControlLease';
 import { isExecutableYamlControlLine, type VanessaYamlControl } from './vanessaControlYaml';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
+import type { CheckProjectLibraries } from './projectLibraryPreflight';
+import type { VanessaManagedRunSettings } from './vanessaControlManagedRun';
+import type { registerVanessaControl } from './vanessaControlConnection';
+import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnapshot';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
+export type CompiledSettingsCommands = Pick<ReturnType<typeof registerVanessaControl>, 'applyCompiledSettings' | 'prepareCompiledRunSettings'> & {
+    read(uri: vscode.Uri, explicit?: boolean): Promise<{ sourceText: string; settings: VanessaManagedRunSettings; isCurrent(): boolean } | undefined>;
+};
 
 /** Manual feature commands share the attached session; ordinary F5/debug launches stay independent. */
 export function registerVanessaControlCommands(context: vscode.ExtensionContext, session: VanessaControlSession, yamlControl?: VanessaYamlControl,
     ensureConnected: () => Promise<boolean> = async () => true,
     trackRun?: (filePath: string) => (passed: boolean) => Promise<void>,
-    failureHover?: (failure: VanessaControlFailure, document: vscode.TextDocument) => vscode.MarkdownString | undefined): void {
+    failureHover?: (failure: VanessaControlFailure, document: vscode.TextDocument) => vscode.MarkdownString | undefined,
+    checkProjectLibraries?: CheckProjectLibraries, compiledSettings?: CompiledSettingsCommands): void {
     const decoration = new VanessaExecutionHighlighter();
     let reportedFailure: unknown;
-    let executedSource: VanessaFeatureDocument | undefined;
     const texts = new WeakMap<vscode.TextDocument, { version: number; text: string }>();
     const decorated = new WeakMap<vscode.TextEditor, string>();
-    let executable: { uri: string; version: number; line: number; text: string; value: boolean } | undefined;
+    let executable: { uri: string; version: number; line: number; text: string; exact: boolean; value: boolean } | undefined;
     let previousCanStep: boolean | undefined;
     let lastEditor = vscode.window.activeTextEditor;
     const currentEditor = () => {
@@ -46,10 +53,11 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
     const update = () => {
         const source = current();
         const snapshot = session.snapshot;
-        if (source && (executable?.uri !== source.uri || executable.version !== source.version || executable.line !== source.line || executable.text !== source.text)) {
+        const exact = session.supportsExactRunLines === true;
+        if (source && (executable?.uri !== source.uri || executable.version !== source.version || executable.line !== source.line || executable.text !== source.text || executable.exact !== exact)) {
             executable = { uri: source.uri, version: source.version, line: source.line, text: source.text,
-                value: isExecutableFeatureLine(source, source.line) || !!yamlControl &&
-                    (isExecutableYamlControlLine(source) || isExecutableVanessaFragmentLine(source)) };
+                exact, value: isExecutableFeatureLine(source, source.line, exact) || !!yamlControl &&
+                    (isExecutableYamlControlLine(source) || isExecutableVanessaFragmentLine(source) && !isExecutableFeatureLine(source, source.line)) };
         }
         const available = snapshot.status === 'detached' || snapshot.status === 'ready' && !!snapshot.capabilities?.oneStep.supported &&
             !!snapshot.capabilities.editorContent.supported && !!snapshot.capabilities.openFeature.supported;
@@ -80,6 +88,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
         }
     };
     const control = new VanessaFeatureControl({ current,
+        supportsExactRunLines: () => session.supportsExactRunLines,
         exists: async filePath => { try { return (await fs.stat(filePath)).isFile(); } catch { return false; } },
         readText: filePath => fs.readFile(filePath, 'utf8'),
         save: async () => !!await currentEditor()?.document.save(),
@@ -95,7 +104,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                 void kotUi.showInformationMessage(vscode.l10n.t('Manual execution skips preceding steps and preparation. Existing Vanessa variables and test clients are reused.'));
                 void context.workspaceState.update('kotTestToolkit.vanessaControl.preparationNotice', true);
             }
-            executedSource = current();
+            const source = current();
             const generation = session.snapshot.generation;
             const acquire = <T>(work: () => Promise<T>) => mode !== 'runScenario' ? work() : acquireVanessaControl(() => {
                 if (session.snapshot.generation !== generation) { throw new Error(vscode.l10n.t('The Vanessa connection changed. Run the test again.')); }
@@ -107,15 +116,30 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                 title }, async progress => {
                 let subscription: { dispose(): void } | undefined;
                 let finish: ((passed: boolean) => Promise<void>) | undefined;
+                let offerRestore: (() => void) | undefined;
                 let passed = false;
                 try {
+                    const compiled = mode !== 'oneStep' && compiledSettings ? await compiledSettings.read(vscode.Uri.file(filePath)) : undefined;
+                    const sameArtifact = !compiled || !!source && nativeDocumentTextMatchesFileText(source.text, compiled.sourceText);
+                    const isCurrent = () => {
+                        const active = current();
+                        return sameArtifact && !vscode.debug.activeDebugSession && session.snapshot.generation === generation && !!source && active?.uri === source.uri &&
+                            active.text === source.text && !active.dirty && active.line === source.line && (!compiled || compiled.isCurrent());
+                    };
+                    if (!isCurrent()) { throw new Error('The active feature changed. Run the command again.'); }
+                    const preparation = compiled && await compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, filePath, currentEditor()?.viewColumn);
+                    offerRestore = preparation?.offerRestore;
+                    if (preparation?.proceed === false) { return; }
+                    if (source && mode === 'runScenario' && checkProjectLibraries) {
+                        const { checkLiveProjectLibraries } = await import('./projectLibraryPreflight.js');
+                        if (!await checkLiveProjectLibraries(checkProjectLibraries, session,
+                            { uri: source.uri, text: source.text, selectedLines: scenarioLines }, preparation?.applied ? compiled?.settings : undefined)) { return; }
+                    }
+                    if (!isCurrent()) { throw new Error('The test artifact or Vanessa settings changed.'); }
                     const capabilities = session.snapshot.capabilities;
                     if (mode !== 'oneStep' && capabilities?.breakpoints.supported && capabilities.loadFeature.supported &&
                         capabilities.editor.supported && (mode === 'runScenario' ? capabilities.runScenario.supported : capabilities.runCurrent.supported)) {
-                        const source = executedSource;
-                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, () => {
-                            const active = current(); return !!source && active?.uri === source.uri && active.text === source.text && !active.dirty;
-                        }, source?.text));
+                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, isCurrent, source?.text));
                     }
                     let previousMessage: string | undefined;
                     subscription = session.onDidChange(snapshot => {
@@ -123,26 +147,28 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                         const message = counts ? counts.total === undefined ? String(counts.completed) : `${counts.completed} / ${counts.total}` : undefined;
                         if (message && message !== previousMessage) { previousMessage = message; progress.report({ message }); }
                     });
-                    const source = executedSource;
                     if (mode !== 'oneStep') { finish = trackRun?.(filePath); }
-                    await acquire(() => session.run(mode, filePath, line, source?.text, () => {
-                        const active = current(); return !!source && active?.uri === source.uri && active.text === source.text && !active.dirty && active.line === source.line;
-                    }, scenarioLines));
+                    await acquire(() => session.run(mode, filePath, line, source?.text, isCurrent, scenarioLines));
                     const execution = session.snapshot.execution;
                     passed = execution?.status === 'passed';
                     if (execution?.status === 'passed' && execution.nextLineNumber && execution.nextLineNumber < line) {
                         void kotUi.showInformationMessage(vscode.l10n.t('Vanessa selected an earlier line. Automatic loop traversal is unavailable for this runtime; select the next step manually.'));
                     }
                     return execution?.status === 'passed' && !vscode.debug.activeDebugSession ? execution.nextLineNumber : undefined;
-                } finally { await finish?.(passed); subscription?.dispose(); update(); }
+                } finally {
+                    try { await finish?.(passed); }
+                    finally { subscription?.dispose(); offerRestore?.(); update(); }
+                }
             });
         }
     });
+    type ScenarioLocation = Pick<VanessaFeatureDocument, 'line' | 'version'> & { isCurrent?: () => boolean };
     const run = async (mode: VanessaFeatureRunMode, compiled = false, target?: vscode.Uri,
-        scenarioLocation?: Pick<VanessaFeatureDocument, 'line' | 'version'>) => {
+        scenarioLocation?: ScenarioLocation) => {
         try {
             if (target?.scheme) {
-                const editor = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === target.toString());
+                const editor = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === target.toString())
+                    ?? (scenarioLocation ? await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(target), { preview: false }) : undefined);
                 if (!editor) { throw new Error('Open the requested source in a visible text editor.'); }
                 if (vscode.window.activeTextEditor !== editor) {
                     await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn, preserveFocus: false });
@@ -150,7 +176,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                 if (scenarioLocation) {
                     const active = currentEditor();
                     const { line, version } = scenarioLocation;
-                    if (active?.document !== editor.document || active.document.version !== version ||
+                    if (scenarioLocation.isCurrent?.() === false || active?.document !== editor.document || active.document.version !== version ||
                         !Number.isInteger(line) || line < 0 || line >= active.document.lineCount) {
                         throw new Error('The feature changed. Run the action again.');
                     }
@@ -163,7 +189,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
             }
             if (!await ensureConnected()) { return; }
             const active = current();
-            if (!requested || active?.uri !== requested.uri || active.text !== requested.text || active.line !== requested.line) {
+            if (scenarioLocation?.isCurrent?.() === false || !requested || active?.uri !== requested.uri || active.text !== requested.text || active.line !== requested.line) {
                 throw new Error('The active source or selection changed while connecting to Vanessa. Run the command again.');
             }
             if (mode === 'oneStep' && !compiled && isExecutableVanessaFragmentLine(active) && !isExecutableFeatureLine(active, active.line)) {
@@ -177,12 +203,45 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
         }
         catch (error) { void kotUi.showErrorMessage(error instanceof Error ? vscode.l10n.t(error.message) : vscode.l10n.t('Vanessa MCP command failed.')); }
     };
+    const loadFeature = async (target = currentEditor()?.document.uri, stillCurrent?: () => boolean) => {
+        try {
+            if (target?.scheme !== 'file' || !/\.feature$/iu.test(target.fsPath)) { throw new Error('Open a saved feature.'); }
+            const document = await vscode.workspace.openTextDocument(target);
+            const version = document.version;
+            const isCurrent = () => stillCurrent?.() !== false && !document.isClosed && !document.isDirty && document.version === version;
+            if (!isCurrent()) { throw new Error('Save the feature before loading it in Vanessa.'); }
+            if (!await ensureConnected()) { return; }
+            await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Load feature in Vanessa') },
+                () => acquireVanessaControl(() => session.loadSavedFeature(target.fsPath, document.getText(), isCurrent), () => !isCurrent()));
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Vanessa MCP command failed.';
+            const timeout = /^Vanessa MCP request timeout\. Tool: (\w+)\.$/u.exec(message);
+            void kotUi.showErrorMessage(timeout ? vscode.l10n.t('Vanessa MCP request timeout. Tool: {0}.', timeout[1]) : vscode.l10n.t(message));
+        }
+    };
+    const applyCompiledSettings = async (target = currentEditor()?.document.uri, expectedVersion?: number) => {
+        try {
+            if (!compiledSettings || target?.scheme !== 'file' || !/\.feature$/iu.test(target.fsPath)) { throw new Error('Open a saved feature.'); }
+            const document = await vscode.workspace.openTextDocument(target);
+            const version = expectedVersion ?? document.version;
+            const isCurrent = () => !vscode.debug.activeDebugSession && !document.isClosed && !document.isDirty && document.version === version;
+            if (!isCurrent()) { throw new Error('Save the feature before applying its Vanessa settings.'); }
+            const compiled = await compiledSettings.read(target, true);
+            if (!compiled) { throw new Error('The test has no Vanessa launch JSON. Build it or choose launch settings first.'); }
+            if (!isCurrent() || !nativeDocumentTextMatchesFileText(document.getText(), compiled.sourceText)) {
+                throw new Error('The feature changed. Run the action again.');
+            }
+            await compiledSettings.applyCompiledSettings(compiled.settings, () => isCurrent() && compiled.isCurrent(), target.fsPath);
+        } catch (error) { void kotUi.showErrorMessage(error instanceof Error ? vscode.l10n.t(error.message) : vscode.l10n.t('Vanessa MCP command failed.')); }
+    };
     context.subscriptions.push(decoration,
+        vscode.commands.registerCommand('kotTestToolkit.vanessaControl.loadFeature', loadFeature),
+        vscode.commands.registerCommand('kotTestToolkit.vanessaControl.applyCompiledSettings', applyCompiledSettings),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.oneStep', (target?: vscode.Uri) => run('oneStep', false, target)),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.oneCompiledStep', (target?: vscode.Uri) => run('oneStep', true, target)),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.runFromLine', (target?: vscode.Uri) => run('runFromLine', false, target)),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.runScenario',
-            (target?: vscode.Uri, location?: Pick<VanessaFeatureDocument, 'line' | 'version'>) => run('runScenario', false, target, location)),
+            (target?: vscode.Uri, location?: ScenarioLocation) => run('runScenario', false, target, location)),
         session.onDidChange(update), vscode.window.onDidChangeActiveTextEditor(update),
         vscode.window.onDidChangeTextEditorSelection(update), vscode.window.onDidChangeVisibleTextEditors(update),
         vscode.workspace.onDidChangeTextDocument(update), vscode.debug.onDidStartDebugSession(update), vscode.debug.onDidTerminateDebugSession(update));

@@ -95,9 +95,8 @@ export function registerVanessaVariableCommands(context: vscode.ExtensionContext
         }),
         view.onDidChangeVisibility(event => { model.setVisible(event.visible); if (event.visible) { void model.refresh(); } render(); }),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables', () => report(async () => {
-            await vscode.commands.executeCommand('setContext', 'kotTestToolkit.vanessaVariablesVisible', true);
             await vscode.commands.executeCommand(`${VIEW}.focus`);
-            model.setVisible(true); await model.refresh(); render();
+            model.setVisible(view.visible); await model.refresh(); render();
         })),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables.refresh', () => report(() => model.refresh())),
         vscode.commands.registerCommand('kotTestToolkit.vanessaControl.variables.set', (node?: VariableNode) => report(() => write(node))),

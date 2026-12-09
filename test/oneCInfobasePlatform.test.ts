@@ -26,6 +26,7 @@ test('Windows observation recognizes /F and quoted connection strings without re
     const processes = [
         { ExecutablePath: bin + '\\1cv8c.exe', CommandLine: `"${bin}\\1cv8c.exe" ENTERPRISE /F "${base}" /P "private-password"` },
         { ExecutablePath: bin + '\\1cv8.exe', CommandLine: `"${bin}\\1cv8.exe" DESIGNER /IBConnectionString "File=\\"${base}\\";Usr=Service;Pwd=private-password;"` },
+        { ExecutablePath: bin + '\\1cv8.exe', CommandLine: `"${bin}\\1cv8.exe" DESIGNER /IBConnectionString "File='${base}';Usr=Service;Pwd=private-password;"` },
         { ExecutablePath: bin + '\\1cv8c.exe', CommandLine: `"${bin}\\1cv8c.exe" ENTERPRISE /f"${base}\\\\" /C "ignored"` },
         { ExecutablePath: bin + '\\1cv8c.exe', CommandLine: `"${bin}\\1cv8c.exe" ENTERPRISE /F C:\\different /C "/F ${base}"` },
         { ExecutablePath: bin + '\\1cv8c.exe', CommandLine: `"${bin}\\1cv8c.exe" ENTERPRISE /IBConnectionString "Srvr=server;Ref=base;Pwd=private-password;"` }
@@ -34,8 +35,7 @@ test('Windows observation recognizes /F and quoted connection strings without re
     const fakeCim = `function Get-CimInstance { [CmdletBinding()] param([Parameter(Position=0)][string]$ClassName, [string]$Filter) $kotFakeProcesses = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json; foreach ($kotFakeProcess in $kotFakeProcesses) { $kotFakeProcess } }\n`;
     const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', fakeCim + runningOneCInfobasePlatformScript], { windowsHide: true, timeout: 10000 });
     const records = JSON.parse(stdout);
-    assert.equal(records.length, 4, JSON.stringify(records)); assert.equal(records[0].infobaseDirectory, base); assert.equal(records[1].infobaseDirectory, base);
-    assert.equal(records[2].infobaseDirectory, base + '\\'); assert.equal(records[3].infobaseDirectory, 'C:\\different');
+    assert.deepEqual(records.map((row: { infobaseDirectory: string }) => row.infobaseDirectory), [base, base, base, base + '\\', 'C:\\different']);
     assert.ok(!stdout.includes('private-password')); assert.ok(!stdout.includes('CommandLine'));
     assert.equal(parseRunningOneCInfobasePlatform(stdout, base), bin + '\\1cv8c.exe');
 });

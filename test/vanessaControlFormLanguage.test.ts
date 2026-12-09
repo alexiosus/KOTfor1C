@@ -22,3 +22,17 @@ test('a Windows path ending in a backslash is a literal argument, including befo
     const text = 'И я ввожу "C:\\tmp\\" в поле "Own"';
     assert.equal(api.translateVanessaFormSteps(text, steps, 'en').text, 'And I input "C:\\tmp\\" in the field named "Own"');
 });
+
+test('editor translation keeps line endings, compiler and outline arguments, and docstring payloads', () => {
+    const clipboard: BuiltInStepDefinition = { id: 'clipboard',
+        en: { pattern: 'And I place "%1 Line" text to the clipboard', description: '' },
+        ru: { pattern: 'И я помещаю в буфер обмена строку "%1 Текст"', description: '' } };
+    const source = [
+        'И я ввожу [Amount] в поле <Field>', 'И я ввожу [Amount] в поле <Field>', '  | [Amount] |',
+        'И я помещаю в буфер обмена строку', '  """', '  #IF [Amount] >= 10', 'И я ввожу "literal" в поле "literal"', '  """', 'И свой шаг'
+    ].join('\r\n');
+    const translated = api.translateVanessaFormSteps(source, [...steps, clipboard], 'en', { start: 1, end: 8 });
+    assert.equal(translated.text, source.replace('И я ввожу [Amount] в поле <Field>\r\n  |', 'And I input [Amount] in the field named <Field>\r\n  |')
+        .replace('И я помещаю в буфер обмена строку', 'And I place text to the clipboard'));
+    assert.equal(translated.untranslated, 1);
+});

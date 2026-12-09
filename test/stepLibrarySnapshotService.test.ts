@@ -70,6 +70,39 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
     return { promise, resolve };
 }
 
+test('attachment indexing limits concurrent requests across a large Library snapshot', async () => {
+    const resolverChanges = new EventHub<unknown>();
+    const scenarioChanges = new EventHub<ScenarioCatalog | null>();
+    const scenarios = Array.from({ length: 40 }, (_, index) => {
+        const item = mainScenarioCatalog().all[0];
+        const target = `file:///workspace/${index}/meta.yaml`;
+        return { ...item, name: `Scenario ${index}`, yamlFileUri: { toString: () => target } as TestInfo['yamlFileUri'] };
+    });
+    const catalog: ScenarioCatalog = { all: scenarios, byName: new Map(), byUri: new Map(), primaryByName: new Map() };
+    const service = new StepLibrarySnapshotService({
+        resolver: { ensureReady: async () => view('stable'), onDidChangeView: resolverChanges.event },
+        scenarios: { getScenarioCatalog: () => catalog, onDidUpdateScenarioCatalog: scenarioChanges.event }
+    });
+    let active = 0;
+    let maxActive = 0;
+    service.attachScenarioFilesService({
+        listAttachmentPaths: async () => {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise(resolve => setImmediate(resolve));
+            active--;
+            return ['Data.csv'];
+        },
+        onDidInvalidate: new EventHub<unknown>().event
+    });
+    try {
+        const snapshot = await service.ensureReady();
+        assert.equal(maxActive, 4);
+        assert.equal(snapshot.items.length, 40);
+        assert.ok(snapshot.items.every(item => item.attachmentPaths?.[0] === 'Data.csv'));
+    } finally { service.dispose(); }
+});
+
 test('shared snapshots search authored attachments without a build and refresh after file invalidation', async () => {
     const resolverChanges = new EventHub<unknown>();
     const scenarioChanges = new EventHub<ScenarioCatalog | null>();

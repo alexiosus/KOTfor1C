@@ -79,7 +79,7 @@ select:focus-visible,
 
 .library-toolbar {
     display: grid;
-    grid-template-columns: minmax(220px, 1fr) auto auto auto auto;
+    grid-template-columns: minmax(220px, 1fr) repeat(5, auto);
     gap: 8px;
     align-items: center;
     padding: 8px;
@@ -277,10 +277,11 @@ select:focus-visible,
 .tree-item {
     display: flex;
     width: 100%;
-    min-height: 27px;
+    min-height: var(--kot-sidebar-row-height);
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     padding: 2px 5px;
+    padding-inline-start: calc(5px + var(--category-depth, 0) * var(--kot-tree-indent));
     border: 1px solid transparent;
     border-radius: 2px;
     color: var(--vscode-foreground);
@@ -307,8 +308,8 @@ select:focus-visible,
 
 .tree-chevron {
     display: inline-flex;
-    width: 12px;
-    flex: 0 0 12px;
+    width: 18px;
+    flex: 0 0 18px;
     align-items: center;
     justify-content: center;
     color: var(--vscode-descriptionForeground);
@@ -340,7 +341,6 @@ select:focus-visible,
 }
 
 .tree-children {
-    margin-left: 14px;
     overflow: hidden;
     max-height: 0;
     opacity: 0;
@@ -509,7 +509,7 @@ select:focus-visible,
 
 .definition-resource-disclosure,
 .scenario-resource-disclosure {
-    font-size: 12px !important;
+    font-size: var(--kot-sidebar-disclosure-size) !important;
     line-height: 1;
     text-align: center;
 }
@@ -560,7 +560,7 @@ select:focus-visible,
     min-height: 28px;
     align-items: center;
     gap: 4px;
-    padding: 2px 6px 2px calc(6px + var(--resource-depth, 0) * 16px);
+    padding: 2px 6px 2px calc(14px + var(--resource-depth, 0) * var(--kot-tree-indent));
     border: 1px solid transparent;
     border-radius: 3px;
     color: var(--vscode-foreground);
@@ -654,7 +654,7 @@ select:focus-visible,
 
 .scenario-resource-empty {
     min-height: 28px;
-    padding: 5px 6px 5px calc(44px + var(--resource-depth, 0) * 16px);
+    padding: 5px 6px 5px calc(44px + var(--resource-depth, 0) * var(--kot-tree-indent));
     color: var(--vscode-descriptionForeground);
     font-style: italic;
 }
@@ -846,7 +846,7 @@ select:focus-visible,
     max-width: 100%;
     min-width: 0;
     overflow: hidden;
-    padding-inline-start: calc(4px + var(--resource-depth, 0) * 16px);
+    padding-inline-start: calc(4px + var(--resource-depth, 0) * var(--kot-tree-indent));
 }
 
 .details-resource-row.is-openable {
@@ -991,7 +991,7 @@ select:focus-visible,
 
 @media (max-width: 900px) {
     .library-toolbar {
-        grid-template-columns: auto minmax(160px, 1fr) auto auto auto;
+        grid-template-columns: auto minmax(160px, 1fr) repeat(5, auto);
     }
 
     .mobile-only {
@@ -1026,7 +1026,7 @@ select:focus-visible,
 
 @media (max-width: 650px) {
     .library-toolbar {
-        grid-template-columns: auto minmax(120px, 1fr) auto;
+        grid-template-columns: auto minmax(80px, 1fr) repeat(3, auto);
     }
 
     .library-toolbar select {
@@ -1108,3 +1108,17 @@ select:focus-visible,
     gap: 6px;
     margin-bottom: 18px;
 }
+
+.tree-children, .scenario-resource-tree, .scenario-resource-children, .details-resource-children { position: relative; }
+.tree-children::before, .scenario-resource-tree::before, .scenario-resource-children::before, .details-resource-children::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    border-inline-start: 1px solid var(--kot-tree-guide-color);
+    pointer-events: none;
+    z-index: 1;
+}
+.tree-children::before { inset-inline-start: calc(15px + var(--category-depth, 0) * var(--kot-tree-indent)); }
+.scenario-resource-tree::before { inset-inline-start: 15px; }
+.scenario-resource-children::before { inset-inline-start: calc(24px + var(--resource-depth, 0) * var(--kot-tree-indent)); }
+.details-resource-children::before { inset-inline-start: calc(14px + var(--resource-depth, 0) * var(--kot-tree-indent)); }

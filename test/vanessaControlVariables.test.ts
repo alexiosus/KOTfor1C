@@ -17,6 +17,7 @@ test('runtime variables preserve scope and textual representations without inven
         { scope: 'global', name: 'Same', representation: 'да' }
     ]);
     assert.deepEqual(parseVanessaVariables(reply('# Переменные контекста\n\n## Контекст ($var$)\n\n## Сохраняемый контекст ($$var$$)\nПеременных нет.')), []);
+    assert.deepEqual(parseVanessaVariables(reply('# Переменные контекста\n\n## Контекст ($var$)\n\n## Сохраняемый контекст ($$var$$)\nThere are no variables.')), []);
     assert.deepEqual(parseVanessaVariables(reply('# Переменные контекста\n\nПеременных нет.')), [], 'an uninitialized context is a known empty formatter response');
     for (const text of [listing + '\nother text', listing + '\n- `Same` = duplicate', listing.replace('## Контекст ($var$)', '## Unknown'),
         listing.replace('42', 'value\nwith a new line'), '# Переменные контекста']) {

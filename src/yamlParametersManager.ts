@@ -1,4 +1,5 @@
-import { kotWindow } from './kotInteraction';
+import { kotWindow, kotWorkspace, configureKotProfileSettings, normalizeKotProfileValues, publishKotProfileSettings,
+    isVanessaLibraryCatalogParameter, vanessaEpfSetting, vanessaLibrariesSetting } from './kotInteraction';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -9,10 +10,15 @@ import { updateScenarioScanRoot, updateProcessScanRoot, getScenarioScanRootPath 
 import { getDefaultModelDbSettingsValue } from './etalonBases';
 import { applyCompilerProfileDefaults, getDefaultAdditionalVanessaParameters } from './yamlParameterDefaults';
 import type { AdditionalParameterValueKind } from './vanessaLaunchJson';
-import { collectCompilerBuildValueIssues, getCompilerBuildValueHint, type CompilerBuildValueHint } from './compilerBuildValueValidation';
+import type { DriveLaunchModes } from './driveLaunchVariables';
+import type { KotSettingsModel, SettingsDefinition } from './kotSettingsModel';
+import type { VanessaParametersSession } from './vanessaControlSettingsCommands';
+import { collectCompilerBuildValueIssues, getCompilerBuildParameterLabel, getCompilerBuildValueHint, type CompilerBuildValueHint } from './compilerBuildValueValidation';
 import { formatPickedParameterPath, getBuildParameterPathField, getParameterPathField, mergePickedParameterPaths, type ParameterPathField } from './yamlParameterPaths';
 import {
     compilerCreatesLaunchJson,
+    findCompilerBuildParameter,
+    getEffectiveCompilerLibraries,
     getCompilerBuildParameterValue,
     getEffectiveLaunchInfobase,
     getEffectiveVanessaFolder,
@@ -27,11 +33,13 @@ import {
 import {
     createActiveYamlParametersProfileSnapshot,
     getActiveYamlParametersProfileChange,
+    normalizeProfileGlobalVariables,
     type ActiveYamlParametersProfile,
     type ActiveYamlParametersProfileChangeEvent
 } from './activeYamlParametersProfile';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 export type {
     ActiveYamlParametersProfile,
@@ -54,6 +62,7 @@ export interface AdditionalVanessaParameter {
 }
 
 export interface GlobalVanessaVariable {
+    jsonValue?: boolean;
     key: string;
     value: string;
     overrideExisting: boolean;
@@ -71,12 +80,16 @@ export interface YamlParametersProfilesSummary {
 
 interface BuildParameterDefinition extends Partial<CompilerBuildValueHint> {
     key: string;
+    displayName?: string;
+    detectedInCompiler?: boolean;
     description: string;
     fixed?: boolean;
     pathField?: ParameterPathField;
 }
 
 interface YamlParametersProfile {
+    overrideVanessaFolder?: boolean;
+    settings?: Record<string, unknown>;
     id: string;
     name: string;
     buildParameters: YamlParameter[];
@@ -104,6 +117,8 @@ const DEFAULT_YAML_PARAMETERS_PROFILE_ID = 'default';
 const DEFAULT_YAML_PARAMETERS_PROFILE_NAME = 'Default';
 
 export class YamlParametersManager {
+    private createVanessaSession?: (panel: vscode.WebviewPanel) => VanessaParametersSession;
+    public bindVanessaParametersSession(factory: (panel: vscode.WebviewPanel) => VanessaParametersSession): void { this.createVanessaSession = factory; }
     private static instance: YamlParametersManager;
     private _extensionUri: vscode.Uri;
     private _context: vscode.ExtensionContext;
@@ -114,6 +129,7 @@ export class YamlParametersManager {
     private readonly storageKey: string;
     private readonly projectRoot: string | undefined;
     private projectSeed: Promise<string | undefined> | undefined;
+    private profileDefinitions?: ReadonlyMap<string, SettingsDefinition>;
     private parametersPanel: vscode.WebviewPanel | undefined;
     private readonly activeProfileChangeEmitter = new vscode.EventEmitter<ActiveYamlParametersProfileChangeEvent>();
     public readonly onDidChangeActiveProfile = this.activeProfileChangeEmitter.event;
@@ -134,7 +150,7 @@ export class YamlParametersManager {
      * Загружает настройки локализации
      */
     private async loadLocalizationBundleIfNeeded(): Promise<void> {
-        const cfg = vscode.workspace.getConfiguration('kotTestToolkit.localization');
+        const cfg = workspaceSettings.getConfiguration('kotTestToolkit.localization');
         const override = (cfg.get<string>('languageOverride') as 'System' | 'English' | 'Русский') || 'System';
         this._langOverride = override;
         if (override === 'Русский') {
@@ -188,7 +204,7 @@ export class YamlParametersManager {
      */
     public getDefaultParameters(): YamlParameter[] {
         // Получаем BuildPath из настроек
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const buildPath = config.get<string>('runtime.directory') || '.vscode/kot-runtime';
         return applyCompilerProfileDefaults([
             { key: 'ScenarioFolder', value: getScenarioScanRootPath() },
@@ -204,10 +220,71 @@ export class YamlParametersManager {
         return normalizeVanessaFolderValue(rawValue);
     }
 
-    private getDefaultVanessaFolderValue(): string {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+    private getDefaultVanessaFolderValue(resource = vscode.workspace.workspaceFolders?.[0]?.uri): string {
+        const config = vscode.workspace.getConfiguration('kotTestToolkit', resource);
         const configuredVanessaEpfPath = (config.get<string>('runVanessa.vanessaEpfPath') || '').trim();
         return this.normalizeVanessaFolderValue(configuredVanessaEpfPath);
+    }
+
+    private getSharedVanessaEpfPath(resource = vscode.workspace.workspaceFolders?.[0]?.uri): string | undefined {
+        const config = vscode.workspace.getConfiguration('kotTestToolkit', resource);
+        const key = 'runVanessa.vanessaEpfPath';
+        const scope = config.inspect?.<string>(key);
+        if (scope && scope.workspaceFolderValue === undefined && scope.workspaceValue === undefined && scope.globalValue === undefined) { return undefined; }
+        return config.get<string>(key)?.trim() || undefined;
+    }
+
+    private getSharedLibraryDirectories(resource = vscode.workspace.workspaceFolders?.[0]?.uri): string {
+        const directories = vscode.workspace.getConfiguration('kotTestToolkit', resource).get<unknown>('runVanessa.libraryDirectories');
+        return Array.isArray(directories) ? directories.filter((item): item is string => typeof item === 'string')
+            .map(item => item.trim()).filter(Boolean).join('|') : '';
+    }
+
+    private isSpprEnabled(): boolean {
+        return workspaceSettings.getConfiguration('kotTestToolkit', vscode.workspace.workspaceFolders?.[0]?.uri).get('project.spprEnabled', true);
+    }
+
+    private withProjectDefaults(parameters: YamlParameter[], resource = vscode.workspace.workspaceFolders?.[0]?.uri, override = false,
+        settings?: Readonly<Record<string, unknown>>): YamlParameter[] {
+        const libraryRow = findCompilerBuildParameter(parameters, 'Libraries', 'VanessaLibraries');
+        const ownedLibraries = settings?.[vanessaLibrariesSetting];
+        const defaultLibraries = Array.isArray(ownedLibraries) ? ownedLibraries.join('|')
+            : libraryRow?.value.trim() ? undefined : this.getSharedLibraryDirectories(resource) || undefined;
+        if (defaultLibraries !== undefined) {
+            parameters = libraryRow ? parameters.map(row => row === libraryRow ? { ...row, value: defaultLibraries } : row)
+                : [...parameters, { key: 'Libraries', value: defaultLibraries }];
+        }
+        const ownedVanessa = settings?.[vanessaEpfSetting];
+        if (typeof ownedVanessa === 'string') {
+            return parameters.map(row => row.key === 'VanessaFolder' ? { ...row, value: normalizeVanessaFolderValue(ownedVanessa) } : row);
+        }
+        if (override) { return parameters; }
+        const shared = this.getSharedVanessaEpfPath(resource);
+        if (shared === undefined && getEffectiveVanessaFolder(parameters)) { return parameters; }
+        const folder = shared === undefined ? this.getDefaultVanessaFolderValue(resource) : normalizeVanessaFolderValue(shared);
+        return parameters.map(row => row.key === 'VanessaFolder' ? { ...row, value: folder } : row);
+    }
+
+    private hasStoredVanessaOverride(parameters: readonly YamlParameter[]): boolean {
+        const folder = getEffectiveVanessaFolder(parameters);
+        return !!folder && folder !== this.getDefaultVanessaFolderValue();
+    }
+
+    private hasEditedVanessaOverride(profile: YamlParametersProfile, parameters: readonly YamlParameter[]): boolean {
+        return profile.overrideVanessaFolder === true || (!!findCompilerBuildParameter(parameters, 'VanessaFolder', 'VanessaPath', 'VanessaDir')
+            && getEffectiveVanessaFolder(parameters) !== getEffectiveVanessaFolder(profile.buildParameters));
+    }
+
+    public async loadVanessaEpfPath(resource = vscode.workspace.workspaceFolders?.[0]?.uri): Promise<string> {
+        const profile = this.getActiveProfileFromState(await this.loadParametersState());
+        const owned = profile.settings?.[vanessaEpfSetting];
+        if (typeof owned === 'string') { return owned; }
+        const shared = this.getSharedVanessaEpfPath(resource);
+        if (shared !== undefined && !profile.overrideVanessaFolder) { return shared; }
+        const folder = getEffectiveVanessaFolder(profile.buildParameters);
+        if (folder) { return (folder.includes('\\') ? path.win32 : path).join(folder, 'vanessa-automation.epf'); }
+        if (profile.overrideVanessaFolder) { return ''; }
+        return (vscode.workspace.getConfiguration('kotTestToolkit', resource).get<string>('runVanessa.vanessaEpfPath', '') || '').trim();
     }
 
     private normalizeBuildParameterKey(key: string): string {
@@ -221,6 +298,7 @@ export class YamlParametersManager {
         return {
             id,
             name,
+            overrideVanessaFolder: false,
             buildParameters: this.normalizeBuildParametersForUi(this.getDefaultParameters()),
             additionalVanessaParameters: getDefaultAdditionalVanessaParameters(),
             globalVanessaVariables: []
@@ -240,6 +318,8 @@ export class YamlParametersManager {
         return {
             id: overrides.id ?? profile.id,
             name: overrides.name ?? profile.name,
+            ...(profile.settings || overrides.settings ? { settings: { ...profile.settings, ...overrides.settings } } : {}),
+            overrideVanessaFolder: overrides.overrideVanessaFolder ?? profile.overrideVanessaFolder,
             buildParameters: this.normalizeBuildParametersForUi(
                 (overrides.buildParameters ?? profile.buildParameters).map(item => ({ ...item }))
             ),
@@ -275,13 +355,19 @@ export class YamlParametersManager {
 
         const source = raw as Partial<YamlParametersProfile>;
         const buildParameters = this.normalizeParameters(source.buildParameters);
+        const settings = source.settings && normalizeKotProfileValues(source.settings);
+        const additional = this.normalizeAdditionalVanessaParameters(source.additionalVanessaParameters);
         return {
             id: this.normalizeProfileId(source.id, fallbackIndex),
             name: this.normalizeProfileName(source.name, fallbackIndex),
+            ...(settings ? { settings } : {}),
+            overrideVanessaFolder: typeof source.overrideVanessaFolder === 'boolean' ? source.overrideVanessaFolder
+                : this.hasStoredVanessaOverride(buildParameters),
             buildParameters: this.normalizeBuildParametersForUi(
                 buildParameters.length > 0 ? buildParameters : this.getDefaultParameters(), upgradeDefaults
             ),
-            additionalVanessaParameters: this.normalizeAdditionalVanessaParameters(source.additionalVanessaParameters),
+            additionalVanessaParameters: settings && Object.hasOwn(settings, vanessaLibrariesSetting)
+                ? additional.filter(row => !isVanessaLibraryCatalogParameter(row.key)) : additional,
             globalVanessaVariables: this.normalizeGlobalVanessaVariables(source.globalVanessaVariables)
         };
     }
@@ -324,10 +410,99 @@ export class YamlParametersManager {
         return activeProfile ?? state.profiles[0] ?? this.createDefaultProfile();
     }
 
+    private getVisibleProfileSettings(profile: YamlParametersProfile): Record<string, unknown> {
+        const result: Record<string, unknown> = {};
+        const folder = getEffectiveVanessaFolder(profile.buildParameters);
+        if (profile.overrideVanessaFolder || folder && !this.getSharedVanessaEpfPath() && folder !== this.getDefaultVanessaFolderValue()) {
+            result[vanessaEpfSetting] = folder ? (folder.includes('\\') ? path.win32 : path).join(folder, 'vanessa-automation.epf') : '';
+        }
+        const libraries = getEffectiveCompilerLibraries(profile.buildParameters);
+        const legacy = [...profile.additionalVanessaParameters].reverse().find(row => row.overrideExisting && isVanessaLibraryCatalogParameter(row.key));
+        if (legacy || libraries.length) {
+            result[vanessaLibrariesSetting] = legacy ? this.parseProfileLibraries(legacy.value) : libraries;
+        }
+        return { ...result, ...profile.settings };
+    }
+
+    private parseProfileLibraries(text: string): string[] {
+        let value: unknown = text;
+        try { value = JSON.parse(text); } catch { /* Legacy catalogs also accept a plain path list. */ }
+        const entries = Array.isArray(value) ? value : typeof value === 'string' ? value.split('|') : [];
+        return entries.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean);
+    }
+
+    private async importLibrarySetting<T extends YamlParameter>(rows: T[], profileId?: string): Promise<T[]> {
+        const catalog = this.profileDefinitions && [...rows].reverse().find(row => isVanessaLibraryCatalogParameter(row.key));
+        if (!catalog) { return rows; }
+        const id = profileId ?? (await this.loadParametersState()).activeProfileId;
+        await this.updateProfileSetting(id, vanessaLibrariesSetting, this.parseProfileLibraries(catalog.value));
+        return rows.filter(row => !isVanessaLibraryCatalogParameter(row.key));
+    }
+
+    private publishSettings(state: YamlParametersState): void {
+        if (!this.profileDefinitions) { return; }
+        const profile = this.getActiveProfileFromState(state);
+        publishKotProfileSettings(profile.id, this.getVisibleProfileSettings(profile));
+    }
+
+    public async initializeProfileSettings(model: KotSettingsModel): Promise<void> {
+        const { canProfileSetting } = await import('./kotSettingsModel.js');
+        this.profileDefinitions = new Map(model.settings.filter(canProfileSetting).map(item => [item.key.replace(/^kotTestToolkit\./u, ''), item]));
+        configureKotProfileSettings([...this.profileDefinitions.keys()],
+            (id, key, value) => this.updateProfileSetting(id, key, value));
+        this.publishSettings(await this.loadParametersState());
+    }
+
+    public async updateProfileSetting(profileId: string, key: string, value: unknown): Promise<void> {
+        const definition = this.profileDefinitions?.get(key);
+        if (!definition || !vscode.workspace.isTrusted) { throw new Error(this.t('This setting cannot be saved in a project profile.')); }
+        if (value !== undefined) {
+            const { validateSetting } = await import('./kotSettingsSession.js');
+            validateSetting(value, definition, definition.label);
+        }
+        const state = await this.loadParametersState();
+        if (state.activeProfileId !== profileId) { throw new Error(this.t('The active profile changed. Review the settings again.')); }
+        const profile = this.getActiveProfileFromState(state);
+        const settings = { ...profile.settings };
+        if (value === undefined) { delete settings[key]; } else { settings[key] = value; }
+        const updated = { ...profile, settings };
+        if (key === vanessaEpfSetting) {
+            updated.overrideVanessaFolder = false;
+            updated.buildParameters = profile.buildParameters.map(row => row.key === 'VanessaFolder' ? { ...row, value: '' } : row);
+        }
+        if (key === vanessaLibrariesSetting) {
+            updated.buildParameters = profile.buildParameters.filter(row => !['libraries', 'vanessalibraries'].includes(normalizeBuildParameterKey(row.key)));
+            updated.additionalVanessaParameters = profile.additionalVanessaParameters.filter(row => !isVanessaLibraryCatalogParameter(row.key));
+        }
+        await this.saveParametersState({ ...state, profiles: state.profiles.map(item => item.id === profileId ? updated : item) }, state);
+        if (key === vanessaEpfSetting || key === vanessaLibrariesSetting) {
+            void Promise.resolve(vscode.commands.executeCommand('kotTestToolkit.refreshCombinedRunJsonArtifacts')).catch(error => console.error('[KOT settings]', error));
+        }
+    }
+
     private shouldShowDriveSpecificBuildParameters(): boolean {
-        return vscode.workspace
+        return workspaceSettings
             .getConfiguration('kotTestToolkit')
             .get<boolean>('assembleScript.showDriveFeatures', false);
+    }
+
+    private async getLocalizedBuildParameterDefinitions(): Promise<BuildParameterDefinition[]> {
+        const lang = this._langOverride === 'English' ? 'en' : this._langOverride === 'Русский' || vscode.env?.language?.startsWith('ru') ? 'ru' : 'en';
+        const definitions = this.getBuildParameterDefinitions().map(definition => ({ ...definition,
+            displayName: getCompilerBuildParameterLabel(definition.key, lang) }));
+        const resource = vscode.workspace.workspaceFolders?.[0]?.uri;
+        if (!resource || !this._context.globalStorageUri) { return definitions; }
+        const epf = workspaceSettings.getConfiguration('kotTestToolkit', resource)
+            .get<string>('paths.buildScenarioBddEpf')?.trim() || 'build/BuildScenarioBDD.epf';
+        const { readSpprParameterCatalog } = await import('./spprParameterCatalog.js');
+        const help = await readSpprParameterCatalog(path.join(this._context.globalStorageUri.fsPath, 'sppr-parameter-catalogs'), path.resolve(resource.fsPath, epf));
+        const byKey = new Map(help.map(item => [item.key.toLowerCase(), item]));
+        return definitions.map(definition => {
+            const entry = byKey.get(definition.key.toLowerCase());
+            return entry ? { ...definition, detectedInCompiler: true,
+                displayName: definition.displayName || entry[lang]?.name,
+                description: entry[lang]?.description || definition.description } : definition;
+        });
     }
 
     private getBuildParameterDefinitions(): BuildParameterDefinition[] {
@@ -339,7 +514,7 @@ export class YamlParametersManager {
         const definitions: BuildParameterDefinition[] = [
             { key: 'ScenarioFolder', description: t('Root folder with YAML scenarios used by SPPR build. KOT also synchronizes this value with the YAML scan root.'), fixed: true },
             { key: 'FeatureFolder', description: t('Output folder where SPPR writes built feature/json artifacts.'), fixed: true },
-            { key: 'VanessaFolder', description: t('Path to the Vanessa Automation directory. By default, KOT derives it from Run Vanessa: Vanessa Epf Path.'), fixed: true },
+            { key: 'VanessaFolder', description: t('Vanessa directory for profiles without a shared EPF path. Change the shared path in KOT settings.'), fixed: true },
             { key: 'ModelDBSettings', description: t('Path to the model DB settings YAML with etalon database definitions and user credentials. Needed for automatic TestClient profile resolution; required when AuthCompile=true.'), fixed: true },
             { key: 'AuthCompile', description: t('Enables strict validation that SPPR can resolve TestClient authorization data from ModelDBSettings. It does not provide credentials by itself.'), fixed: true },
             { key: 'LaunchDBFolder', description: launchFolderDescription, fixed: true },
@@ -461,7 +636,7 @@ export class YamlParametersManager {
     }
 
     private normalizeBuildParametersForUi(parameters: YamlParameter[], upgradeDefaults = false): YamlParameter[] {
-        const runtimeDirectory = vscode.workspace.getConfiguration('kotTestToolkit').get<string>('runtime.directory') || '.vscode/kot-runtime';
+        const runtimeDirectory = workspaceSettings.getConfiguration('kotTestToolkit').get<string>('runtime.directory') || '.vscode/kot-runtime';
         const normalized = normalizeCompilerBuildParameters(parameters, {
             defaultVanessaFolder: this.getDefaultVanessaFolderValue(),
             defaultModelDbSettings: getDefaultModelDbSettingsValue(runtimeDirectory)
@@ -483,9 +658,16 @@ export class YamlParametersManager {
 
     private async pickParameterPath(message: { section: string; key: string; value: string }): Promise<string | undefined> {
         if (typeof message.key !== 'string' || typeof message.value !== 'string') { return; }
-        const field = getParameterPathField(message.section, message.key, message.value);
+        const field = getParameterPathField(message.section, message.key);
         if (!field) { return; }
         const root = this.getWorkspaceRootPath();
+        if (field.kind === 'infobase') {
+            const { pickManagedInfobasePath } = await import('./infobaseManager.js');
+            const selected = await pickManagedInfobasePath(this._context, this.t.bind(this), {
+                allowBuildOnly: false, allowedKinds: ['file', 'server'], placeHolder: this.t('Choose target infobase')
+            });
+            return selected ? formatPickedParameterPath(selected, root, field) : undefined;
+        }
         let kind = field.kind;
         if (kind === 'choice') {
             const choice = await kotUi.showQuickPick([
@@ -550,7 +732,7 @@ export class YamlParametersManager {
     }
 
     private resolveRuntimeRootPath(workspaceRootPath: string, parameters: YamlParameter[]): string {
-        const config = vscode.workspace.getConfiguration('kotTestToolkit');
+        const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const runtimeDirectory = (config.get<string>('runtime.directory') || '').trim();
         const configuredRuntimePath = path.normalize(
             runtimeDirectory && path.isAbsolute(runtimeDirectory)
@@ -673,28 +855,7 @@ export class YamlParametersManager {
      * Нормализует список пользовательских GlobalVars
      */
     private normalizeGlobalVanessaVariables(raw: unknown): GlobalVanessaVariable[] {
-        if (!Array.isArray(raw)) {
-            return [];
-        }
-
-        const result: GlobalVanessaVariable[] = [];
-        for (const item of raw) {
-            if (!item || typeof item !== 'object') {
-                continue;
-            }
-            const key = String((item as { key?: unknown }).key || '').trim();
-            const value = String((item as { value?: unknown }).value || '');
-            if (!key) {
-                continue;
-            }
-            const overrideExisting = Boolean(
-                (item as { overrideExisting?: unknown }).overrideExisting
-                ?? (item as { priority?: unknown }).priority
-            );
-            result.push({ key, value, overrideExisting });
-        }
-
-        return result;
+        return normalizeProfileGlobalVariables(raw);
     }
 
     private stringifyAnyJsonValue(value: unknown): string {
@@ -774,6 +935,64 @@ export class YamlParametersManager {
         return JSON.parse(normalized);
     }
 
+    private async importParametersFromJson(panel: vscode.WebviewPanel, section: 'build' | 'additional'): Promise<void> {
+        const { activeProfileId: profileId } = await this.loadParametersState();
+        const uris = await kotUi.showOpenDialog({
+            title: section === 'build' ? this.t('Load SPPR compilation parameters from JSON')
+                : this.t('Load Additional Vanessa Parameters from JSON'),
+            filters: { [this.t('JSON Files')]: ['json'] },
+            canSelectMany: false
+        });
+        if (!uris?.length) { return; }
+        const filePath = uris[0].fsPath;
+        const fileName = path.basename(filePath);
+        const jsonData = this.parseJsonText(await fs.promises.readFile(filePath, 'utf8'));
+        if ((await this.loadParametersState()).activeProfileId !== profileId) {
+            throw new Error(this.t('The active profile changed. Review the settings again.'));
+        }
+
+        // VAParams can be selected from the compiler import dialog, but belongs to Vanessa.
+        if (section === 'additional' || /^VAParams\.json$/iu.test(fileName)) {
+            const settings = jsonData as Record<string, unknown> | null;
+            const globalKey = settings && Object.keys(settings).find(key => ['globalvars', 'глобальныепеременные', 'globalvariables', 'global_vars'].includes(key.trim().toLowerCase()));
+            const globalVanessaVariables = settings && globalKey ? this.parseGlobalVarsFromJsonData(settings) : undefined;
+            const additionalParameters = this.parseAdditionalParametersFromJsonData(settings && globalKey
+                ? Object.fromEntries(Object.entries(settings).filter(([key]) => key !== globalKey)) : jsonData);
+            if (!additionalParameters) {
+                kotUi.showErrorMessage(this.t('Invalid JSON format. Expected key-value object.'));
+                return;
+            }
+            await panel.webview.postMessage({
+                command: 'loadAdditionalParameters', profileId,
+                additionalParameters: await this.importLibrarySetting(additionalParameters, profileId), globalVanessaVariables
+            });
+            kotUi.showInformationMessage(this.t('Loaded {0} parameters from {1}', additionalParameters.length.toString(), fileName));
+            return;
+        }
+
+        const buildParameters = importCompilerBuildParameters(jsonData);
+        if (!buildParameters) {
+            kotUi.showErrorMessage(this.t('Invalid JSON format. Expected key-value object.'));
+            return;
+        }
+        const vanessa = findCompilerBuildParameter(buildParameters, 'VanessaFolder', 'VanessaPath', 'VanessaDir');
+        if (this.profileDefinitions) {
+            if (vanessa) {
+                const folder = normalizeVanessaFolderValue(vanessa.value);
+                await this.updateProfileSetting(profileId, vanessaEpfSetting, folder
+                    ? (folder.includes('\\') ? path.win32 : path).join(folder, 'vanessa-automation.epf') : '');
+            }
+            if (findCompilerBuildParameter(buildParameters, 'Libraries', 'VanessaLibraries')) {
+                await this.updateProfileSetting(profileId, vanessaLibrariesSetting, getEffectiveCompilerLibraries(buildParameters));
+            }
+        }
+        await panel.webview.postMessage({
+            command: 'loadBuildParameters', profileId, overrideVanessaFolder: !!vanessa,
+            buildParameters: this.normalizeBuildParametersForUi(buildParameters)
+        });
+        kotUi.showInformationMessage(this.t('Loaded {0} parameters from {1}', buildParameters.length.toString(), fileName));
+    }
+
     private parseAdditionalParametersFromJsonData(jsonData: unknown): AdditionalVanessaParameter[] | null {
         if (Array.isArray(jsonData)) {
             return this.normalizeAdditionalVanessaParameters(jsonData);
@@ -804,7 +1023,7 @@ export class YamlParametersManager {
 
         const asObject = jsonData as Record<string, unknown>;
         const directContainer = Object.keys(asObject).find(
-            key => key.trim().toLowerCase() === 'globalvars' || key.trim().toLowerCase() === 'глобальныепеременные'
+            key => ['globalvars', 'глобальныепеременные', 'globalvariables', 'global_vars'].includes(key.trim().toLowerCase())
         );
         if (directContainer) {
             const varsNode = asObject[directContainer];
@@ -814,7 +1033,8 @@ export class YamlParametersManager {
             return this.normalizeGlobalVanessaVariables(
                 Object.entries(varsNode as Record<string, unknown>).map(([key, value]) => ({
                     key,
-                    value: this.stringifyAnyJsonValue(value),
+                    value: JSON.stringify(value),
+                    jsonValue: true,
                     overrideExisting: false
                 }))
             );
@@ -828,7 +1048,8 @@ export class YamlParametersManager {
         return this.normalizeGlobalVanessaVariables(
             Object.entries(asObject).map(([key, value]) => ({
                 key,
-                value: this.stringifyAnyJsonValue(value),
+                value: JSON.stringify(value),
+                jsonValue: true,
                 overrideExisting: false
             }))
         );
@@ -885,6 +1106,7 @@ export class YamlParametersManager {
                     activeProfileId: defaultProfile.id,
                     profiles: [{
                         ...defaultProfile,
+                        overrideVanessaFolder: this.hasStoredVanessaOverride(legacyBuild),
                         buildParameters: this.normalizeBuildParametersForUi(
                             legacyBuild.length > 0 ? legacyBuild : this.getDefaultParameters(), true
                         )
@@ -919,6 +1141,7 @@ export class YamlParametersManager {
                     activeProfileId: defaultProfile.id,
                     profiles: [{
                         ...defaultProfile,
+                        overrideVanessaFolder: this.hasStoredVanessaOverride(buildParameters),
                         buildParameters: this.normalizeBuildParametersForUi(
                             buildParameters.length > 0 ? buildParameters : this.getDefaultParameters(), true
                         ),
@@ -949,6 +1172,7 @@ export class YamlParametersManager {
                 profiles: normalizedProfiles
             };
             await this._context.secrets.store(this.storageKey, JSON.stringify(payload));
+            this.publishSettings(payload);
 
             const change = getActiveYamlParametersProfileChange(previousState, {
                 activeProfileId,
@@ -967,15 +1191,29 @@ export class YamlParametersManager {
      */
     public async loadParameters(): Promise<YamlParameter[]> {
         const state = await this.loadParametersState();
-        return this.getActiveProfileFromState(state).buildParameters;
+        const profile = this.getActiveProfileFromState(state);
+        return this.withProjectDefaults(profile.buildParameters, undefined, profile.overrideVanessaFolder, profile.settings);
     }
 
     /**
      * Загружает дополнительные Vanessa-параметры
      */
-    public async loadAdditionalVanessaParameters(): Promise<AdditionalVanessaParameter[]> {
+    public async loadAdditionalVanessaParameters(): Promise<import('./vanessaLaunchJson').AdditionalLaunchVanessaParameter[]> {
         const state = await this.loadParametersState();
-        return this.getActiveProfileFromState(state).additionalVanessaParameters;
+        const profile = this.getActiveProfileFromState(state);
+        const parameters = profile.additionalVanessaParameters;
+        const options = this.vanessaCatalogOptions(true);
+        if (!options || !parameters.length) { return parameters; }
+        const { loadVanessaParameterCatalogSnapshot } = await import('./vanessaParameterCatalog.js');
+        const catalog = await loadVanessaParameterCatalogSnapshot(
+            this.getVanessaCatalogFolder(profile.buildParameters, profile.overrideVanessaFolder, profile.settings), this.getWorkspaceRootPath(), options);
+        if (!catalog.authoritative) { return parameters; }
+        return parameters.map(parameter => {
+            const matched = catalog.definitions.filter(row => [row.key, ...row.aliases].some(name => name.toLowerCase() === parameter.key.toLowerCase()));
+            if (matched.length !== 1) { return parameter; }
+            const { key, aliases, valueKind } = matched[0];
+            return { ...parameter, aliases: [key, ...aliases], ...(parameter.valueKind === undefined && valueKind !== 'unknown' ? { valueKind } : {}) };
+        });
     }
 
     /**
@@ -986,20 +1224,46 @@ export class YamlParametersManager {
         return this.getActiveProfileFromState(state).globalVanessaVariables;
     }
 
-    public async loadActiveProfileSnapshot(): Promise<ActiveYamlParametersProfile> {
-        return createActiveYamlParametersProfileSnapshot(await this.loadParametersState());
+    public async saveDriveLaunchVariables(profileId: string, modes?: Partial<DriveLaunchModes>, resource?: vscode.Uri): Promise<ActiveYamlParametersProfile> {
+        const { withDriveLaunchVariables } = await import('./driveLaunchVariables.js');
+        const state = await this.loadParametersState();
+        const profile = this.getActiveProfileFromState(state);
+        if (profile.id !== profileId) { throw new Error(this.t('The active profile changed. Review the settings again.')); }
+        const globalVanessaVariables = withDriveLaunchVariables(profile.globalVanessaVariables, modes);
+        if (JSON.stringify(globalVanessaVariables) === JSON.stringify(profile.globalVanessaVariables)) { return this.activeProfileSnapshot(state, resource); }
+        const next = { ...state, profiles: state.profiles.map(item => item === profile ? { ...item, globalVanessaVariables } : item) };
+        await this.saveParametersState(next, state);
+        return this.activeProfileSnapshot(next, resource);
+    }
+
+    public async loadActiveProfileSnapshot(resource?: vscode.Uri): Promise<ActiveYamlParametersProfile> {
+        return this.activeProfileSnapshot(await this.loadParametersState(), resource);
+    }
+
+    private activeProfileSnapshot(state: YamlParametersState, resource?: vscode.Uri): ActiveYamlParametersProfile {
+        const active = this.getActiveProfileFromState(state);
+        return createActiveYamlParametersProfileSnapshot({ ...state, profiles: state.profiles.map(profile => profile === active
+            ? { ...profile, buildParameters: this.withProjectDefaults(profile.buildParameters, resource, profile.overrideVanessaFolder, profile.settings) } : profile) });
     }
 
     /** Keep library registration and file conversion together; failed conversions restore the profile. */
-    public async withProjectLibraryFolder<T>(profileId: string, workspaceFolderPath: string, folder: string, operation: () => Promise<T>): Promise<T> {
+    public async withProjectLibraryFolder<T>(profileId: string, workspaceFolderPath: string, folder: string | readonly string[], operation: () => Promise<T>): Promise<T> {
         const transaction = this.parametersSaveQueue.then(async () => {
             const { addProjectLibraryFolder } = await import('./projectLibraryRoots.js');
             const original = await this._context.secrets.get(this.storageKey);
             const state = await this.loadParametersState();
             const profile = this.getActiveProfileFromState(state);
             if (profile.id !== profileId) { throw new Error(vscode.l10n.t('The active build profile changed. Retry the conversion.')); }
-            const updated = { ...profile, ...addProjectLibraryFolder({ workspaceFolderPath, profileId,
-                buildParameters: profile.buildParameters, additionalVanessaParameters: profile.additionalVanessaParameters }, folder) };
+            const resource = vscode.workspace.workspaceFolders?.find(folder => path.relative(folder.uri.fsPath, workspaceFolderPath) === '')?.uri;
+            const effective = this.withProjectDefaults(profile.buildParameters, resource, true, profile.settings);
+            const folders = typeof folder === 'string' ? [folder] : folder;
+            const changes = folders.reduce((configuration, directory) =>
+                addProjectLibraryFolder({ workspaceFolderPath, profileId, ...configuration }, directory),
+            { buildParameters: effective, additionalVanessaParameters: profile.additionalVanessaParameters });
+            if (JSON.stringify(changes.buildParameters) === JSON.stringify(effective) &&
+                JSON.stringify(changes.additionalVanessaParameters) === JSON.stringify(profile.additionalVanessaParameters)) { return operation(); }
+            const updated = { ...profile, ...changes, ...(profile.settings && Object.hasOwn(profile.settings, vanessaLibrariesSetting)
+                ? { settings: { ...profile.settings, [vanessaLibrariesSetting]: getEffectiveCompilerLibraries(changes.buildParameters) } } : {}) };
             if (JSON.stringify(updated) === JSON.stringify(profile)) { return operation(); }
             const next = { activeProfileId: state.activeProfileId, profiles: state.profiles.map(item => item.id === profileId ? updated : item) };
             const payload = JSON.stringify({ version: 5, ...next });
@@ -1018,6 +1282,7 @@ export class YamlParametersManager {
                 throw error;
             }
             const change = getActiveYamlParametersProfileChange(state, next);
+            this.publishSettings(next);
             if (change) { this.activeProfileChangeEmitter.fire(change); }
             return result;
         });
@@ -1026,13 +1291,13 @@ export class YamlParametersManager {
     }
 
     /** Reads a saved profile without changing the active profile or scan root. */
-    public async loadProfileSnapshot(profileId: string): Promise<ActiveYamlParametersProfile | undefined> {
+    public async loadProfileSnapshot(profileId: string, resource?: vscode.Uri): Promise<ActiveYamlParametersProfile | undefined> {
         const state = await this.loadParametersState();
         const selectedId = profileId.trim();
         if (!state.profiles.some(profile => profile.id === selectedId)) {
             return undefined;
         }
-        return createActiveYamlParametersProfileSnapshot({ ...state, activeProfileId: selectedId });
+        return this.activeProfileSnapshot({ ...state, activeProfileId: selectedId }, resource);
     }
 
     /** Copy a legacy shared profile into this project without modifying the original. */
@@ -1047,6 +1312,7 @@ export class YamlParametersManager {
             const next = { activeProfileId: profile.id, profiles: [...state.profiles, profile] };
             await this._context.secrets.store(this.storageKey, JSON.stringify({ version: 5, ...next }));
             const change = getActiveYamlParametersProfileChange(state, next);
+            this.publishSettings(next);
             if (change) { this.activeProfileChangeEmitter.fire(change); }
             return true;
         });
@@ -1066,6 +1332,7 @@ export class YamlParametersManager {
             const next = { activeProfileId: id, profiles: this.normalizeProfiles([...state.profiles, profile]) };
             await this._context.secrets.store(this.storageKey, JSON.stringify({ version: 5, ...next }));
             const change = getActiveYamlParametersProfileChange(state, next);
+            this.publishSettings(next);
             if (change) { this.activeProfileChangeEmitter.fire(change); }
             return { id, parameters: profile.buildParameters };
         });
@@ -1159,8 +1426,10 @@ export class YamlParametersManager {
                 }
                 return [...rows.values()];
             };
+            const buildParameters = this.normalizeParameters(merge(selected.buildParameters, input.buildParameters));
             const updated = { ...selected,
-                buildParameters: this.normalizeBuildParametersForUi(this.normalizeParameters(merge(selected.buildParameters, input.buildParameters))),
+                overrideVanessaFolder: this.hasEditedVanessaOverride(selected, buildParameters),
+                buildParameters: this.normalizeBuildParametersForUi(buildParameters),
                 additionalVanessaParameters: this.normalizeAdditionalVanessaParameters(merge(selected.additionalVanessaParameters, input.additionalVanessaParameters)),
                 globalVanessaVariables: this.normalizeGlobalVanessaVariables(merge(selected.globalVanessaVariables, input.globalVanessaVariables)) };
             next = { ...state, profiles: state.profiles.map(profile => profile.id === id ? updated : profile) };
@@ -1178,14 +1447,19 @@ export class YamlParametersManager {
         try {
             const state = await this.loadParametersState();
             const activeProfile = this.getActiveProfileFromState(state);
-            if (expectedProfile && JSON.stringify(createActiveYamlParametersProfileSnapshot(state)) !== JSON.stringify(expectedProfile)) {
+            if (expectedProfile && JSON.stringify(this.activeProfileSnapshot(state)) !== JSON.stringify(expectedProfile)) {
                 throw new Error('The active build profile changed. Read the current launch settings before retrying.');
             }
+            parameters = parameters.map(row => {
+                const projected = expectedProfile?.buildParameters.find(item => item.key === row.key);
+                return projected?.value === row.value ? activeProfile.buildParameters.find(item => item.key === row.key) ?? row : row;
+            });
             await this.saveParametersState({
                 activeProfileId: activeProfile.id,
                 profiles: state.profiles.map(profile => profile.id === activeProfile.id
                     ? {
                         ...profile,
+                        overrideVanessaFolder: this.hasEditedVanessaOverride(profile, parameters),
                         buildParameters: this.normalizeBuildParametersForUi(this.normalizeParameters(parameters))
                     }
                     : profile)
@@ -1212,6 +1486,7 @@ export class YamlParametersManager {
                 profiles: state.profiles.map(profile => profile.id === activeProfile.id
                     ? {
                         ...profile,
+                        overrideVanessaFolder: this.hasEditedVanessaOverride(profile, buildParameters),
                         buildParameters: this.normalizeBuildParametersForUi(this.normalizeParameters(buildParameters)),
                         additionalVanessaParameters: this.normalizeAdditionalVanessaParameters(additionalVanessaParameters),
                         globalVanessaVariables: this.normalizeGlobalVanessaVariables(globalVanessaVariables)
@@ -1227,9 +1502,10 @@ export class YamlParametersManager {
     /**
      * Создает JSON файл для дополнительных параметров Vanessa
      */
-    public async createAdditionalVanessaParametersFile(targetPath: string, parameters: AdditionalVanessaParameter[]): Promise<void> {
-        const { applyAdditionalVanessaParameters } = await import('./vanessaLaunchJson.js');
-        const payload = applyAdditionalVanessaParameters({}, parameters.map(param => ({ ...param, overrideExisting: true }))).value;
+    public async createAdditionalVanessaParametersFile(targetPath: string, parameters: AdditionalVanessaParameter[], globalVariables: GlobalVanessaVariable[] = []): Promise<void> {
+        const { applyAdditionalVanessaParameters, applyGlobalVanessaVariables } = await import('./vanessaLaunchJson.js');
+        const additional = applyAdditionalVanessaParameters({}, parameters.map(param => ({ ...param, overrideExisting: true }))).value;
+        const payload = applyGlobalVanessaVariables(additional, globalVariables).value;
 
         const targetDir = path.dirname(targetPath);
         await fs.promises.mkdir(targetDir, { recursive: true });
@@ -1241,17 +1517,12 @@ export class YamlParametersManager {
      * Создает JSON файл для пользовательских GlobalVars
      */
     public async createGlobalVanessaVariablesFile(targetPath: string, parameters: GlobalVanessaVariable[]): Promise<void> {
-        const payload: Record<string, string> = {};
-        parameters.forEach(param => {
-            if (!param.key.trim()) {
-                return;
-            }
-            payload[param.key.trim()] = param.value;
-        });
+        const { applyGlobalVanessaVariables } = await import('./vanessaLaunchJson.js');
+        const payload = applyGlobalVanessaVariables({ GlobalVars: {} }, parameters).value as { GlobalVars: unknown };
 
         const targetDir = path.dirname(targetPath);
         await fs.promises.mkdir(targetDir, { recursive: true });
-        const jsonContent = JSON.stringify(payload, null, 2);
+        const jsonContent = JSON.stringify(payload.GlobalVars, null, 2);
         await fs.promises.writeFile(targetPath, jsonContent, 'utf8');
     }
 
@@ -1264,6 +1535,8 @@ export class YamlParametersManager {
         // Если параметры не переданы, загружаем из storage
         if (!parameters) {
             parameters = await this.loadParameters();
+        } else {
+            parameters = this.normalizeBuildParametersForUi(parameters);
         }
         try {
             const validationErrors = this.validateBuildParameters(parameters);
@@ -1360,8 +1633,17 @@ export class YamlParametersManager {
             }
         );
         this.parametersPanel = panel;
-        panel.onDidDispose(() => { if (this.parametersPanel === panel) { this.parametersPanel = undefined; } });
+        let mount: vscode.Disposable | undefined;
+        panel.onDidDispose(() => {
+            if (this.parametersPanel === panel) { this.parametersPanel = undefined; }
+            mount?.dispose();
+        });
+        mount = await this.mountParameters(panel, initialTab, undefined, () => this.parametersPanel === panel);
+    }
 
+    async mountParameters(panel: vscode.WebviewPanel, initialTab: 'build' | 'additional' | 'launch', navigateToSettings?: (action?: string) => Promise<void>,
+        isCurrent = () => true, assertProfileWritable?: () => void): Promise<vscode.Disposable> {
+        await this.loadLocalizationBundleIfNeeded();
         const state = await this.loadParametersState();
         const activeProfile = this.getActiveProfileFromState(state);
         const html = await this.getWebviewContent(
@@ -1371,9 +1653,32 @@ export class YamlParametersManager {
             activeProfile.globalVanessaVariables,
             state.activeProfileId,
             state.profiles,
-            initialTab
+            initialTab,
+            !!navigateToSettings
         );
+        if (!isCurrent()) { return { dispose() {} }; }
         panel.webview.html = html;
+        const runtime = this.createVanessaSession?.(panel);
+        let catalogFolder = this.getVanessaCatalogFolder(activeProfile.buildParameters, activeProfile.overrideVanessaFolder, activeProfile.settings);
+        let runtimeBusy = false;
+        let mounted = true;
+        const configChange = workspaceSettings?.onDidChangeConfiguration?.(event => {
+            if (event.affectsConfiguration('kotTestToolkit.runVanessa.libraryDirectories')) {
+                void panel.webview.postMessage({ command: 'sharedLibraryDirectoriesChanged', directories: this.getSharedLibraryDirectories() });
+            }
+            const pathChanged = event.affectsConfiguration('kotTestToolkit.runVanessa.vanessaEpfPath');
+            if (pathChanged) {
+                const shared = workspaceSettings.getConfiguration('kotTestToolkit').get<string>(vanessaEpfSetting);
+                void panel.webview.postMessage({ command: 'sharedVanessaFolderChanged', folder: normalizeVanessaFolderValue(shared ?? ''),
+                    hint: shared ? this.t('Vanessa for compilation and run follows KOT settings: {0}', shared) : '' });
+            }
+            if (pathChanged || event.affectsConfiguration('kotTestToolkit.steps.catalogMode') || event.affectsConfiguration('kotTestToolkit.steps.vanessaVersion')) {
+                const revision = ++this.vanessaCatalogRevision;
+                void this.loadParametersState().then(state => this.refreshVanessaParameterDefinitions(panel, this.getActiveProfileFromState(state), revision)).catch(error => {
+                    console.warn('[YamlParametersManager] Could not refresh the selected Vanessa catalog:', error);
+                });
+            }
+        });
 
         let watchedModelDbFile = '';
         let modelDbWatcher: vscode.FileSystemWatcher | undefined;
@@ -1386,12 +1691,80 @@ export class YamlParametersManager {
             const changed = () => { void panel.webview.postMessage({ command: 'refreshModelDbSettings' }); };
             modelDbWatcher.onDidChange(changed); modelDbWatcher.onDidCreate(changed); modelDbWatcher.onDidDelete(changed);
         };
-        panel.onDidDispose(() => modelDbWatcher?.dispose());
-
         // Обработка сообщений от webview
-        panel.webview.onDidReceiveMessage(
+        const listener = panel.webview.onDidReceiveMessage(
             async (message) => {
+                if (!isCurrent() || !message || typeof message !== 'object') { return; }
                 switch (message.command) {
+                    case 'refreshSpprParameterCatalog':
+                        try {
+                            const count = await vscode.commands.executeCommand<number>('kotTestToolkit.refreshSpprParameterCatalog');
+                            if (typeof count === 'number' && isCurrent()) {
+                                await panel.webview.postMessage({ command: 'spprParameterDefinitionsUpdated', definitions: await this.getLocalizedBuildParameterDefinitions() });
+                            }
+                        } finally {
+                            if (isCurrent()) { await panel.webview.postMessage({ command: 'spprParameterCatalogRefreshFinished' }); }
+                        }
+                        break;
+                    case 'vanessaRuntimeSettings': {
+                        if (runtimeBusy || !Number.isSafeInteger(message.requestId)) { break; }
+                        runtimeBusy = true;
+                        const response = { command: 'vanessaRuntimeSettings', requestId: message.requestId };
+                        const available = () => mounted && isCurrent() && vscode.workspace.isTrusted;
+                        try {
+                            if (!runtime || !available()) { throw new Error('Vanessa session unavailable.'); }
+                            const { generation, revision } = message;
+                            if (message.action === 'copyToProfile') {
+                                const values = runtime.copy(generation, revision, message.keys);
+                                values.additionalVanessaParameters = await this.importLibrarySetting(values.additionalVanessaParameters, message.activeProfileId);
+                                await panel.webview.postMessage({ ...response, ...values, profileId: message.activeProfileId,
+                                    status: this.t('Selected values copied to future launches.') });
+                                break;
+                            }
+                            let status = '';
+                            if (message.action === 'set') {
+                                await runtime.set(generation, revision, message.key, message.value);
+                                status = this.t('Vanessa setting applied.');
+                            } else if (message.action === 'addGlobal') {
+                                await runtime.addGlobal(generation, revision);
+                            } else if (message.action === 'applyProfile') {
+                                const base = this.getWorkspaceRootPath();
+                                if (!base) { throw new Error('No workspace folder is open'); }
+                                const { applyAdditionalVanessaParameters, applyGlobalVanessaVariables } = await import('./vanessaLaunchJson.js');
+                                const parameters = this.normalizeAdditionalVanessaParameters(message.additionalVanessaParameters)
+                                    .map(row => ({ ...row, overrideExisting: true }));
+                                if (this.profileDefinitions && message.singleSetting !== true && !parameters.some(row => isVanessaLibraryCatalogParameter(row.key))) {
+                                    const profile = this.getActiveProfileFromState(await this.loadParametersState());
+                                    const configured = this.getVisibleProfileSettings(profile)[vanessaLibrariesSetting];
+                                    if (Array.isArray(configured)) {
+                                        parameters.push({ key: 'КаталогиБиблиотек', value: JSON.stringify(configured), valueKind: 'array', overrideExisting: true });
+                                    }
+                                }
+                                const globals = this.normalizeGlobalVanessaVariables(message.globalVanessaVariables);
+                                const payload = applyAdditionalVanessaParameters({}, parameters).value;
+                                const { GlobalVars } = applyGlobalVanessaVariables({ GlobalVars: {} }, globals).value as { GlobalVars: Record<string, unknown> };
+                                const singleSetting = message.singleSetting === true && parameters.length + globals.length === 1;
+                                const skipped = await runtime.applyProfile(JSON.stringify(payload), base, GlobalVars, available, singleSetting);
+                                if (skipped) { status = this.t('Skipped global variables with values unsupported by this session: {0}.', String(skipped)); }
+                            } else if (message.action !== 'read') { break; }
+                            const profile = this.getActiveProfileFromState(await this.loadParametersState());
+                            const { loadVanessaParameterCatalogSnapshot } = await import('./vanessaParameterCatalog.js');
+                            const { VANESSA_PARAMETER_CATALOG } = await import('./vanessaParameterCatalog.generated.js');
+                            const catalog = await loadVanessaParameterCatalogSnapshot(
+                                this.getVanessaCatalogFolder(profile.buildParameters, profile.overrideVanessaFolder, profile.settings),
+                                this.getWorkspaceRootPath(), this.vanessaCatalogOptions(true)).catch(() => undefined);
+                            const launchParameters = catalog?.authoritative ? catalog.definitions :
+                                [...new Map([...VANESSA_PARAMETER_CATALOG, ...(catalog?.definitions ?? [])].map(row => [row.key, row])).values()];
+                            const snapshot = await runtime.read(message.action === 'read' && message.connect === true, launchParameters);
+                            if (available()) { await panel.webview.postMessage({ ...response, snapshot: snapshot ?? null,
+                                ...(message.action === 'set' ? { savedKey: message.key } : {}),
+                                status: status || (snapshot ? '' : this.t('Connect to Vanessa to edit the current session.')) }); }
+                        } catch {
+                            if (mounted && isCurrent()) { await panel.webview.postMessage({ ...response,
+                                status: this.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.') }); }
+                        } finally { runtimeBusy = false; }
+                        break;
+                    }
                     case 'pickParameterPath': {
                         let value: string | undefined;
                         try { value = await this.pickParameterPath(message); }
@@ -1468,16 +1841,26 @@ export class YamlParametersManager {
                             kotUi.showErrorMessage(this.t('Error saving parameters: {0}', String(error)));
                         }
                         break;
+                    case 'navigateKotSettings':
                     case 'autoSaveParameters':
                         try {
+                            if (message.command === 'navigateKotSettings' && (!navigateToSettings || !Array.isArray(message.profiles))) {
+                                await navigateToSettings?.(message.action); break;
+                            }
                             const result = await this.persistManagerStateFromMessage(message, {
                                 validateBeforeSave: true,
                                 syncScanRoot: true,
                                 refreshCombinedArtifacts: true
                             });
+                            if (message.command === 'navigateKotSettings') { await navigateToSettings?.(message.action); break; }
+                            const profile = this.getActiveProfileFromState(result.state);
+                            const nextCatalogFolder = this.getVanessaCatalogFolder(result.buildParameters, profile.overrideVanessaFolder, profile.settings);
+                            const catalogRevision = nextCatalogFolder !== catalogFolder ? ++this.vanessaCatalogRevision : undefined;
+                            catalogFolder = nextCatalogFolder;
                             const savedAt = new Date().toISOString();
                             await panel.webview.postMessage({
                                 command: 'saveStatus',
+                                ...(catalogRevision !== undefined ? { catalogRevision } : {}),
                                 kind: result.validationErrors.length > 0 ? 'warning' : 'saved',
                                 savedAt,
                                 message: result.validationErrors.length > 0
@@ -1486,6 +1869,11 @@ export class YamlParametersManager {
                                         ? this.t('Saved. YAML scan root synchronized from ScenarioFolder.')
                                         : this.t('Saved')
                             });
+                            if (catalogRevision !== undefined) {
+                                void this.refreshVanessaParameterDefinitions(panel, profile, catalogRevision).catch(error => {
+                                    console.warn('[YamlParametersManager] Could not refresh the selected Vanessa catalog:', error);
+                                });
+                            }
                         } catch (error) {
                             console.warn('[YamlParametersManager] Auto-save failed:', error);
                             await panel.webview.postMessage({
@@ -1513,7 +1901,8 @@ export class YamlParametersManager {
                             });
 
                             if (uri) {
-                                const buildParameters = this.normalizeParameters(message.buildParameters ?? message.parameters);
+                                const profile = this.getActiveProfileFromState(await this.loadParametersState());
+                                const buildParameters = this.withProjectDefaults(this.normalizeParameters(message.buildParameters ?? message.parameters), undefined, message.overrideVanessaFolder === true, profile.settings);
                                 await this.createYamlParametersFile(uri.fsPath, buildParameters);
 
                                 // Показываем уведомление с кнопками
@@ -1540,13 +1929,15 @@ export class YamlParametersManager {
                             const buildParameters = this.normalizeBuildParametersForUi(
                                 this.normalizeParameters(message.buildParameters ?? message.parameters)
                             );
-                            await this.openGeneratedYamlParametersFile(buildParameters);
+                            const profile = this.getActiveProfileFromState(await this.loadParametersState());
+                            await this.openGeneratedYamlParametersFile(this.withProjectDefaults(buildParameters, undefined, message.overrideVanessaFolder === true, profile.settings));
                         } catch (error) {
                             kotUi.showErrorMessage(this.t('Error opening generated yaml_parameters.json: {0}', String(error)));
                         }
                         break;
                     case 'manageProfiles':
                         try {
+                            assertProfileWritable?.();
                             await this.manageProfiles(panel, message);
                         } catch (error) {
                             console.warn('[YamlParametersManager] Failed to manage profiles:', error);
@@ -1559,35 +1950,9 @@ export class YamlParametersManager {
                         }
                         break;
                     case 'loadBuildFromJson':
+                    case 'loadAdditionalFromJson':
                         try {
-                            const uris = await kotUi.showOpenDialog({
-                                title: this.t('Load SPPR compilation parameters from JSON'),
-                                filters: {
-                                    [this.t('JSON Files')]: ['json']
-                                },
-                                canSelectMany: false
-                            });
-
-                            if (uris && uris.length > 0) {
-                                const filePath = uris[0].fsPath;
-                                const fileContent = await fs.promises.readFile(filePath, 'utf8');
-                                const jsonData = this.parseJsonText(fileContent);
-
-                                // Проверяем, что это объект с ключ-значение
-                                if (typeof jsonData === 'object' && jsonData !== null && !Array.isArray(jsonData)) {
-                                    const buildParameters = importCompilerBuildParameters(jsonData) ?? [];
-
-                                    // Отправляем новые параметры в webview
-                                    panel.webview.postMessage({
-                                        command: 'loadBuildParameters',
-                                        buildParameters: this.normalizeBuildParametersForUi(buildParameters)
-                                    });
-
-                                    kotUi.showInformationMessage(this.t('Loaded {0} parameters from {1}', buildParameters.length.toString(), path.basename(filePath)));
-                                } else {
-                                    kotUi.showErrorMessage(this.t('Invalid JSON format. Expected key-value object.'));
-                                }
-                            }
+                            await this.importParametersFromJson(panel, message.command === 'loadBuildFromJson' ? 'build' : 'additional');
                         } catch (error) {
                             kotUi.showErrorMessage(this.t('Error loading JSON file: {0}', String(error)));
                         }
@@ -1604,7 +1969,8 @@ export class YamlParametersManager {
 
                             if (uri) {
                                 const additionalParameters = this.normalizeAdditionalVanessaParameters(message.additionalVanessaParameters);
-                                await this.createAdditionalVanessaParametersFile(uri.fsPath, additionalParameters);
+                                await this.createAdditionalVanessaParametersFile(uri.fsPath, additionalParameters,
+                                    this.normalizeGlobalVanessaVariables(message.globalVanessaVariables));
 
                                 const action = await kotUi.showInformationMessage(
                                     this.t('Additional Vanessa parameters file created at: {0}', uri.fsPath),
@@ -1621,39 +1987,6 @@ export class YamlParametersManager {
                             }
                         } catch (error) {
                             kotUi.showErrorMessage(this.t('Error creating JSON file: {0}', String(error)));
-                        }
-                        break;
-                    case 'loadAdditionalFromJson':
-                        try {
-                            const uris = await kotUi.showOpenDialog({
-                                title: this.t('Load Additional Vanessa Parameters from JSON'),
-                                filters: {
-                                    [this.t('JSON Files')]: ['json']
-                                },
-                                canSelectMany: false
-                            });
-
-                            if (uris && uris.length > 0) {
-                                const filePath = uris[0].fsPath;
-                                const fileContent = await fs.promises.readFile(filePath, 'utf8');
-                                const jsonData = this.parseJsonText(fileContent);
-                                const additionalParameters = this.parseAdditionalParametersFromJsonData(jsonData);
-                                if (!additionalParameters) {
-                                    kotUi.showErrorMessage(this.t('Invalid JSON format. Expected key-value object.'));
-                                    return;
-                                }
-
-                                panel.webview.postMessage({
-                                    command: 'loadAdditionalParameters',
-                                    additionalParameters
-                                });
-
-                                kotUi.showInformationMessage(
-                                    this.t('Loaded {0} parameters from {1}', additionalParameters.length.toString(), path.basename(filePath))
-                                );
-                            }
-                        } catch (error) {
-                            kotUi.showErrorMessage(this.t('Error loading JSON file: {0}', String(error)));
                         }
                         break;
                     case 'createGlobalVarsJsonFile':
@@ -1723,6 +2056,7 @@ export class YamlParametersManager {
                 }
             }
         );
+        return { dispose: () => { mounted = false; configChange?.dispose(); runtime?.dispose(); listener?.dispose(); modelDbWatcher?.dispose(); } };
     }
 
     private async selectAdditionalParameter(panel: vscode.WebviewPanel, keys: unknown): Promise<void> {
@@ -1730,19 +2064,26 @@ export class YamlParametersManager {
             const { loadVanessaParameterCatalogSnapshot, createVanessaParameterFieldDefinitions } = await import('./vanessaParameterCatalog.js');
             const { getVanessaParameterAliases } = await import('./vanessaLaunchJson.js');
             const current = Array.isArray(keys) ? keys.filter((key: unknown): key is string => typeof key === 'string') : [];
-            const same = (key: string) => current.some((old: string) => getVanessaParameterAliases(key).some(alias => alias.toLocaleLowerCase() === old.trim().toLocaleLowerCase()));
-            const profile = await this.loadActiveProfileSnapshot();
-            const snapshot = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(profile.buildParameters), this.getWorkspaceRootPath());
+            const profile = this.getActiveProfileFromState(await this.loadParametersState());
+            const snapshot = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(profile.buildParameters, profile.overrideVanessaFolder, profile.settings),
+                this.getWorkspaceRootPath(), this.vanessaCatalogOptions());
             const catalog = snapshot.definitions;
+            const same = (key: string) => {
+                const names = getVanessaParameterAliases(key).map(alias => alias.toLowerCase());
+                const matching = catalog.find(row => [row.key, ...row.aliases].some(alias => names.includes(alias.toLowerCase())));
+                if (matching) { names.push(...[matching.key, ...matching.aliases].map(alias => alias.toLowerCase())); }
+                return current.some(old => names.includes(old.trim().toLowerCase()));
+            };
             const selected = await kotUi.showQuickPick([
                 { label: `$(add) ${this.t('Custom parameter…')}`, definition: undefined },
-                ...catalog.filter(entry => !same(entry.key) && !entry.aliases.some(same)).map(definition => ({ label: definition.key,
+                ...catalog.filter(entry => !same(entry.key) && !entry.aliases.some(same) && (!this.profileDefinitions || !isVanessaLibraryCatalogParameter(entry.key))).map(definition => ({ label: definition.key,
                     description: definition.aliases.join(', '), detail: definition.description, definition }))
             ], { title: this.t('Additional Vanessa Automation parameters'), matchOnDescription: true, matchOnDetail: true, ignoreFocusOut: true });
             if (!selected) { return; }
             const key = selected.definition?.key ?? await kotUi.showInputBox({
                 title: this.t('Custom parameter…'), prompt: this.t('Parameter name or nested JSON path'), ignoreFocusOut: true,
-                validateInput: value => !value.trim() ? this.t('Name cannot be empty') : same(value.trim()) ? this.t('This parameter is already added.') : undefined
+                validateInput: value => !value.trim() ? this.t('Name cannot be empty') : same(value.trim()) ? this.t('This parameter is already added.')
+                    : this.profileDefinitions && isVanessaLibraryCatalogParameter(value.trim()) ? this.t('Edit Vanessa libraries in KOT Settings.') : undefined
             });
             if (key?.trim()) { await panel.webview.postMessage({ command: 'appendAdditionalParameter', activeProfileId: profile.id,
                 catalogStatus: this.vanessaCatalogStatus(snapshot), definitions: createVanessaParameterFieldDefinitions(catalog, snapshot.authoritative), parameter: {
@@ -1752,25 +2093,52 @@ export class YamlParametersManager {
         } catch (error) { kotUi.showErrorMessage(this.t('Could not load Vanessa parameters: {0}', String(error))); }
     }
 
-    private getVanessaCatalogFolder(parameters: readonly YamlParameter[]): string {
-        let folder = getEffectiveVanessaFolder(parameters) || this.getDefaultVanessaFolderValue();
+    private getVanessaCatalogFolder(parameters: readonly YamlParameter[], override = false, settings?: Readonly<Record<string, unknown>>): string {
+        const owned = settings?.[vanessaEpfSetting];
+        let folder = typeof owned === 'string' ? owned : override ? getEffectiveVanessaFolder(parameters)
+            : (this.getSharedVanessaEpfPath() ?? getEffectiveVanessaFolder(parameters)) || this.getDefaultVanessaFolderValue();
+        folder = folder.trim();
         const root = this.getWorkspaceRootPath();
         if (root) { folder = folder.replace(/\$\{workspaceFolder\}|^#SourcesPath(?=$|[\\/])/gi, root); }
         if (!folder || this.isAbsolutePath(folder) || path.win32.isAbsolute(folder)) { return folder; }
         return root ? path.resolve(root, folder) : folder;
     }
 
+    private vanessaCatalogOptions(cachedOnly = false): import('./vanessaParameterCatalog').VanessaParameterCatalogOptions | undefined {
+        const storage = this._context?.globalStorageUri?.fsPath;
+        if (!storage) { return; }
+        const resource = vscode.workspace.workspaceFolders?.[0]?.uri;
+        const config = workspaceSettings.getConfiguration('kotTestToolkit', resource);
+        const mode = config.get<string>('steps.catalogMode') === 'offline' ? 'offline' : 'online';
+        return { mode, cacheDirectory: path.join(storage, 'vanessa-parameter-catalogs'), cachedOnly,
+            fallbackVersion: config.get<string>('steps.vanessaVersion'), exportSources: vscode.workspace.isTrusted ? async (epf, read) => {
+                const { getConfiguredOneCPlatforms, detectInstalledOneCPlatforms, resolveOneCDesignerExePath } = await import('./oneCPlatform.js');
+                const platform = getConfiguredOneCPlatforms(config)[0] ?? (await detectInstalledOneCPlatforms())[0];
+                if (!platform) { return; }
+                const designer = resolveOneCDesignerExePath(platform.clientExePath);
+                const { withLocalExternalProcessorSources } = await import('./localStepCatalogDump.js');
+                const { buildDirectSpawnCommand, runDirectProcess } = await import('./directProcessLaunch.js');
+                return kotUi.withProgress({ title: vscode.l10n.t('Generating the local Vanessa parameter catalog…'),
+                    location: vscode.ProgressLocation.Notification, cancellable: true }, (_progress, token) =>
+                    withLocalExternalProcessorSources(epf, designer,
+                        (args, cwd) => runDirectProcess(buildDirectSpawnCommand(designer, args), { cwd, token }), token, read));
+            } : undefined };
+    }
+
     private vanessaCatalogStatus(snapshot: { authoritative: boolean; version?: string; source?: string }): string {
+        if (snapshot.source === 'online' && snapshot.version) { return this.t('Published parameter catalog: Vanessa {0}', snapshot.version); }
+        if (snapshot.source === 'local' && snapshot.version) { return this.t('Local parameter catalog: Vanessa {0}', snapshot.version); }
         if (snapshot.source === 'documentation') {
             return snapshot.version ? this.t('Vanessa documentation: {0}', snapshot.version) : this.t('Catalog from selected Vanessa documentation');
         }
         return snapshot.authoritative ? snapshot.version ? this.t('Vanessa sources: {0}', snapshot.version) : this.t('Catalog from selected Vanessa sources')
-            : this.t('Built-in parameter catalog');
+            : snapshot.version ? this.t('Built-in parameter catalog: Vanessa {0}', snapshot.version) : this.t('Built-in parameter catalog');
     }
 
     private async refreshVanessaParameterDefinitions(panel: vscode.WebviewPanel, profile: YamlParametersProfile, revision: number): Promise<void> {
         const { loadVanessaParameterCatalogSnapshot, createVanessaParameterFieldDefinitions } = await import('./vanessaParameterCatalog.js');
-        const snapshot = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(profile.buildParameters), this.getWorkspaceRootPath());
+        const snapshot = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(profile.buildParameters, profile.overrideVanessaFolder, profile.settings),
+            this.getWorkspaceRootPath(), this.vanessaCatalogOptions());
         await panel.webview.postMessage({ command: 'vanessaParameterDefinitionsUpdated', activeProfileId: profile.id, revision,
             catalogStatus: this.vanessaCatalogStatus(snapshot), definitions: createVanessaParameterFieldDefinitions(snapshot.definitions, snapshot.authoritative) });
     }
@@ -1793,8 +2161,8 @@ export class YamlParametersManager {
         const currentStoredState = await this.loadParametersState();
         const state = this.normalizeStateFromMessage(message, currentStoredState);
         const activeProfile = this.getActiveProfileFromState(state);
-        const buildParameters = activeProfile.buildParameters;
-        const validationErrors = options.validateBeforeSave
+        const buildParameters = this.withProjectDefaults(activeProfile.buildParameters, undefined, activeProfile.overrideVanessaFolder, activeProfile.settings);
+        const validationErrors = options.validateBeforeSave && this.isSpprEnabled()
             ? this.validateBuildParameters(buildParameters)
             : [];
         await this.saveParametersState(state);
@@ -1827,7 +2195,10 @@ export class YamlParametersManager {
         fallbackState: YamlParametersState
     ): YamlParametersState {
         if (Array.isArray(message.profiles)) {
-            const profiles = this.normalizeProfiles(message.profiles, this.getActiveProfileFromState(fallbackState));
+            const profiles = this.normalizeProfiles(message.profiles, this.getActiveProfileFromState(fallbackState)).map(profile => {
+                const saved = fallbackState.profiles.find(item => item.id === profile.id);
+                return saved?.settings ? { ...profile, settings: saved.settings } : profile;
+            });
             const activeProfileId = String(message.activeProfileId ?? '').trim();
             return {
                 activeProfileId: profiles.some(profile => profile.id === activeProfileId)
@@ -1837,9 +2208,11 @@ export class YamlParametersManager {
             };
         }
 
-        const buildParameters = this.normalizeBuildParametersForUi(
-            this.normalizeParameters(message.buildParameters ?? message.parameters)
-        );
+        if (message.buildParameters === undefined && message.parameters === undefined &&
+            message.additionalVanessaParameters === undefined && message.globalVanessaVariables === undefined) { return fallbackState; }
+
+        const rawBuildParameters = this.normalizeParameters(message.buildParameters ?? message.parameters);
+        const buildParameters = this.normalizeBuildParametersForUi(rawBuildParameters);
         const additionalVanessaParameters = this.normalizeAdditionalVanessaParameters(message.additionalVanessaParameters);
         const globalVanessaVariables = this.normalizeGlobalVanessaVariables(message.globalVanessaVariables);
         const activeProfile = this.getActiveProfileFromState(fallbackState);
@@ -1849,6 +2222,7 @@ export class YamlParametersManager {
             profiles: fallbackState.profiles.map(profile => profile.id === activeProfile.id
                 ? {
                     ...profile,
+                    overrideVanessaFolder: this.hasEditedVanessaOverride(profile, rawBuildParameters),
                     buildParameters,
                     additionalVanessaParameters,
                     globalVanessaVariables
@@ -1864,7 +2238,8 @@ export class YamlParametersManager {
         requestId?: string
     ): Promise<boolean> {
         const activeProfile = this.getActiveProfileFromState(state);
-        const validationErrors = this.validateBuildParameters(activeProfile.buildParameters);
+        const buildParameters = this.withProjectDefaults(activeProfile.buildParameters, undefined, activeProfile.overrideVanessaFolder, activeProfile.settings);
+        const validationErrors = this.isSpprEnabled() ? this.validateBuildParameters(buildParameters) : [];
         const catalogRevision = ++this.vanessaCatalogRevision;
         // Publish the saved profile before refreshing derived files and the Test Manager.
         await panel.webview.postMessage({
@@ -1872,7 +2247,8 @@ export class YamlParametersManager {
             catalogRevision,
             requestId,
             activeProfileId: state.activeProfileId,
-            profiles: state.profiles,
+            profiles: state.profiles.map(({ settings: _settings, ...profile }) => profile),
+            buildParameterDefinitions: await this.getLocalizedBuildParameterDefinitions(),
             savedAt,
             kind: validationErrors.length > 0 ? 'warning' : 'saved',
             message: validationErrors.length > 0
@@ -1907,27 +2283,35 @@ export class YamlParametersManager {
         });
     }
 
-    private async manageProfiles(
+    public async manageProfiles(
         panel: vscode.WebviewPanel,
         message: {
             requestId?: unknown;
             profiles?: unknown;
             activeProfileId?: unknown;
+            targetProfileId?: unknown;
             buildParameters?: unknown;
             parameters?: unknown;
             additionalVanessaParameters?: unknown;
             globalVanessaVariables?: unknown;
         }
     ): Promise<void> {
-        const currentStoredState = await this.loadParametersState();
+        let currentStoredState = await this.loadParametersState();
         let state = this.normalizeStateFromMessage(message, currentStoredState);
         const persistSelection = async () => {
-            await this.saveParametersState(state);
+            await this.saveParametersState(state, currentStoredState);
             const scanRootChanged = await this.postProfilesStateUpdated(
                 panel, state, new Date().toISOString(), String(message.requestId || '')
             );
             if (!scanRootChanged) { await this.notifyPhaseSwitcherStateChanged(); }
         };
+
+        if (typeof message.targetProfileId === 'string') {
+            if (!state.profiles.some(profile => profile.id === message.targetProfileId)) { throw new Error(this.t('The active profile changed. Review the settings again.')); }
+            state = { ...state, activeProfileId: message.targetProfileId };
+            await persistSelection();
+            return;
+        }
 
         const activeProfile = this.getActiveProfileFromState(state);
         const legacySaved = await this._context.secrets.get(YAML_PARAMETERS_KEY);
@@ -1986,9 +2370,10 @@ export class YamlParametersManager {
                 });
                 if (legacy) {
                     // Preserve edits made before opening the picker, then import into that state.
-                    await this.saveParametersState(state);
+                    await this.saveParametersState(state, currentStoredState);
                     await this.importLegacyProfile(legacy.profileId);
                     state = await this.loadParametersState();
+                    currentStoredState = state;
                 }
                 break;
             }
@@ -2100,7 +2485,8 @@ export class YamlParametersManager {
         globalVanessaVariables: GlobalVanessaVariable[],
         activeProfileId: string,
         profiles: YamlParametersProfile[],
-        initialTab: 'build' | 'additional' = 'build'
+        initialTab: 'build' | 'additional' | 'launch' = 'build',
+        inSettings = false
     ): Promise<string> {
         try {
             // URIs для ресурсов
@@ -2110,8 +2496,11 @@ export class YamlParametersManager {
             const textScriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'media', 'kotWebviewText.js'));
             const splitScriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'media', 'kotWebviewSplit.js'));
             const buildParameterStateScriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'media', 'yamlBuildParameterState.js'));
+            const { standaloneLaunchParameterKeys } = await import('./standaloneFeatureLaunch.js');
             const { loadVanessaParameterCatalogSnapshot, createVanessaParameterFieldDefinitions } = await import('./vanessaParameterCatalog.js');
-            const vanessaCatalog = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(buildParameters), this.getWorkspaceRootPath());
+            const activeProfile = profiles.find(profile => profile.id === activeProfileId);
+            const vanessaCatalog = await loadVanessaParameterCatalogSnapshot(this.getVanessaCatalogFolder(buildParameters, activeProfile?.overrideVanessaFolder, activeProfile?.settings),
+                this.getWorkspaceRootPath(), this.vanessaCatalogOptions());
             const vanessaParameterDefinitions = createVanessaParameterFieldDefinitions(vanessaCatalog.definitions, vanessaCatalog.authoritative);
 
             // Nonce для CSP
@@ -2125,33 +2514,54 @@ export class YamlParametersManager {
             // Создаем объект переводов
             const loc = {
                 title: this.t('Compilation and run parameters'),
-                projectProfiles: this.escapeHtml(this.projectRoot
-                    ? this.t('Profiles for project: {0}', vscode.workspace.workspaceFolders?.[0]?.name || path.basename(this.projectRoot))
-                    : this.t('Profiles for this empty window')),
+                launchSectionTitle: this.t('Launch profile'),
+                launchSectionDescription: this.t('Launch parameters shared by SPPR and standalone features.'),
+                sharedLibrariesHint: this.t('Inherited project library folders: {0}', '{0}'),
                 buildSectionTitle: this.t('SPPR build parameters'),
                 resizePanels: this.t('Resize panels'),
-                buildSectionDescription: this.t('Parameters saved into yaml_parameters.json for СборкаТекстовСценариев processing.'),
+                buildSectionDescription: this.t('Parameters passed to the SPPR compiler.'),
                 buildModelDbWarning: this.t('ModelDBSettings is empty. SPPR can still build with AuthCompile=False, but it will not resolve TestClient logins/passwords by profile automatically.'),
                 buildModelDbWarningStrict: this.t('ModelDBSettings is empty. SPPR cannot validate or resolve TestClient credentials while AuthCompile=True, so Apply/export is blocked until you fill it.'),
                 buildParameterCatalogTitle: this.t('SPPR parameter catalog'),
+                refreshSpprParameterCatalog: this.t('Refresh parameter detection from the current SPPR compiler'),
+                detectedSpprParameter: this.t('Detected in the current compiler EPF'),
                 buildParameterCatalogDescription: this.t('Select a supported SPPR parameter and add it as a separate row. Fixed rows stay at the top.'),
                 buildParameterSelectLabel: this.t('Supported parameter'),
                 addCustomBuildParameter: this.t('Add custom parameter'),
+                sharedVanessaLibrary: this.t('The built-in Vanessa library follows VanessaFolder. This field contains additional library paths.'),
                 fixedBuildParameterHint: this.t('This parameter is fixed and cannot be removed.'),
                 resetBuildParameterValue: this.t('Reset value to default'),
                 noMatchingBuildParameters: this.t('No parameters found'),
                 genericBuildParameterDescription: this.t('Additional SPPR parameter passed to СборкаТекстовСценариев.'),
                 customBuildParameterDescription: this.t('User parameter added manually and passed to SPPR processing.'),
-                additionalSectionTitle: this.t('Additional Vanessa Automation parameters'),
+                additionalSectionTitle: this.t('Vanessa Automation settings'),
+                futureVanessaSettings: this.t('Future launches'),
+                runtimeVanessaSettings: this.t('Current Vanessa session'),
+                transferToRuntime: this.t('Transfer to current session'),
+                transferToProfile: this.t('Transfer to future launches'),
+                selectRuntimeValue: this.t('Transfer'),
+                runtimeTransferDescription: this.t('Select values to copy from the current session to the active profile. The row action copies one value.'),
+                vanessaNameMode: this.t('Parameter name format'),
+                readableVanessaNames: this.t('Readable names'),
+                technicalVanessaNames: this.t('Technical names'),
+                runtimeVersionLabel: this.t('Connected Vanessa {0}', '{0}'),
+                refreshVanessaSettings: this.t('Refresh'),
+                loadingRuntime: this.t('Reading current Vanessa settings…'),
+                runtimeStringOnly: this.t('MCP returns a text representation without its 1C type. Replacing it stores a string.'),
+                runtimeParameterDescription: this.t('Field from the current Vanessa Automation session.'),
+                apply: this.t('Apply'),
                 additionalSectionDescription: this.t('Vanessa Automation settings, using the same keys as VAParams.json: generator language, libraries, reports, and more. KOT adds them to the launch JSON. Import settings exported from Vanessa here.'),
+                invalidGlobalJson: this.escapeHtml(this.t('Enter a valid JSON value. Use double quotes for text.')),
+                invalidGlobalName: this.escapeHtml(this.t('Use a variable name made of letters, digits and underscores, starting with a letter or underscore.')),
                 globalVarsSectionTitle: this.t('Global variables'),
-                globalVarsSectionDescription: this.t('Initial global variable values ($$Name$$) passed through GlobalVars in the launch JSON. View and edit current values in Vanessa variables.'),
+                globalVarsSectionDescription: this.t('Initial values of global variables ($$Name$$). Enter each value as JSON, including double quotes for text.'),
                 pathHint: this.t('You can use relative paths from project root or full paths.'),
-                sectionsHint: this.t('• SPPR tab: parameters for СборкаТекстовСценариев. Processing uses them to build yaml_parameters.json and Vanessa settings JSON, but not all VAParams keys are supported.\n• Additional tab: Vanessa Automation settings, using the same keys as VAParams.json. Import settings exported from Vanessa here; KOT merges them into the launch JSON.\n• Global variables tab: initial global variable values ($$Name$$), added to GlobalVars in the launch JSON. Current values are in Vanessa variables.\n• VAParams: runtime JSON settings for Vanessa Automation scenario launch.\n• Priority: if the same key exists in SPPR and Additional tabs, SPPR value wins by default. To override it, enable \"Override existing value\" in Additional tab.'),
+                sectionsHint: this.t('SPPR build parameters go to the compiler. Vanessa Automation settings and GlobalVars go to the launch JSON. To replace an existing value, enable Override existing value.'),
                 addBuildParameter: this.t('Add build parameter'),
                 addAdditionalParameter: this.t('Add additional parameter'),
                 runningVanessa: this.t('Running Vanessa…'),
                 browse: this.t('Browse…'),
+                chooseInfobase: this.t('Choose target infobase'),
                 runningVanessaHint: this.t('View or edit session settings, apply these additional parameters, or apply a VAParams JSON file.'),
                 addGlobalVariable: this.t('Add global variable'),
                 resetDefaults: this.t('Reset build defaults'),
@@ -2190,7 +2600,7 @@ export class YamlParametersManager {
                 actions: this.t('Actions'),
                 createFile: this.t('Save file'),
                 saveAdditionalFile: this.t('Save additional file'),
-                loadFromJson: this.t('Load from JSON'),
+                loadFromJson: this.t('Load SPPR compilation parameters from JSON'),
                 loadAdditionalFromJson: this.t('Import VAParams/JSON'),
                 saveGlobalVarsFile: this.t('Save global variables file'),
                 loadGlobalVarsFromJson: this.t('Import GlobalVars/JSON'),
@@ -2256,19 +2666,44 @@ export class YamlParametersManager {
                     .join('')
             );
             const scriptData: Record<string, unknown> = {
-                buildParameterDefinitionsJson: this.getBuildParameterDefinitions(),
+                buildParameterDefinitionsJson: await this.getLocalizedBuildParameterDefinitions(),
                 vanessaParameterDefinitionsJson: vanessaParameterDefinitions,
                 vanessaCatalogStatusJson: this.vanessaCatalogStatus(vanessaCatalog),
                 fixedBuildParameterKeysJson: this.getFixedBuildParameterKeys(),
                 buildParametersJson: buildParameters, additionalParametersJson: additionalVanessaParameters,
                 globalVanessaVariablesJson: globalVanessaVariables, defaultBuildParametersJson: this.getDefaultParameters(),
-                profilesJson: profiles, activeProfileIdJson: activeProfileId, initialTabJson: initialTab
+                profilesJson: profiles.map(({ settings: _settings, ...profile }) => profile), activeProfileIdJson: activeProfileId, initialTabJson: initialTab,
+                launchParametersJson: standaloneLaunchParameterKeys
             };
             for (const [key, value] of Object.entries(scriptData)) {
                 htmlContent = htmlContent.replace(`\${${key}}`, () => JSON.stringify(value).replace(/</g, '\\u003c'));
             }
 
             // Заменяем переводы
+            const sharedVanessa = this.getSharedVanessaEpfPath();
+            const settingsStyles = inSettings ? webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'media', 'kotWorkspace.css')) : undefined;
+            htmlContent = htmlContent.replace('${settingsStylesheet}', () => settingsStyles ? `<link href="${settingsStyles}" rel="stylesheet">` : '');
+            htmlContent = htmlContent.replace('${settingsBodyClass}', () => inSettings ? 'class="kot-profiles-settings"' : '');
+            htmlContent = htmlContent.replace('${spprEnabled}', () => String(this.isSpprEnabled()));
+            htmlContent = htmlContent.replace('${canonicalProfileSettings}', () => String(!!this.profileDefinitions));
+            htmlContent = htmlContent.replace('${sharedLibraryDirectories}', () => this.escapeHtml(this.getSharedLibraryDirectories()));
+            htmlContent = htmlContent.replace('${settingsShellStart}', () => inSettings ? `<div class="workbench"><aside class="navigation">
+                <div class="brand"><span class="brand-icon" aria-hidden="true"></span><strong>KOT for 1C</strong></div>
+                <nav aria-label="KOT"><button class="nav-button" id="openKotSettings" type="button">${this.escapeHtml(this.t('Settings'))}</button>
+                <span class="nav-button selected" aria-current="page">${this.escapeHtml(this.t('Compilation and run parameters'))}</span></nav>
+                <div id="section-navigation" role="tablist" aria-orientation="vertical"></div>
+                <div class="navigation-actions">${[
+                    ['agent', 'Connect AI', '…'], ['setup', 'Start project setup', '…'],
+                    ['native', 'Open VS Code Settings'],
+                    ['repository', 'Project GitHub'], ['changelog', 'Changelog']
+                ].map(([action, label, suffix]) => `<button class="text-button" type="button" data-settings-link="${action}">${this.escapeHtml(this.t(label))}${suffix ?? ''}</button>`).join('')}</div>
+                <div class="settings-profile"><label for="settings-profile">${this.escapeHtml(this.t('Profile'))}</label><select id="settings-profile"></select>
+                <button class="profile-manage" id="settings-manage-profiles" type="button" title="${this.escapeHtml(this.t('Manage profiles'))}" aria-label="${this.escapeHtml(this.t('Manage profiles'))}"><span class="codicon codicon-settings-gear" aria-hidden="true"></span></button></div>
+                </aside><main id="content" class="profiles-page">` : '');
+            htmlContent = htmlContent.replace('${settingsShellEnd}', () => inSettings ? '</main></div>' : '');
+            htmlContent = htmlContent.replace('${sharedVanessaFolder}', () => this.escapeHtml(normalizeVanessaFolderValue(sharedVanessa ?? '')));
+            htmlContent = htmlContent.replace('${sharedVanessaPath}', () => sharedVanessa
+                ? this.escapeHtml(this.t('Vanessa for compilation and run follows KOT settings: {0}', sharedVanessa)) : '');
             htmlContent = htmlContent.replace('${localeHtmlLang}', localeHtmlLang);
             for (const [k, v] of Object.entries(loc)) {
                 htmlContent = htmlContent.replace(new RegExp(`\\$\\{loc\\.${k}\\}`, 'g'), () => v);

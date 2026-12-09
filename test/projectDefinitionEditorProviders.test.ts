@@ -1,5 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
-import { isUserStepAvailable } from '../src/projectDefinition';
+import * as projectDefinition from '../src/projectDefinition';
 import * as parameterUtils from '../src/scenarioParameterUtils';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import * as projectDefinitionSnippet from '../src/projectDefinitionSnippet';
 import * as compilerSyntax from '../src/scenarioCompilerSyntax';
+import * as definitionMatcher from '../src/projectDefinitionMatcher';
 
 interface Definition {
     id: string;
@@ -101,19 +102,21 @@ const vscode = {
     }
 };
 
-function loadProvider(fileName: string): Record<string, unknown> {
+function loadProvider(fileName: string, api = vscode): Record<string, unknown> {
     const moduleObject = { exports: {} as Record<string, unknown> };
     vm.runInNewContext(transpileModule(fileName), {
         module: moduleObject,
         exports: moduleObject.exports,
+        process,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
-            if (specifier === './projectDefinition') { return { isUserStepAvailable }; }
+            if (specifier === './projectDefinition') { return projectDefinition; }
             if (specifier === './spprScenarioFiles.js') { return { readNativeScenarioMetadata: async () => ({ uri: { toString: () => 'file:///repo/meta.yaml' }, text: 'ТипФайла: Сценарий\nПараметрыСценария:\n    - ПараметрыСценария1:\n        Имя: Amount\n        Значение: 42\n' }) }; }
             if (specifier === './scenarioParameterUtils') { return parameterUtils; }
             if (specifier === './scenarioCompilerSyntax') { return compilerSyntax; }
+            if (specifier === './projectDefinitionMatcher') { return definitionMatcher; }
             if (specifier === 'vscode') {
-                return vscode;
+                return api;
             }
             if (specifier === 'path') {
                 return path;
@@ -459,10 +462,12 @@ test('hover renders every ambiguous definition with its source and open link', a
     provider.isFeatureDocument = () => true;
     provider.isInScenarioTextBlock = () => true;
     provider.provideVariableHover = async () => null;
+    provider.getHoverTranslator = async () => (message: string) => message;
 
     const hover = await provider.provideHover(
         {
-            fileName: 'test.feature', languageId: 'gherkin', uri: { toString: () => 'file:///test.feature' },
+            fileName: 'test.feature', languageId: 'gherkin', uri: { toString: () => 'file:///test.feature' }, version: 2,
+            getText: () => 'And shared step',
             lineAt: () => ({ text: 'And shared step' })
         },
         { line: 0, character: 8 },
@@ -475,6 +480,9 @@ test('hover renders every ambiguous definition with its source and open link', a
     assert.match(markdown, /Project\.Shared/);
     assert.match(markdown, /Then shared step/);
     assert.equal((markdown.match(/command:kotTestToolkit\.openProjectDefinition/g) ?? []).length, 2);
+    const libraryLink = /command:kotTestToolkit\.openEditorStepInLibrary\?([^)]*)/u.exec(markdown)?.[1];
+    assert.ok(libraryLink);
+    assert.deepEqual(JSON.parse(decodeURIComponent(libraryLink)), [{ uri: 'file:///test.feature', line: 0, version: 2 }]);
 });
 
 test('hover open command captures the nested scenario location', async () => {
@@ -502,11 +510,13 @@ test('hover open command captures the nested scenario location', async () => {
     provider.isFeatureDocument = () => true;
     provider.isInScenarioTextBlock = () => true;
     provider.provideVariableHover = async () => null;
+    provider.getHoverTranslator = async () => (message: string) => message;
 
     const hover = await provider.provideHover(
         {
             fileName: 'caller.feature', languageId: 'gherkin',
-            uri: { toString: () => 'file:///repo/tests/caller.feature' },
+            uri: { toString: () => 'file:///repo/tests/caller.feature' }, version: 1,
+            getText: () => 'And I create indicator widget for business pulse',
             lineAt: () => ({ text: 'And I create indicator widget for business pulse' })
         },
         { line: 0, character: 12 },
@@ -526,6 +536,96 @@ test('hover open command captures the nested scenario location', async () => {
     assert.equal(argument.definitionId, targetLocation.uri);
     assert.equal(argument.resourceUri, 'file:///repo/tests/caller.feature');
     assert.deepEqual(argument.location, targetLocation);
+
+    const libraryLink = /command:kotTestToolkit\.openEditorStepInLibrary\?([^)]*)/u.exec(hover.contents.value)?.[1];
+    assert.ok(libraryLink);
+    const targets = JSON.parse(decodeURIComponent(libraryLink));
+    const api = { ...vscode, workspace: { ...vscode.workspace, textDocuments: [] },
+        Uri: { parse: (value: string) => ({ toString: () => value }) } };
+    const reveal = loadProvider('scenarioEditorStepCommands.ts', api).revealEditorStepInLibrary as (...args: any[]) => Promise<void>;
+    const opened: unknown[][] = [];
+    await reveal({ ensureReady: async () => ({ byId: new Map() }) }, (...args: unknown[]) => opened.push(args), targets);
+    assert.deepEqual(opened.map(([, id, location]) => ({ id, location })), [{ id: targetLocation.uri, location: targetLocation }]);
+});
+
+test('the library command from a hover uses the hovered document and works without an active editor', async () => {
+    const uri = { toString: () => 'file:///repo/test.feature' };
+    const document = { uri, version: 3, lineCount: 3, fileName: 'test.feature', getText: () => 'Given other step\nshared step\n | value |' };
+    const api = { ...vscode, window: { activeTextEditor: undefined, showInformationMessage: () => assert.fail('The hover target should resolve') },
+        Uri: { parse: (value: string) => ({ toString: () => value }) },
+        workspace: { ...vscode.workspace, textDocuments: [document] } };
+    const reveal = loadProvider('scenarioEditorStepCommands.ts', api).revealEditorStepInLibrary as (...args: any[]) => Promise<void>;
+    const item = definition({ id: 'builtin:shared', kind: 'builtInStep', template: 'And shared step', sourceLabel: 'Vanessa' });
+    const view = {};
+    const opened: unknown[][] = [];
+    await reveal({ ensureReady: async () => view, resolve: async (resource: unknown, invocation: string, prepared: unknown) => {
+        assert.equal(resource, uri); assert.equal(invocation, 'shared step'); assert.equal(prepared, view);
+        return { kind: 'unique', match: { definition: item } };
+    } }, (...args: unknown[]) => opened.push(args), { uri: uri.toString(), line: 2, version: 3 });
+    assert.deepEqual(opened, [[uri, item.id]]);
+    await reveal({ ensureReady: async () => ({ byId: new Map([[item.id, item]]) }), resolve: () => assert.fail('The hover definition is already identified') },
+        (...args: unknown[]) => opened.push(args), { uri: uri.toString(), line: 2, version: 2, definitionId: item.id });
+    assert.deepEqual(opened.at(-1), [uri, item.id]);
+    api.workspace.textDocuments.length = 0;
+    await reveal({ ensureReady: async () => ({ byId: new Map([[item.id, item]]) }), resolve: () => assert.fail('The hover definition is already identified') },
+        (...args: unknown[]) => opened.push(args), [{ uri: uri.toString(), line: 2, version: 2, definitionId: item.id }]);
+    assert.equal((opened.at(-1)?.[0] as { toString(): string }).toString(), uri.toString());
+    assert.equal(opened.at(-1)?.[1], item.id);
+    await reveal({ ensureReady: async () => ({ byId: new Map() }), resolve: () => assert.fail('The main scenario ID already identifies the card') },
+        (...args: unknown[]) => opened.push(args), { uri: uri.toString(), line: 2, definitionId: 'mainScenario:file:///repo/scen.yaml' });
+    assert.equal(opened.at(-1)?.[1], 'mainScenario:file:///repo/scen.yaml');
+});
+
+test('the editor menu opens the nested scenario itself or resolves a call from its argument block', async () => {
+    const uriText = 'file:///repo/tests/nested/scen.yaml';
+    const uri = { scheme: 'file', path: '/repo/tests/nested/scen.yaml', toString: () => uriText };
+    const document = { uri, version: 4, lineCount: 8, fileName: 'nested/scen.yaml', getText: () =>
+        'ТипФайла: Сценарий\nДанныеСценария:\n    Имя: Nested\n    Описание: |\n        """\nТекстСценария: |\n    And Child\n        Amount = "42"' };
+    const editor = { document, selection: { active: { line: 2 } } };
+    const api = { ...vscode, Uri: { from: () => uri }, window: { activeTextEditor: editor, visibleTextEditors: [editor],
+        showInformationMessage: () => assert.fail('The nested scenario or its call should resolve') },
+        workspace: { ...vscode.workspace, textDocuments: [document] } };
+    const reveal = loadProvider('scenarioEditorStepCommands.ts', api).revealEditorStepInLibrary as (...args: any[]) => Promise<void>;
+    const own = definition({ id: uriText, kind: 'nestedScenario', template: 'Nested', sourceLabel: 'Nested scenario',
+        definitionLocation: { uri: uriText, range: { start: { line: 2, character: 9 }, end: { line: 2, character: 15 } } } });
+    const child = definition({ id: 'child', kind: 'nestedScenario', template: 'Child', sourceLabel: 'Nested scenario' });
+    const resolver = { ensureReady: async () => ({ all: [own] }), resolve: async (_uri: unknown, invocation: string, _view: unknown, options: { compilerScenario: boolean }) => {
+        assert.equal(invocation.trim(), 'And Child'); assert.equal(options.compilerScenario, true);
+        return { kind: 'unique', match: { definition: child } };
+    } };
+    const opened: string[] = [];
+    const open = (_uri: unknown, id: string) => opened.push(id);
+    const commandUri = { scheme: 'file', path: '/repo/tests/nested/scen.yaml' };
+    await reveal(resolver, open, commandUri);
+    editor.selection.active.line = 7;
+    await reveal(resolver, open, commandUri);
+    assert.deepEqual(opened, [uriText, child.id]);
+});
+
+test('the editor menu opens the nested scenario itself or resolves a call from its argument block', async () => {
+    const uriText = 'file:///repo/tests/nested/scen.yaml';
+    const uri = { scheme: 'file', path: '/repo/tests/nested/scen.yaml', toString: () => uriText };
+    const document = { uri, version: 4, lineCount: 8, fileName: 'nested/scen.yaml', getText: () =>
+        'ТипФайла: Сценарий\nДанныеСценария:\n    Имя: Nested\n    Описание: |\n        ` ` `\nТекстСценария: |\n    And Child\n        Amount = "42"' };
+    const editor = { document, selection: { active: { line: 2 } } };
+    const api = { ...vscode, Uri: { from: () => uri }, window: { activeTextEditor: editor, visibleTextEditors: [editor],
+        showInformationMessage: () => assert.fail('The nested scenario or its call should resolve') },
+        workspace: { ...vscode.workspace, textDocuments: [document] } };
+    const reveal = loadProvider('scenarioEditorStepCommands.ts', api).revealEditorStepInLibrary as (...args: any[]) => Promise<void>;
+    const own = definition({ id: uriText, kind: 'nestedScenario', template: 'Nested', sourceLabel: 'Nested scenario',
+        definitionLocation: { uri: uriText, range: { start: { line: 2, character: 9 }, end: { line: 2, character: 15 } } } });
+    const child = definition({ id: 'child', kind: 'nestedScenario', template: 'Child', sourceLabel: 'Nested scenario' });
+    const resolver = { ensureReady: async () => ({ all: [own] }), resolve: async (_uri: unknown, invocation: string, _view: unknown, options: { compilerScenario: boolean }) => {
+        assert.equal(invocation.trim(), 'And Child'); assert.equal(options.compilerScenario, true);
+        return { kind: 'unique', match: { definition: child } };
+    } };
+    const opened: string[] = [];
+    const open = (_uri: unknown, id: string) => opened.push(id);
+    const commandUri = { scheme: 'file', path: '/repo/tests/nested/scen.yaml' };
+    await reveal(resolver, open, commandUri);
+    editor.selection.active.line = 7;
+    await reveal(resolver, open, commandUri);
+    assert.deepEqual(opened, [uriText, child.id]);
 });
 
 

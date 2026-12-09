@@ -4,12 +4,24 @@ import { randomUUID } from 'node:crypto';
 import { AgentStore, type AgentRecord } from './agentStore';
 import { AgentWorkspace, agentHash } from './agentWorkspace';
 
+export const AGENT_REPAIR_DIFF_SCHEME_PREFIX = 'kot-agent-repair-';
+
 export interface AgentChange { readonly path: string; readonly expectedSha256: string | null; readonly text: string }
 export interface AgentProposedChange { readonly path: string; readonly expectedSha256: string | null; readonly text?: string;
     readonly edits?: readonly { readonly search: string; readonly replace: string; readonly occurrence?: number }[] }
+interface AppliedRepairFile { readonly path: string; readonly before: string | null; readonly after: string }
+const appliedFile = (change: AgentChange): AppliedRepairFile => ({ path: change.path, before: change.expectedSha256, after: agentHash(change.text) });
+
+export function getAppliedRepair(record: AgentRecord | undefined): { files: readonly AppliedRepairFile[]; configuration: boolean } | undefined {
+    if (record?.kind !== 'repair' || record.status !== 'completed') { return; }
+    const result = record.result as { applied?: readonly AppliedRepairFile[]; configuration?: boolean } | undefined;
+    return { files: result?.applied ?? (record.request.changes as AgentChange[]).map(appliedFile),
+        configuration: result?.configuration ?? (record.request.risks as string[] | undefined)?.includes('configuration') ?? false };
+}
 export interface AgentRepairPorts {
     policy(): 'read-only' | 'tests' | 'all';
     classify(file: string): Promise<'test' | 'configuration' | 'unknown'>;
+    prepareCompanionChanges?(selected: readonly AgentChange[], proposed: readonly AgentChange[]): Promise<readonly AgentChange[]>;
     assertEditable(files: readonly string[]): void;
     changed(files: readonly string[]): Promise<void>;
     busy(): boolean;
@@ -26,7 +38,7 @@ function automaticActionEdit(before: string, after: string): boolean {
 }
 
 export class AgentRepairs {
-    private applying = false;
+    private applying?: string;
     constructor(private readonly store: AgentStore, private readonly workspace: AgentWorkspace, private readonly ports: AgentRepairPorts) {}
     async propose(input: { changes: readonly AgentProposedChange[]; reason: string; evidence: readonly string[]; operationId?: string }) {
         if (!input.changes.length || input.changes.length > 20 || input.reason.trim().length < 20 || !input.evidence.length) {
@@ -82,25 +94,41 @@ export class AgentRepairs {
         await this.store.update(record.id, value => { value.status = approvalRequired ? 'awaiting_approval' : 'awaiting_agent'; });
         return this.store.get(record.id);
     }
-    async approve(id: string, approved: boolean): Promise<AgentRecord> {
-        const record = await this.store.get(id);
-        if (record.kind !== 'repair' || record.status !== 'awaiting_approval') { throw new Error('This repair is not awaiting a user decision.'); }
+    async decide(id: string, selected: readonly number[]): Promise<AgentRecord> {
+        if (selected.length) { return this.applyChanges(id, selected); }
         return this.store.update(id, value => {
-            value.status = approved ? 'awaiting_agent' : 'cancelled';
-            value.events.push({ time: new Date().toISOString(), kind: 'user_decision', data: { approved } });
+            if (this.applying === id) { throw new Error('Wait for the active operation before applying changes.'); }
+            if (value.kind !== 'repair' || value.status !== 'awaiting_approval') { throw new Error('This repair is not awaiting a user decision.'); }
+            value.status = 'cancelled';
+            value.result = { applied: [], rejected: (value.request.changes as AgentChange[]).map(change => change.path), verified: false };
+            value.events.push({ time: new Date().toISOString(), kind: 'user_decision', data: { approved: false } });
         });
     }
-    async apply(id: string): Promise<AgentRecord> {
+    apply(id: string): Promise<AgentRecord> { return this.applyChanges(id); }
+
+    private async applyChanges(id: string, selected?: readonly number[]): Promise<AgentRecord> {
         if (this.applying || this.ports.busy()) { throw new Error('Wait for the active operation before applying changes.'); }
-        this.applying = true;
+        this.applying = id;
         try {
             const record = await this.store.get(id);
-            if (record.kind !== 'repair' || record.status !== 'awaiting_agent') { throw new Error('This repair is not ready or requires approval.'); }
-            const changes = record.request.changes as AgentChange[];
-            const approved = record.events.some(event => event.kind === 'user_decision' && (event.data as { approved: boolean }).approved);
-            if (this.ports.policy() === 'read-only' && !approved || record.request.risks && (record.request.risks as string[]).includes('configuration') && this.ports.policy() !== 'all' && !approved) {
+            if (record.kind !== 'repair' || record.status !== (selected ? 'awaiting_approval' : 'awaiting_agent')) {
+                throw new Error('This repair is not ready or requires approval.');
+            }
+            const proposed = record.request.changes as AgentChange[];
+            const indices = new Set(selected);
+            if (selected && (indices.size !== selected.length || selected.some(index => !Number.isSafeInteger(index) || index < 0 || index >= proposed.length))) {
+                throw new Error('Invalid repair file selection.');
+            }
+            const changes = selected ? proposed.filter((_, index) => indices.has(index)) : proposed;
+            const rejected = selected ? proposed.filter((_, index) => !indices.has(index)).map(change => change.path) : [];
+            const approvedInPanel = selected !== undefined;
+            const approved = approvedInPanel || record.events.some(event => event.kind === 'user_decision' && (event.data as { approved: boolean }).approved);
+            const proposedConfiguration = (record.request.risks as string[] | undefined)?.includes('configuration') ?? false;
+            if (!approved && (this.ports.policy() === 'read-only' || proposedConfiguration && this.ports.policy() !== 'all')) {
                 throw new Error('The current policy requires a user decision.');
             }
+            const configuration = proposedConfiguration && (!rejected.length ||
+                (await Promise.all(changes.map(change => this.ports.classify(change.path)))).includes('configuration'));
             this.ports.assertEditable(changes.map(change => change.path));
             const prepared: Array<{ change: AgentChange; before: string | null }> = [];
             const check = async (change: AgentChange) => {
@@ -112,7 +140,11 @@ export class AgentRepairs {
                 return before;
             };
             for (const change of changes) { prepared.push({ change, before: await check(change) }); }
+            const companions = await this.ports.prepareCompanionChanges?.(changes, proposed) ?? [];
+            this.ports.assertEditable(companions.map(change => change.path));
+            for (const change of companions) { prepared.push({ change, before: await check(change) }); }
             const applied: typeof prepared = [];
+            let completed: AgentRecord;
             try {
                 for (const item of prepared) {
                     await check(item.change); this.ports.assertEditable([item.change.path]);
@@ -122,6 +154,11 @@ export class AgentRepairs {
                     finally { await fs.unlink(temporary).catch(() => undefined); }
                     applied.push(item);
                 }
+                completed = await this.store.update(id, value => {
+                    if (approvedInPanel) { value.events.push({ time: new Date().toISOString(), kind: 'user_decision', data: { approved: true } }); }
+                    value.status = 'completed';
+                    value.result = { applied: applied.map(item => appliedFile(item.change)), rejected, configuration, verified: false };
+                });
             } catch (error) {
                 for (const item of applied.reverse()) {
                     if (agentHash(await fs.readFile(item.change.path, 'utf8')) !== agentHash(item.change.text)) { continue; }
@@ -129,10 +166,13 @@ export class AgentRepairs {
                 }
                 throw error;
             }
-            await this.store.update(id, value => { value.status = 'completed'; value.result = { applied: changes.map(change => ({ path: change.path,
-                before: change.expectedSha256, after: agentHash(change.text) })), verified: false }; });
-            await this.ports.changed(changes.map(change => change.path));
-            return this.store.get(id);
-        } finally { this.applying = false; }
+            try { await this.ports.changed(applied.map(item => item.change.path)); }
+            catch {
+                const event = { time: new Date().toISOString(), kind: 'source_refresh_failed', data: {} };
+                completed.events.push(event);
+                await this.store.event(id, event.kind, event.data).catch(() => undefined);
+            }
+            return completed;
+        } finally { this.applying = undefined; }
     }
 }

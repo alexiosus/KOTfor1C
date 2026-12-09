@@ -78,7 +78,7 @@ function nativeContextMenus(h: ReturnType<typeof harness>, standaloneFeatures: u
     const source = fs.readFileSync(path.join(process.cwd(), 'media', 'phaseSwitcher.js'), 'utf8');
     const start = source.indexOf('    function closeAssembleOptionsMenu()');
     const end = source.indexOf('    function handlePhaseContextMenu(', start);
-    return vm.runInNewContext(`(function () { let activeContextMenu = null; let activeContextSubmenu = null; ${source.slice(start, end)}; return { showContextMenuAt, showContextSubmenuForItem, closeContextMenu }; }())`, {
+    return vm.runInNewContext(`(function () { let activeContextMenu = null; let activeContextSubmenu = null; let contextSubmenuTrigger = null; ${source.slice(start, end)}; return { showContextMenuAt, showContextSubmenuForItem, closeContextMenu }; }())`, {
         standaloneFeatures, assembleSplitContainer: null, document: h.document, window: h.window,
         HTMLElement: Element, escapeHtmlAttr: (value: string) => value
     });
@@ -271,7 +271,7 @@ test('manager hierarchy assigns one native indentation depth per level and retai
     const label = feature.querySelector('.checkbox-label-text')!;
     assert.ok(feature.children.indexOf(status) < feature.children.indexOf(source));
     assert.ok(feature.children.indexOf(source) < feature.children.indexOf(label));
-    assert.ok(source.querySelector('.codicon-file'));
+    assert.ok(source.querySelector('.codicon-file-code'));
     tree.dispose();
 });
 
@@ -291,7 +291,7 @@ test('disabled manager keeps source navigation while suppressing run and organiz
     tree.dispose();
 });
 
-test('feature rows select on click and do not treat action-button keys as source activation', () => {
+test('a feature row selects and opens on one click without treating the run button as source activation', () => {
     const h = harness('manager');
     assert.ok(h.api, 'shared feature tree API is available');
     const tree = h.create();
@@ -300,8 +300,33 @@ test('feature rows select on click and do not treat action-button keys as source
     row.fire('click');
     assert.equal(row.attributes['aria-selected'], 'true');
     const run = descendants(row).find(value => value.dataset.action === 'run')!;
+    row.fire('click', { target: run });
+    row.fire('click', { detail: 2 });
+    row.fire('dblclick');
     row.fire('keydown', { key: 'Enter', target: run });
-    assert.equal(h.messages.length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.messages)), [
+        { command: 'standaloneFeatureAction', action: 'openFeature', featureId: 'file:///a/same.feature' }
+    ]);
+    tree.dispose();
+});
+
+test('a nested scenario opens on one click with the feature revision and exact line', () => {
+    const h = harness('manager');
+    const tree = h.create();
+    tree.setSnapshot(snapshot);
+    const featureId = 'file:///a/same.feature';
+    const feature = descendants(h.container).find(value => value.dataset.featureId === featureId)!;
+    feature.querySelector('.scenario-resource-toggle')!.fire('click');
+    h.window.fire('message', { data: { command: 'standaloneFeatureScenarios', featureId, revision: 'current',
+        scenarios: [{ title: 'Chosen scenario', line: 5 }] } });
+    const row = h.container.querySelector('.standalone-feature-scenario')!;
+    const title = row.querySelector('.kot-scroll-content')!;
+    row.fire('click', { target: title });
+    row.fire('click', { target: row.querySelector('.feature-scenario-run-btn') });
+    assert.deepEqual(JSON.parse(JSON.stringify(h.messages)), [
+        { command: 'standaloneFeatureContent', action: 'listFeatureScenarios', featureId },
+        { command: 'standaloneFeatureContent', action: 'openFeatureScenario', featureId, line: 5, featureRevision: 'current' }
+    ]);
     tree.dispose();
 });
 
@@ -351,7 +376,7 @@ test('structural refresh restores feature focus without moving the scrolled mana
     tree.dispose();
 });
 
-test('manager features use native source, run, retry, and context-menu affordances', () => {
+test('manager features keep the run-all icon and use status-specific button colors', () => {
     const h = harness('manager');
     const tree = h.create();
     tree.setSnapshot(snapshot);
@@ -361,18 +386,22 @@ test('manager features use native source, run, retry, and context-menu affordanc
     assert.ok(open.querySelector('.open-scenario-icon-idle'));
     assert.ok(open.querySelector('.open-scenario-icon-action'));
     const run = descendants(row).find(value => value.dataset.action === 'run')!;
-    assert.ok(run.querySelector('.codicon-play-circle'));
+    assert.ok(run.querySelector('.codicon-run-all'));
+    assert.equal(run.classList.contains('kot-icon-button'), true);
     open.fire('click');
     tree.setRunArtifacts({ 'file:///a/same.feature': { runStatus: 'passed' } });
-    assert.ok(descendants(row).find(value => value.dataset.action === 'run')!.querySelector('.codicon-check'));
+    assert.ok(run.querySelector('.codicon-run-all'));
+    assert.equal(run.classList.contains('run-scenario-btn-passed'), true);
     tree.setRunArtifacts({ 'file:///a/same.feature': { runStatus: 'failed', canOpenRunLog: true } });
     const retry = descendants(row).find(value => value.dataset.action === 'run')!;
-    assert.ok(retry.querySelector('.run-scenario-icon-failed'));
-    assert.ok(retry.querySelector('.run-scenario-icon-retry'));
+    assert.ok(retry.querySelector('.codicon-run-all'));
+    assert.equal(retry.classList.contains('run-scenario-btn-failed'), true);
     row.fire('contextmenu', { clientX: 40, clientY: 60 });
     const menu = descendants(h.body).find(value => value.attributes.role === 'menu')!;
     assert.ok(menu.classList.contains('phase-context-menu'));
-    assert.deepEqual(descendants(menu).filter(value => value.attributes.role === 'menuitem').slice(0, 6).map(value => value.dataset.action), ['openFeature', 'openScenarioProperties', 'run', 'openJson', 'openLog', 'watchLog']);
+    const actions = descendants(menu).filter(value => value.attributes.role === 'menuitem').map(value => value.dataset.action);
+    assert.deepEqual(actions.slice(0, 7), ['openFeature', 'openScenarioProperties', 'revealFeatureFolder', 'run', 'loadFeatureInVanessa', 'openLog', 'watchLog']);
+    assert.equal(actions.at(-1), 'deleteFeature');
     assert.equal(JSON.stringify(h.messages), JSON.stringify([{ command: 'standaloneFeatureAction', action: 'openFeature', featureId: 'file:///a/same.feature' }]));
     tree.dispose();
 });
@@ -504,9 +533,18 @@ test('opening a standalone context menu dismisses the main menu and its submenu'
     const tree = h.create();
     tree.setSnapshot(snapshot);
     native = nativeContextMenus(h, tree);
-    native.showContextMenuAt(80, 100, [{ label: 'Open main scenario' }], 'main');
+    native.showContextMenuAt(80, 100, [{ label: 'Open main scenario', children: [{ label: 'Open JSON' }] }], 'main');
     const mainMenu = descendants(h.body).find(value => value.classList.contains('phase-context-menu'))!;
-    native.showContextSubmenuForItem(mainMenu.children[0], [{ label: 'Open JSON' }], 'main:json');
+    const trigger = mainMenu.children[0];
+    trigger.fire('click');
+    assert.equal(trigger.attributes['aria-expanded'], 'true');
+    assert.ok(mainMenu.classList.contains('has-open-submenu'));
+    trigger.fire('click');
+    assert.equal(trigger.attributes['aria-expanded'], 'false');
+    assert.equal(mainMenu.classList.contains('has-open-submenu'), false);
+    assert.ok(h.body.contains(mainMenu));
+    assert.equal(descendants(h.body).some(value => value.classList.contains('phase-context-submenu')), false);
+    trigger.fire('click');
     const submenu = descendants(h.body).find(value => value.classList.contains('phase-context-submenu'))!;
     const row = descendants(h.container).find(value => value.dataset.featureId === 'file:///a/same.feature')!;
     row.fire('contextmenu', { clientX: 40, clientY: 60 });

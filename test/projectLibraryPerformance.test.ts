@@ -1,13 +1,44 @@
 import { v3Fixture } from './helpers/projectFormat';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { loadProjectScenarioMetadata, setProjectSourceCleanupGuard } from '../src/projectLibraryMetadata';
+import { loadProjectScenarioMetadata, reloadProjectScenarioMetadata, clearProjectLibrarySnapshot, setProjectSourceCleanupGuard } from '../src/projectLibraryMetadata';
 import { ProjectLibraryStore } from '../src/projectLibraryStore';
 
+test('bulk metadata projection validates the project format once per root instead of once per scenario', async t => {
+    const root = await v3Fixture(fs.mkdtemp(path.join(os.tmpdir(), 'kot-metadata-format-')));
+    t.after(async () => {
+        assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    t.after(() => clearProjectLibrarySnapshot(root));
+    const infos: any[] = Array.from({ length: 100 }, (_, index) => {
+        const file = path.join(root, 'tests', `scenario-${index}`, 'meta.yaml');
+        return { name: `Scenario ${index}`, uid: `uid-${index}`,
+            yamlFileUri: { scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href } };
+    });
+    const original = fsSync.readFileSync;
+    let formatReads = 0;
+    fsSync.readFileSync = ((file: any, ...args: any[]) => {
+        if (String(file) === path.join(root, '.kot', 'project.yml')) { formatReads++; }
+        return (original as any)(file, ...args);
+    }) as typeof fsSync.readFileSync;
+    try {
+        const loaded = await loadProjectScenarioMetadata(infos, [root], [root], false, undefined, undefined, undefined, 'display');
+        assert.equal(loaded.length, 100);
+        assert.ok(formatReads <= 8, `One root must not require ${formatReads} synchronous format reads`);
+        const initialFormatReads = formatReads;
+        formatReads = 0;
+        const refreshed = await reloadProjectScenarioMetadata(infos, [root], [root]);
+        assert.equal(refreshed.length, 100);
+        assert.ok(formatReads <= 8, `Refresh must not require ${formatReads} synchronous format reads`);
+        t.diagnostic(`100 scenarios: ${initialFormatReads} format reads on load, ${formatReads} on metadata refresh`);
+    } finally { fsSync.readFileSync = original; }
+});
 test('group-only reads do not inspect source files or adjacent metadata', async t => {
     const root = await v3Fixture(fs.mkdtemp(path.join(os.tmpdir(), 'kot-groups-only-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -74,15 +74,6 @@
       "labelEn": "Collapse service blocks on open"
     },
     {
-      "key": "kotTestToolkit.editor.autoOpenTestProperties",
-      "label": "Открывать свойства выбранного теста",
-      "section": "editor",
-      "advanced": false,
-      "preferredScope": "user",
-      "hint": "Автоматически показывать свойства теста в правой боковой панели при открытии YAML сценария, процесса, настроек запуска или соседних метаданных KOT.",
-      "labelEn": "Open properties for the selected test"
-    },
-    {
       "key": "kotTestToolkit.editor.useFeatureLanguageModeForScenarioYaml",
       "label": "Редактировать текст YAML как Gherkin",
       "section": "editor",
@@ -181,7 +172,7 @@
       "section": "project",
       "advanced": false,
       "preferredScope": "folder",
-      "editor": "manager",
+      "editor": "string-list",
       "hint": "Проекты.",
       "labelEn": "Projects"
     },
@@ -191,7 +182,7 @@
       "section": "project",
       "advanced": false,
       "preferredScope": "folder",
-      "editor": "manager",
+      "editor": "string-list",
       "hint": "Ответственные.",
       "labelEn": "Scenario owners"
     },
@@ -201,7 +192,7 @@
       "section": "project",
       "advanced": true,
       "preferredScope": "folder",
-      "editor": "manager",
+      "editor": "string-list",
       "hint": "Уровни отчёта 1.",
       "labelEn": "First report level"
     },
@@ -211,7 +202,7 @@
       "section": "project",
       "advanced": true,
       "preferredScope": "folder",
-      "editor": "manager",
+      "editor": "string-list",
       "hint": "Уровни отчёта 2.",
       "labelEn": "Second report level"
     },
@@ -221,7 +212,7 @@
       "section": "project",
       "advanced": true,
       "preferredScope": "folder",
-      "editor": "manager",
+      "editor": "string-list",
       "hint": "Категории.",
       "labelEn": "Scenario categories"
     },
@@ -504,6 +495,40 @@
       "preferredScope": "user",
       "hint": "Автоматически добавлять новые созданные сценарии в избранное.",
       "labelEn": "Favorite new scenarios"
+    },
+    {
+      "key": "kotTestToolkit.project.spprEnabled",
+      "label": "Использовать СППР",
+      "labelEn": "Use SPPR",
+      "section": "project",
+      "preferredScope": "folder"
+    },
+    {
+      "key": "kotTestToolkit.paths.featureSourceDirectory",
+      "label": "Папка самостоятельных feature",
+      "labelEn": "Standalone feature folder",
+      "section": "project",
+      "pathKind": "directory",
+      "pathPolicy": "relative",
+      "preferredScope": "folder"
+    },
+    {
+      "key": "kotTestToolkit.paths.definitionSearchDirectories",
+      "label": "Папки для поиска шагов и сценариев",
+      "labelEn": "Step and scenario discovery folders",
+      "section": "project",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder"
+    },
+    {
+      "key": "kotTestToolkit.runVanessa.libraryDirectories",
+      "label": "Каталоги библиотек Vanessa",
+      "labelEn": "Vanessa library folders",
+      "section": "vanessa",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder"
     },
     {
       "key": "kotTestToolkit.paths.buildScenarioBddEpf",
@@ -793,7 +818,6 @@
       "section": "infobases",
       "advanced": true,
       "preferredScope": "user",
-      "editor": "manager",
       "hint": "Параметры запуска 1С:Предприятие (разделенные пробелами, например, '/L ru /DisableStartupMessages /Debug').",
       "labelEn": "Shared 1C launch arguments"
     },

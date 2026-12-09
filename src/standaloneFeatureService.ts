@@ -1,4 +1,5 @@
 import { getProjectEntityDisplayOrder } from './projectEntityDisplayOrder';
+import { kotWorkspace } from './kotInteraction';
 import { isProjectSetupPending } from './projectSetupGate';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -162,20 +163,14 @@ export class StandaloneFeatureService implements vscode.Disposable {
         if (existing && !existing.disposed) { return existing; }
         const api = require('vscode') as typeof vscode;
         const scanRoot = require('./scenarioScanRoot') as typeof import('./scenarioScanRoot');
+        const { standaloneFeatureRoot } = require('./projectTestPaths') as typeof import('./projectTestPaths');
         const service = new StandaloneFeatureService({
             workspaceState: context.workspaceState,
-            getRoots: () => {
-                const configured = scanRoot.getScenarioScanRootPath();
-                if (path.isAbsolute(configured)) { return [configured]; }
-                return (api.workspace.workspaceFolders ?? []).map(folder =>
-                    scanRoot.resolveScenarioScanRootFsPath(folder.uri)
-                );
-            },
+            getRoots: () => (api.workspace.workspaceFolders ?? []).map(folder =>
+                standaloneFeatureRoot(folder.uri, scanRoot.getScenarioScanRootPath())),
             getProjectRoot: sourcePath => {
                 const workspaceRoots = (api.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
-                const configured = scanRoot.getScenarioScanRootPath();
-                const scanRoots = path.isAbsolute(configured) ? [configured]
-                    : (api.workspace.workspaceFolders ?? []).map(folder => scanRoot.resolveScenarioScanRootFsPath(folder.uri));
+                const scanRoots = (api.workspace.workspaceFolders ?? []).map(folder => standaloneFeatureRoot(folder.uri, scanRoot.getScenarioScanRootPath()));
                 return resolveProjectLibraryRoot(sourcePath, workspaceRoots, scanRoots);
             },
             assertProjectMetadataSaved: root => {
@@ -215,7 +210,10 @@ export class StandaloneFeatureService implements vscode.Disposable {
             onDidChangeRoots: listener => {
                 const subscriptions = [
                     scanRoot.onDidChangeScenarioScanRoot(listener),
-                    api.workspace.onDidChangeWorkspaceFolders(listener)
+                    api.workspace.onDidChangeWorkspaceFolders(listener),
+                    kotWorkspace(api.workspace).onDidChangeConfiguration(event => {
+                        if (event.affectsConfiguration('kotTestToolkit.paths.featureSourceDirectory')) { listener(); }
+                    })
                 ];
                 return { dispose: () => { for (const subscription of subscriptions) { subscription.dispose(); } } };
             },

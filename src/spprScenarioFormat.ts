@@ -7,6 +7,10 @@ import { parseDocument } from 'yaml';
 export type SpprScenarioFormat = 'legacy' | 'native';
 export interface NativeSpprScenario { readonly metadata: string; readonly script: string }
 
+export function hasSpprScenarioFileType(source: string): boolean {
+    return /^\uFEFF?ТипФайла:[ \t]*["']?Сценарий["']?[ \t]*\r?$/mu.test(source);
+}
+
 function validateMetadata(source: string): void {
     const yaml = parseDocument(source, { prettyErrors: false, uniqueKeys: true });
     if (yaml.errors.length || yaml.get('ТипФайла') !== 'Сценарий' || !yaml.has('ДанныеСценария') || yaml.has('ТекстСценария')) {

@@ -1,4 +1,4 @@
-import { kotWindow } from './kotInteraction';
+import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as cp from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -29,6 +29,8 @@ import {
     updateManagedInfobaseMetadata
 } from './infobaseManager';
 import { formatProcessCommandForDisplay } from './processCommandDisplay';
+
+const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -112,7 +114,7 @@ async function launchInfobaseDetached(
     channel: vscode.OutputChannel,
     t: Awaited<ReturnType<typeof getTranslator>>
 ): Promise<number | null> {
-    const connectionArg = buildInfobaseConnectionArgument(infobasePath, { trailingSemicolon: true });
+    const connectionArg = buildInfobaseConnectionArgument(infobasePath, { trailingSemicolon: true, commandLine: true });
     const authArgs = auth ? ['/N', auth.username, '/P', auth.password] : [];
     const args = [
         'ENTERPRISE',
@@ -173,7 +175,7 @@ export async function handleStartFormExplorerBridge(
     const bridgeWorkDirectory = path.join(runtimeDirectory, 'bridge');
 
     const channel = getFormExplorerBridgeOutputChannel();
-    if (vscode.workspace.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false)) {
+    if (workspaceSettings.getConfiguration('kotTestToolkit.formExplorer').get<boolean>('showOutputPanel', false)) {
         channel.show(true);
     }
 
@@ -232,7 +234,7 @@ export async function handleStartFormExplorerBridge(
         const resolvedSnapshotPath = path.resolve(snapshotPath);
 
         // ── 4. resolve bridge paths ─────────────────────────────────────────
-        const testClientPort = vscode.workspace
+        const testClientPort = workspaceSettings
             .getConfiguration('kotTestToolkit.formExplorer.bridge')
             .get<number>('testClientPort', DEFAULT_BRIDGE_TEST_CLIENT_PORT);
         const requestFilePath = path.join(runtimeDirectory, 'adapter-mode-request.txt');

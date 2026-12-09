@@ -538,8 +538,7 @@ export async function pickTargetInfobasePath(
         },
         ...launcherEntries.map(entry => ({
             label: entry.name,
-            description: entry.locationLabel,
-            detail: t('From launcher: {0}', entry.sourceFilePath),
+            detail: `${t('Kind')}: ${entry.connectionKind} | ${entry.locationLabel}`,
             kindKey: 'launcher' as const,
             infobasePath: entry.infobasePath
         }))
@@ -547,8 +546,7 @@ export async function pickTargetInfobasePath(
     if (preferredInfobasePath && fs.existsSync(preferredInfobasePath)) {
         quickPickItems.unshift({
             label: t('Use selected snapshot infobase'),
-            description: preferredInfobasePath,
-            detail: t('Use infobase parsed from selected snapshot'),
+            detail: preferredInfobasePath,
             kindKey: 'launcher',
             infobasePath: preferredInfobasePath
         });
@@ -563,6 +561,7 @@ export async function pickTargetInfobasePath(
 
     const selection = await kotUi.showQuickPick(quickPickItems, {
         placeHolder: options?.placeHolder || t('Choose target infobase for immediate extension install'),
+        matchOnDetail: true,
         ignoreFocusOut: true
     });
     if (!selection) {

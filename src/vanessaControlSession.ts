@@ -17,6 +17,8 @@ import os from 'node:os';
 import { buildVanessaMxlStep, readMxlOpeningResult } from './mxlOpening';
 import { mapVanessaStepResults, type VanessaExecutionLine, type VanessaResultSourceMap } from './vanessaControlStepResults';
 import { VanessaControlBusyError } from './vanessaControlLease';
+import { resolveVanessaStepLine } from './vanessaControlFeature';
+import { compareVanessaVersions, normalizeVanessaVersion } from './vanessaVersion';
 
 export interface VanessaControlExecution {
     readonly filePath: string;
@@ -73,7 +75,7 @@ function safeFailureText(value: string, maxLength = 8_000): string {
 function commandFailureText(result: Awaited<ReturnType<VanessaControlTransport['callTool']>>): string | undefined {
     const text = result.content?.filter(item => item.type === 'text').map(item => 'text' in item ? item.text : '').join('\n').replace(/\r\n/gu, '\n');
     // The one-step failure reply starts with the short error, then appends live UI data.
-    return text?.split(/\n(?:Заголовок активного окна:|## |Технические данные:)/u)[0].trim() || undefined;
+    return text?.split(/\n(?:Заголовок активного окна:|## |(?:Технические данные|Technical data):)/u)[0].trim() || undefined;
 }
 
 /** Owns the connection, never the attached 1C process. Credentials stay in the transport. */
@@ -86,6 +88,8 @@ export class VanessaControlSession {
     private lifetime?: AbortController;
     private mutation = false;
     private refresh?: Promise<void>;
+    private toolsRefresh?: Promise<void>;
+    private toolsChanged = false;
     private runRequest?: RunRequest;
     private readonly breakpointSync = new VanessaBreakpointReconciler();
     private readonly runningLines = new Set<number>();
@@ -93,6 +97,19 @@ export class VanessaControlSession {
     private resumeSource?: { generation: number; filePath: string; lineNumber: number; hash: string };
     private executionSource?: ExecutionSource;
     private latestRunId?: string;
+    private runtimeVersion?: string;
+    get vanessaVersion(): string | undefined { return this.runtimeVersion?.trim().replace(/^ver\s+/iu, ''); }
+    get supportsExactRunLines(): boolean {
+        return this.atLeastVanessa52 && this.value.capabilities?.oneStepExact.supported === true;
+    }
+    private get atLeastVanessa52(): boolean {
+        const version = normalizeVanessaVersion(this.vanessaVersion ?? '');
+        return !!version && compareVanessaVersions(version, '1.2.043.52') >= 0;
+    }
+    get supportsStandaloneHyperlink(): boolean {
+        const action = this.formTools.find(tool => tool.name === 'manage_form_elements')?.inputSchema.properties?.action;
+        return this.atLeastVanessa52 && action?.type === 'string' && (!action.enum || action.enum.includes('click_hyperlink'));
+    }
     private externalRun?: { filePath: string; runId?: string; source?: ExecutionSource | null; steps: Map<number, VanessaExecutionLine>; resultRetries: number };
     private resultSourceResolver?: (filePath: string, text: string) => Promise<VanessaResultSourceMap | undefined>;
     useResultSourceResolver(resolve: NonNullable<VanessaControlSession['resultSourceResolver']>): { dispose(): void } {
@@ -114,6 +131,7 @@ export class VanessaControlSession {
             (source.text === text || nativeDocumentTextMatchesFileText(text, source.text)) ? points.ownedLines : [];
     }
     private readonly listeners = new Set<(snapshot: VanessaControlSnapshot) => void>();
+    constructor(private readonly readSavedFeature?: (file: string) => Promise<string>) {}
     get busy(): boolean { return this.mutation || this.value.status === 'running' || this.value.status === 'stopping'; }
     get snapshot(): VanessaControlSnapshot { return this.value; }
     readonly onDidChange = (listener: (snapshot: VanessaControlSnapshot) => void): { dispose(): void } => {
@@ -129,15 +147,19 @@ export class VanessaControlSession {
         this.wire = wire; this.lifetime = new AbortController();
         this.set({ generation, status: 'connecting', endpoint: normalized });
         try {
-            const server = await wire.initialize(normalized, this.lifetime.signal);
+            const server = await wire.initialize(normalized, this.lifetime.signal, () => {
+                if (generation !== this.value.generation || this.wire !== wire) { return; }
+                this.toolsChanged = true;
+                if (this.value.server) { void this.refreshTools().catch(() => undefined); }
+            });
             this.checkGeneration(generation);
-            const tools = await wire.listTools(this.lifetime.signal);
+            await this.refreshTools();
             this.checkGeneration(generation);
-            this.advertisedFormTools = getVanessaFormTools(tools);
-            this.set({ ...this.value, server: Object.freeze({ ...server }), capabilities: assessVanessaControlCapabilities(tools), status: 'unknown' });
-            await this.refreshState();
+            this.set({ ...this.value, server: Object.freeze({ ...server }), status: 'unknown' });
+            if (this.value.capabilities?.state.supported) { await this.refreshState(); }
         } catch {
             if (this.value.generation === generation) {
+                this.advertisedFormTools = Object.freeze([]);
                 this.set({ generation, endpoint: normalized, status: 'unknown', error: 'connection' });
                 this.lifetime?.abort(); this.wire = undefined;
                 await wire.dispose().catch(() => undefined);
@@ -152,6 +174,7 @@ export class VanessaControlSession {
         const old = this.wire;
         this.wire = undefined; this.lifetime?.abort(); this.lifetime = undefined;
         this.mutation = false; this.refresh = undefined;
+        this.toolsRefresh = undefined; this.toolsChanged = false;
         this.runRequest = undefined;
         this.breakpointSync.reset();
         this.runningLines.clear();
@@ -159,6 +182,7 @@ export class VanessaControlSession {
         this.resumeSource = undefined;
         this.executionSource = undefined; this.breakpointSource = undefined;
         this.latestRunId = undefined; this.externalRun = undefined;
+        this.runtimeVersion = undefined;
         this.set({ generation: this.value.generation + 1, status: 'detached' });
         await old?.dispose().catch(() => undefined);
     }
@@ -190,14 +214,14 @@ export class VanessaControlSession {
         await this.mutate(async generation => {
             const current = () => this.value.generation === generation && (!isCurrent || isCurrent());
             const clients = new VanessaRuntimeClients({ isCurrent: current, supportsPort: this.value.capabilities?.clientProfilePort?.supported, request: async (operation, fields = {}) => {
-                const capability = operation === 'list' ? 'clientProfilesRead' : operation === 'add' || operation === 'edit' ? 'clientProfilesWrite'
-                    : operation === 'connect' ? 'clientConnect' : operation === 'disconnect' ? 'clientDisconnect' : 'clientClose';
+                const capability = ({ list: 'clientProfilesRead', get: 'clientProfileGet', add: 'clientProfilesWrite', edit: 'clientProfilesWrite',
+                    delete: 'clientProfileDelete', connect: 'clientConnect', disconnect: 'clientDisconnect', close: 'clientClose' } as const)[operation];
                 this.require(capability);
-                const tool = operation === 'list' || operation === 'add' || operation === 'edit' ? 'manage_test_client_profiles'
-                    : operation === 'close' ? 'close_test_client' : 'manage_test_client';
-                const args = operation === 'list' ? { action: 'get_list' } : operation === 'add' || operation === 'edit' ? { ...fields, action: operation }
-                    : operation === 'close' ? { profileName: fields.name } : operation === 'connect' ? { action: operation, profileName: fields.name } : { action: operation };
-                return this.invoke(tool, args, generation);
+                if (operation === 'close') { return this.invoke('close_test_client', { profileName: fields.name }, generation); }
+                if (operation === 'connect' || operation === 'disconnect') {
+                    return this.invoke('manage_test_client', { action: operation, ...(operation === 'connect' ? { profileName: fields.name } : {}) }, generation);
+                }
+                return this.invoke('manage_test_client_profiles', { ...fields, action: operation === 'list' ? 'get_list' : operation }, generation);
             } });
             result = await work(clients);
             this.checkGeneration(generation);
@@ -208,21 +232,56 @@ export class VanessaControlSession {
     async withSettingsControl<T>(work: (settings: VanessaRuntimeSettings) => Promise<T>, isCurrent?: () => boolean): Promise<T> {
         let result!: T;
         await this.mutate(async generation => {
-            const settings = new VanessaRuntimeSettings(async (name, args) => {
-                this.checkGeneration(generation);
-                if (isCurrent && !isCurrent()) { throw new Error('Vanessa session changed.'); }
-                this.require(name === 'get_va_settings' ? 'settingsRead' : 'settingsWrite');
-                return this.invoke(name, args, generation);
-            });
-            result = await work(settings); this.checkGeneration(generation);
+            result = await work(this.runtimeSettings(generation, isCurrent)); this.checkGeneration(generation);
         }, false);
         return result;
+    }
+
+    private runtimeSettings(generation: number, isCurrent?: () => boolean): VanessaRuntimeSettings {
+        return new VanessaRuntimeSettings(async (name, args) => {
+            this.checkGeneration(generation);
+            if (isCurrent && !isCurrent()) { throw new Error('Vanessa session changed.'); }
+            this.require(name === 'get_va_settings' ? 'settingsRead' : 'settingsWrite');
+            return this.invoke(name, args, generation);
+        });
+    }
+
+    private async retryWindowTitleSyntaxCheck(result: Awaited<ReturnType<VanessaControlTransport['callTool']>>, generation: number,
+        beforeRetry: () => Promise<void>, retry: () => ReturnType<VanessaControlTransport['callTool']>) {
+        if (!result.isError || !this.supportsExactRunLines || !this.value.capabilities?.settingsRead?.supported ||
+            !this.value.capabilities.settingsWrite?.supported || !result.content?.some(block => block.type === 'text' && 'text' in block &&
+                /^ACTION_FAILED:\s*##\s*(?:Обнаружены ошибки проверки синтаксиса|[^\r\n]*(?:syntax[^\r\n]*errors?|errors?[^\r\n]*syntax))/iu.test(block.text) &&
+                /перед последним символом \* не должно быть пробела|(?:space|whitespace)[^\r\n]*before (?:the )?(?:last|final|trailing) (?:\*|asterisk)/iu.test(block.text))) { return result; }
+        await beforeRetry();
+        const key = 'MCPCheckSpaceBeforeStarInWindowTitle';
+        const settings = this.runtimeSettings(generation);
+        const baseline = await settings.get(key);
+        const original = baseline.item;
+        if (!baseline.ok || !original?.settable || !/^(?:true|да|yes)$/iu.test(original.current)) { return result; }
+        const disabled = await settings.set(key, 'false', baseline.revision, original.current);
+        if (!disabled.ok || disabled.errors.length || !disabled.applied.includes(original.path)) { return result; }
+        try {
+            await beforeRetry();
+            return await retry();
+        } finally {
+            try {
+                const latest = await settings.get(key);
+                const current = latest.item;
+                if (latest.ok && current?.path === original.path && /^(?:false|нет|no)$/iu.test(current.current)) {
+                    const restored = await settings.set(key, original.current, latest.revision, current.current);
+                    if (!restored.ok || restored.errors.length) { throw new Error('Unconfirmed setting restoration'); }
+                }
+            } catch {
+                console.warn('[Vanessa] Could not restore the window-title wildcard check after the run.');
+            }
+        }
     }
 
     async withVariableControl<T>(work: (variables: VanessaRuntimeVariables) => Promise<T>, isCurrent?: () => boolean): Promise<T> {
         let result!: T;
         await this.mutate(async generation => {
             const variables = new VanessaRuntimeVariables({
+                valueTypes: this.value.capabilities?.variablesWrite.valueTypes,
                 isCurrent: () => this.value.generation === generation && (!isCurrent || isCurrent()),
                 request: async args => {
                     this.require(args.action === 'get' ? 'variablesRead' : 'variablesWrite');
@@ -270,8 +329,13 @@ export class VanessaControlSession {
                 search_for_steps_by_keywords: 'runtimeSearch', check_syntax: 'runtimeSyntax', get_window_list_os: 'screenshotWindows', get_window_screenshot_os: 'screenshot'
             };
             result = await work(new VanessaRuntimeDiagnostics({ isCurrent: () => this.value.generation === generation,
+                supportsDesktop: this.value.capabilities?.screenshotDesktop?.supported,
+                supportsMcpTrace: this.value.capabilities?.mcpTrace?.supported,
                 supported: tool => !!this.value.capabilities?.[capabilities[tool]].supported,
-                request: (tool, args, signal) => { this.require(capabilities[tool]); return this.invoke(tool, args, generation, signal); },
+                request: (tool, args, signal) => {
+                    this.require(tool === 'get_window_screenshot_os' && args.mode === 'desktop' ? 'screenshotDesktop' : capabilities[tool]);
+                    return this.invoke(tool, args, generation, signal);
+                },
                 screenshotFile: this.value.endpoint && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(this.value.endpoint).hostname) ? async capture => {
                     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-vanessa-screenshot-'));
                     const file = path.join(directory, 'capture.png');
@@ -296,6 +360,8 @@ export class VanessaControlSession {
             const forms = new VanessaRuntimeForms({
                 supportsElementSteps: this.value.capabilities?.elementSteps?.supported,
                 supportsActiveElement: this.value.capabilities?.activeFormElement?.supported,
+                treeIncludesEffectiveVisibility: this.atLeastVanessa52,
+                supportsFormMenus: this.atLeastVanessa52 && this.formTools.find(tool => tool.name === 'get_form_analysis')?.inputSchema.properties?.include_menus?.type === 'boolean',
                 isCurrent: () => this.value.generation === generation && (!isCurrent || isCurrent()),
                 identity: async () => {
                     const profiles = parseVanessaClientProfiles(await this.invoke('manage_test_client_profiles', { action: 'get_list' }, generation));
@@ -323,6 +389,29 @@ export class VanessaControlSession {
         return result;
     }
 
+    async refreshTools(): Promise<void> {
+        if (this.toolsRefresh) { return this.toolsRefresh; }
+        const wire = this.wire;
+        if (!wire) { throw new Error('Vanessa MCP is not connected.'); }
+        const generation = this.value.generation;
+        const signal = this.lifetime?.signal;
+        const operation = (async () => {
+            do {
+                this.toolsChanged = false;
+                const tools = await wire.listTools(signal);
+                this.checkGeneration(generation);
+                const capabilities = assessVanessaControlCapabilities(tools);
+                this.advertisedFormTools = getVanessaFormTools(tools);
+                const stateUnavailable = !capabilities.state.supported && this.value.status !== 'connecting';
+                this.set({ ...this.value, capabilities, ...(stateUnavailable ? {
+                    observed: undefined, status: this.mutation ? this.value.status : 'unknown' as const
+                } : {}) });
+            } while (this.toolsChanged);
+        })();
+        this.toolsRefresh = operation;
+        try { await operation; } finally { if (this.toolsRefresh === operation) { this.toolsRefresh = undefined; } }
+    }
+
     async refreshState(): Promise<void> {
         if (this.refresh) { return this.refresh; }
         this.require('state');
@@ -339,11 +428,13 @@ export class VanessaControlSession {
                         observed = { ...observed, recording: status.recording };
                     } catch { this.checkGeneration(generation); }
                 }
+                if (!this.value.capabilities?.state.supported) { return; }
                 if (observed.kind === 'state') {
                     const text = result.content?.filter(item => item.type === 'text').map(item => 'text' in item ? item.text : '').join('\n').replace(/\r\n/gu, '\n') ?? '';
                     const scenario = /\n## (?:Текущий сценарий|Current scenario)\n([\s\S]*?)(?=\n## |$)/u.exec(text)?.[1] ?? '';
                     const names = [...scenario.matchAll(/^- name: (.+)$/gmu)];
                     const structured = readVanessaStructuredReply(result);
+                    if (typeof structured?.vaVersion === 'string' && structured.vaVersion.trim()) { this.runtimeVersion = structured.vaVersion; }
                     const runId = typeof structured?.runId === 'string' ? structured.runId : undefined;
                     const previousRunId = this.latestRunId;
                     this.latestRunId = runId;
@@ -484,6 +575,20 @@ export class VanessaControlSession {
         });
     }
 
+    async loadSavedFeature(filePath: string, text: string, isCurrent: () => boolean): Promise<void> {
+        this.require('editor'); this.require('loadFeature');
+        await this.mutate(async generation => {
+            if (!isCurrent() || !nativeDocumentTextMatchesFileText(text, await fs.readFile(filePath, 'utf8'))) {
+                throw new Error('The feature source changed. Run the command again.');
+            }
+            const editor = await this.readEditor(generation);
+            if (editor && (editor.dirty && sameVanessaFeaturePath(filePath, editor.featurePath) ||
+                editor.dirtyTabs?.some(tab => sameVanessaFeaturePath(filePath, tab)))) { throw new VanessaEditorSourceMismatchError(); }
+            if (!isCurrent()) { throw new Error('The feature source changed. Run the command again.'); }
+            await this.invokeChecked('load_features', { path: filePath }, generation);
+        }, false);
+    }
+
     async run(mode: VanessaControlExecution['mode'], filePath: string, lineNumber: number, sourceText?: string, isCurrent?: () => boolean,
         scenarioLines: readonly number[] = [lineNumber]): Promise<void> {
         this.validateStep(filePath, lineNumber);
@@ -498,6 +603,7 @@ export class VanessaControlSession {
         }
         this.require(mode === 'resume' ? 'runCurrent' : mode);
         const selectedScenario = mode === 'runScenario';
+        const exactLines = this.supportsExactRunLines;
         if (selectedScenario) {
             if (sourceText === undefined) { throw new Error('Open a saved feature.'); }
             this.require('loadFeature');
@@ -518,7 +624,15 @@ export class VanessaControlSession {
         if (withBreakpoints && mode === 'runFeature') { this.require('runAll'); }
         await this.mutate(async generation => {
             const assertSource = () => { if (isCurrent && !isCurrent()) { throw new Error('The active feature changed.'); } };
-            assertSource();
+            const assertSaved = async () => {
+                if (sourceText !== undefined && this.readSavedFeature &&
+                    !nativeDocumentTextMatchesFileText(sourceText.replace(/^\uFEFF/u, ''), await this.readSavedFeature(filePath))) {
+                    throw new VanessaCommandRejectedError('The saved feature changed on disk. Reopen it before executing a command.');
+                }
+                this.checkGeneration(generation);
+                assertSource();
+            };
+            await assertSaved();
             const previousSteps = mode === 'oneStep' && sourceText !== undefined && this.executionMatchesSource(filePath, sourceText)
                 ? this.value.execution?.steps?.filter(step => step.lineNumber !== lineNumber) : undefined;
             this.runningLines.clear();
@@ -541,16 +655,23 @@ export class VanessaControlSession {
                 request.beforeRunId = before?.runId;
                 assertSource();
                 const source = sourceText === undefined ? undefined : { filePath, text: sourceText };
+                const expectedLine = exactLines && mode === 'oneStep' && source
+                    ? resolveVanessaStepLine({ ...source, uri: 'file:///runtime.feature', line: lineNumber - 1, version: 0, dirty: false },
+                        lineNumber - 1, 'runFromLine') + 1 : lineNumber;
                 let stepFilePath = filePath;
                 if (source && !withBreakpoints) {
                     const loadForRun = selectedScenario || mode === 'runFeature' || mode === 'runFromLine';
-                    if (loadBeforeRun) {
+                    if (loadForRun && (exactLines || loadBeforeRun)) {
                         const editor = await this.readEditor(generation);
-                        if (editor?.dirty && sameVanessaFeaturePath(filePath, editor.featurePath)) { throw new VanessaEditorSourceMismatchError(); }
+                        if (editor && (editor.dirty && sameVanessaFeaturePath(filePath, editor.featurePath) ||
+                            editor.dirtyTabs?.some(tab => sameVanessaFeaturePath(filePath, tab)))) { throw new VanessaEditorSourceMismatchError(); }
+                        assertSource();
+                    }
+                    if (loadBeforeRun) {
                         assertSource();
                         await this.invokeChecked('load_features', { path: filePath }, generation);
                     }
-                    if (loadForRun) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
+                    if (loadForRun && !(exactLines && loadBeforeRun)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
                     let editor;
                     try { editor = await this.readEditor(generation, source, !loadForRun); }
                     catch (error) {
@@ -624,9 +745,12 @@ export class VanessaControlSession {
                 const args = selectedScenario ? { mode: 'selected' }
                     : mode === 'resume' ? { mode: 'fromCurrentStep' }
                     : withBreakpoints || loadBeforeRun ? { mode: mode === 'runFeature' ? 'all' : 'fromCurrentStep' }
+                        : source && mode === 'runFromLine' && exactLines ? { mode: 'fromCurrentStep' }
                         : source && (mode === 'runFeature' || mode === 'runFromLine') ? { filePath, ...(mode === 'runFromLine' ? { lineNumber } : {}), mode: mode === 'runFeature' ? 'reloadAndRun' : 'reloadAndRunFromLine' }
                         : mode === 'runFeature' ? { filePath, mode: 'reloadAndRun' }
-                            : { filePath: mode === 'oneStep' ? stepFilePath : filePath, lineNumber, ...(mode === 'runFromLine' ? { mode: 'reloadAndRunFromLine' } : {}) };
+                            : { filePath: mode === 'oneStep' ? stepFilePath : filePath, lineNumber,
+                                ...(mode === 'oneStep' && exactLines ? { details: true, reload: false } : {}),
+                                ...(mode === 'runFromLine' ? { mode: 'reloadAndRunFromLine' } : {}) };
                 // .45's one-step tool loads the feature internally, which can erase its
                 // breakpoints. Capture the actual same-file list, including foreign points.
                 let stepPoints: readonly number[] | undefined;
@@ -638,12 +762,18 @@ export class VanessaControlSession {
                     stepOwned = this.breakpointSync.ownedLines(target);
                     this.publishBreakpoints(filePath, stepPoints, generation);
                 }
-                assertSource();
+                await assertSaved();
                 if (request.stopRequested) { throw new Error('Execution was cancelled before launch.'); }
                 let result: Awaited<ReturnType<VanessaControlTransport['callTool']>>;
                 try {
                     request.executing = true;
                     result = await this.invoke(tool, args, generation, request.controller.signal);
+                    if (tool === 'run_scenario' && !request.stopRequested && !request.confirmedFailure) {
+                        result = await this.retryWindowTitleSyntaxCheck(result, generation, async () => {
+                            await assertSaved();
+                            if (request.stopRequested) { throw new Error('Execution was cancelled before launch.'); }
+                        }, () => this.invoke(tool, args, generation, request.controller.signal));
+                    }
                 } finally {
                     if (stepPoints?.length && this.value.generation === generation) {
                         try {
@@ -658,8 +788,14 @@ export class VanessaControlSession {
                     }
                 }
                 const parsed = parseVanessaControlReply(tool, result);
+                if (parsed.kind === 'detailedStepResult' && (parsed.requestedLine !== lineNumber ||
+                    parsed.executedLine !== expectedLine || !sameVanessaFeaturePath(filePath, parsed.featurePath))) {
+                    throw new VanessaCommandRejectedError('Vanessa did not select the requested feature step.');
+                }
+                const executedLine = parsed.kind === 'detailedStepResult' ? parsed.executedLine : undefined;
                 let status: VanessaControlExecution['status'] = ['failed', 'stopped'].includes(this.value.execution!.status) ? this.value.execution!.status
-                    : parsed.kind === 'stepResult' || parsed.kind === 'runResult' ? parsed.status : 'unknown';
+                    : parsed.kind === 'runFailure' ? 'failed' : executedLine !== undefined ? 'passed'
+                        : parsed.kind === 'stepResult' || parsed.kind === 'runResult' ? parsed.status : 'unknown';
                 // .45 can acknowledge an unknown/Pending step as successful. Read actual
                 // post-command state and results even when execute_feature_step says success.
                 // A background poll issued before the command may still describe its predecessor.
@@ -672,7 +808,7 @@ export class VanessaControlSession {
                 catch (error) { this.checkGeneration(generation); stateError = error; }
                 const observed = this.value.observed;
                 const matches = observed?.featurePath && sameVanessaFeaturePath(filePath, observed.featurePath) &&
-                    (mode !== 'oneStep' || observed.lineNumber === lineNumber);
+                    (mode !== 'oneStep' || observed.lineNumber === (executedLine ?? lineNumber));
                 const after = this.value.capabilities?.results.supported ? await this.readResults(generation) : undefined;
                 if ((selectedScenario || mode === 'runFeature' || mode === 'runFromLine') && before?.runId !== undefined && (!after?.runId || after.runId === before.runId)) {
                     this.failureValue = undefined;
@@ -692,9 +828,11 @@ export class VanessaControlSession {
                         message: safeFailureText(after.message ?? 'Vanessa reported a failed step without an error description.'), ...after.presentation });
                 }
                 if (status === 'failed' && !this.failureValue) {
-                    const message = after?.message ?? (parsed.kind !== 'stepResult' && parsed.kind !== 'runResult' ? commandFailureText(result) : undefined)
+                    const message = (parsed.kind === 'runFailure' ? parsed.message : undefined)
+                        ?? after?.message ?? (parsed.kind !== 'stepResult' && parsed.kind !== 'runResult' && parsed.kind !== 'runFailure' ? commandFailureText(result) : undefined)
                         ?? 'Vanessa reported a failed step without an error description.';
-                    this.failureValue = Object.freeze({ generation, filePath, lineNumber: matches ? observed.lineNumber ?? lineNumber : lineNumber, message: safeFailureText(message), ...after?.presentation });
+                    const failedLine = parsed.kind === 'runFailure' ? parsed.lineNumber ?? lineNumber : matches ? observed.lineNumber ?? lineNumber : lineNumber;
+                    this.failureValue = Object.freeze({ generation, filePath, lineNumber: failedLine, message: safeFailureText(message), ...(parsed.kind !== 'runFailure' ? after?.presentation : {}) });
                 }
                 if (stateError && status !== 'failed') { throw stateError; }
                 let stopLine: number | undefined;
@@ -719,9 +857,10 @@ export class VanessaControlSession {
                 if (after && (after.hash !== before?.hash || parsed.kind === 'runResult' && parsed.status === 'passed')) {
                     for (const step of after.steps) { completed.set(step.lineNumber, step); }
                 }
-                if (mode === 'oneStep') { completed.set(lineNumber, { lineNumber, status }); }
+                if (mode === 'oneStep') { completed.set(executedLine ?? lineNumber, { lineNumber: executedLine ?? lineNumber, status }); }
                 this.set({ ...this.value, execution: Object.freeze({ ...this.value.execution!, status, steps: Object.freeze([...completed.values()].sort((a, b) => a.lineNumber - b.lineNumber)), ...(nextLineNumber ? { nextLineNumber } : {}),
                     ...(status === 'failed' && this.failureValue ? { currentLineNumber: this.failureValue.lineNumber } : {}),
+                    ...(status === 'passed' && executedLine ? { currentLineNumber: executedLine } : {}),
                     ...(stopLine ? { currentLineNumber: stopLine, stopReason: 'breakpoint' as const } : {}) }) });
                 if (stopLine && sourceText !== undefined) {
                     this.resumeSource = { generation, filePath, lineNumber: stopLine, hash: createHash('sha256').update(sourceText).digest('hex') };
@@ -786,7 +925,8 @@ export class VanessaControlSession {
         const parsed = parseVanessaControlReply('get_editor_state', await this.invoke('get_editor_state', { includeContent: !!source }, generation));
         if (allowAbsent && parsed.kind !== 'editor') { return undefined; }
         if (source && (parsed.kind !== 'editor' || sameVanessaFeaturePath(source.filePath, parsed.featurePath) &&
-            (parsed.dirty || parsed.content === undefined || !nativeDocumentTextMatchesFileText(source.text.replace(/^\uFEFF/u, ''), parsed.content)))) {
+            (parsed.dirty || parsed.content === undefined || !nativeDocumentTextMatchesFileText(source.text.replace(/^\uFEFF/u, ''), parsed.content)) ||
+            parsed.dirtyTabs?.some(tab => sameVanessaFeaturePath(source.filePath, tab)))) {
             throw new VanessaEditorSourceMismatchError();
         }
         return parsed.kind === 'editor' ? parsed : undefined;
@@ -798,7 +938,8 @@ export class VanessaControlSession {
         assertCurrent();
         const active = parseVanessaControlReply('get_editor_state', await this.invoke('get_editor_state', { includeContent: true }, generation));
         const matching = active.kind === 'editor' && sameVanessaFeaturePath(source.filePath, active.featurePath);
-        if (matching && (active.dirty || active.content === undefined)) { throw new VanessaEditorSourceMismatchError(); }
+        if (active.kind === 'editor' && (matching && (active.dirty || active.content === undefined) ||
+            active.dirtyTabs?.some(tab => sameVanessaFeaturePath(source.filePath, tab)))) { throw new VanessaEditorSourceMismatchError(); }
         const target = { generation, filePath: source.filePath };
         let points: readonly number[] = [];
         const owned = this.breakpointSync.ownedLines(target);
@@ -908,8 +1049,8 @@ export class VanessaControlSession {
             const structured = readVanessaStructuredReply(result);
             const structuredError = structured?.error as { message?: unknown } | undefined;
             const message = parsed.kind === 'failureResult' || parsed.kind === 'runtimeResult' && parsed.status !== 'passed'
-                ? typeof structuredError?.message === 'string' ? structuredError.message : /^- Ошибка: ([^\r\n]+)$/mu.exec(text)?.[1] : undefined;
-            const technical = parsed.kind === 'failureResult' ? /\n\n(Технические данные:\n[\s\S]*?)(?=\n## (?:Шаги|Steps) \()/u.exec(text)?.[1] : undefined;
+                ? typeof structuredError?.message === 'string' ? structuredError.message : /^- (?:Ошибка|Error): ([^\r\n]+)$/mu.exec(text)?.[1] : undefined;
+            const technical = parsed.kind === 'failureResult' ? /\n\n((?:Технические данные|Technical data):\n[\s\S]*?)(?=\n## (?:Шаги|Steps) \()/u.exec(text)?.[1] : undefined;
             const scenarioName = technical ? /^        ИмяСценария: (.+)$/mu.exec(technical)?.[1].trim() : undefined;
             const failedSteps = parsed.kind === 'failureResult' || parsed.kind === 'runtimeResult' && parsed.status === 'failed'
                 ? [...text.matchAll(/^\d+\. ([^\n]+) → \*\*Failed\*\*/gmu)] : [];

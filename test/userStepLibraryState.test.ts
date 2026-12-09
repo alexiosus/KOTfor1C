@@ -7,7 +7,34 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
-import { inspectUserStepLibrary, isUserStepAvailable, userStepSourceFingerprint, writeUserStepBuildState } from '../src/userStepLibraryState';
+import { inspectUserStepLibrary, isUserStepAvailable, userStepSourceFingerprint, writeUserStepBuildState, type UserStepLibraryInspectionCache } from '../src/userStepLibraryState';
+
+test('modules share one library inspection per scan and the next scan verifies changed contents', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-step-scan-state-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const directory = path.join(root, 'step_definitions-src', 'Steps');
+    const sources = ['First', 'Second', 'Third'].map(name => path.join(directory, 'Forms', name, 'Module.bsl'));
+    for (const source of sources) {
+        await fs.mkdir(path.dirname(source), { recursive: true });
+        await fs.writeFile(source, 'old source');
+    }
+    const xml = path.join(directory, 'Обработка.xml');
+    const binary = path.join(root, 'step_definitions', 'Steps.epf');
+    await fs.writeFile(xml, '<processor/>');
+    await fs.mkdir(path.dirname(binary), { recursive: true });
+    await fs.writeFile(binary, 'binary');
+    await writeUserStepBuildState(xml, binary, await userStepSourceFingerprint(xml));
+    const cache: UserStepLibraryInspectionCache = { roots: new Map(), states: new Map() };
+    const states = await Promise.all(sources.map(source => inspectUserStepLibrary(source, root, cache)));
+    assert.equal(cache.states.size, 1);
+    assert.equal(states[0].status, 'ready');
+    assert.ok(states.every(state => state === states[0]), 'All modules await the same full fingerprint check');
+    const stat = await fs.stat(sources[0]);
+    await fs.writeFile(sources[0], 'new source');
+    await fs.utimes(sources[0], stat.atime, stat.mtime);
+    const nextCache: UserStepLibraryInspectionCache = { roots: new Map(), states: new Map() };
+    assert.equal((await inspectUserStepLibrary(sources[1], root, nextCache)).status, 'stale');
+});
 
 test('Windows library lookup stops at its root despite path casing differences', async () => {
     const visited: string[] = []; const nativeRequire = createRequire(__filename);
