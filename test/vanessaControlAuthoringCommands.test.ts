@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import * as authoring from '../src/vanessaControlAuthoring';
 import * as insertion from '../src/gherkinInsertionContext';
+import * as scenarioFormat from '../src/spprScenarioFormat';
 
 function harness(formatChecks?: (text: string) => Promise<string>) {
     const commands = new Map<string, (...args: any[]) => any>(); const contexts = new Map<string, unknown>();
@@ -55,7 +56,7 @@ function harness(formatChecks?: (text: string) => Promise<string>) {
     const sourceFilesModule = { exports: {} as any };
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/spprScenarioFiles.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
         { module: sourceFilesModule, exports: sourceFilesModule.exports, Buffer,
-            require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === 'node:path' ? path : {}) });
+            require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === 'node:path' ? path : name === './spprScenarioFormat' ? scenarioFormat : {}) });
     vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/vanessaControlAuthoringCommands.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
         { module, exports: module.exports, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name === './spprScenarioFiles' ? sourceFilesModule.exports : name.endsWith('Authoring') ? authoring : insertion) });
     const session: any = { snapshot: { generation: 1, capabilities: { recording: { supported: true } } },

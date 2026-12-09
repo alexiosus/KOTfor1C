@@ -80,7 +80,8 @@ test('metadata precondition runs inside the project write queue', async t => {
     const identity = resolveProjectEntityIdentity(h.file, h.root, 'scenario', uid);
     const user = store.setMetadata(identity, { description: 'User edit' });
     const stale = store.setMetadata(identity, { description: 'Stale agent edit' }, current => { assert.equal(current?.description, 'Old description', 'Description changed'); });
-    await user; await assert.rejects(stale, /Description changed/u);
+    const rejected = assert.rejects(stale, /Description changed/u);
+    await user; await rejected;
     assert.equal((await h.call('read')).description, 'User edit');
 });
 

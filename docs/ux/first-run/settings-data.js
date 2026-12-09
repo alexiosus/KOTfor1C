@@ -1140,6 +1140,48 @@ window.KOT_SETTINGS_MODEL = {
       "type": "integer",
       "default": 3,
       "description": "Максимальное число применённых исправлений в одном расследовании до запроса решения."
+    },
+    {
+      "key": "kotTestToolkit.project.spprEnabled",
+      "label": "Использовать СППР",
+      "labelEn": "Use SPPR",
+      "section": "project",
+      "preferredScope": "folder",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "kotTestToolkit.paths.featureSourceDirectory",
+      "label": "Папка самостоятельных feature",
+      "labelEn": "Standalone feature folder",
+      "section": "project",
+      "pathKind": "directory",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "kotTestToolkit.paths.definitionSearchDirectories",
+      "label": "Папки для поиска шагов и сценариев",
+      "labelEn": "Step and scenario discovery folders",
+      "section": "project",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "array",
+      "default": []
+    },
+    {
+      "key": "kotTestToolkit.runVanessa.libraryDirectories",
+      "label": "Каталоги библиотек Vanessa",
+      "labelEn": "Vanessa library folders",
+      "section": "vanessa",
+      "pathKind": "directories",
+      "pathPolicy": "relative",
+      "preferredScope": "folder",
+      "type": "array",
+      "default": []
     }
   ]
 };
