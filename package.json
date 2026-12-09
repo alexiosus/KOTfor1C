@@ -1413,7 +1413,7 @@
         "command": "kotTestToolkit.openScenarioEditor",
         "title": "%cmd.openScenarioEditor.title%",
         "category": "%cmd.category%",
-        "icon": "$(settings-gear)"
+        "icon": "$(info)"
       },
       {
         "command": "kotTestToolkit.closeScenarioProperties",
@@ -3096,7 +3096,7 @@
         {
           "id": "kotTestToolkitPropertiesContainer",
           "title": "%view.scenarioProperties.title%",
-          "icon": "$(settings-gear)"
+          "icon": "$(info)"
         },
         {
           "id": "kotTestToolkitVanessaVariablesContainer",

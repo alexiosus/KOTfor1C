@@ -2674,7 +2674,7 @@
     function compiledFeatureMenu(itemId, run) {
         const post = action => vscode.postMessage({ command: 'compiledFeatureAction', action, itemId });
         return [
-            { icon: 'codicon-settings-gear', label: window.__loc?.openFeatureProperties || 'Open compiled feature properties',
+            { icon: 'codicon-info', label: window.__loc?.openFeatureProperties || 'Open compiled feature properties',
                 onClick: () => vscode.postMessage({ command: 'openCompiledFeatureProperties', itemId }) },
             { icon: 'codicon-folder-opened', label: window.__loc?.revealFeatureFolder || 'Open feature folder', onClick: () => post('revealFeatureFolder') },
             { separator: true },
@@ -2993,7 +2993,7 @@
                 onClick: () => postScenarioCommand('openScenario')
             },
             {
-                icon: 'codicon-settings-gear',
+                icon: 'codicon-info',
                 label: window.__loc?.openScenarioProperties || 'Open test properties',
                 onClick: () => postScenarioCommand('openScenarioProperties')
             },

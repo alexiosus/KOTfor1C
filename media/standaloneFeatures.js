@@ -153,7 +153,7 @@
         }
 
         const actionIcons = {
-            openScenarioProperties: 'settings-gear', openFeature: 'go-to-file', run: 'run-all', openJson: 'file-code', openLog: 'output', watchLog: 'list-flat',
+            openScenarioProperties: 'info', openFeature: 'go-to-file', run: 'run-all', openJson: 'file-code', openLog: 'output', watchLog: 'list-flat',
             openFeatureScenario: 'symbol-method-arrow', runFeatureScenario: 'play',
             generateJson: 'file-code', selectJson: 'folder-opened', moveFeature: 'move', moveUp: 'arrow-up', moveDown: 'arrow-down',
             createFeature: 'add', createGroup: 'new-folder', renameGroup: 'rename', deleteGroup: 'trash',
