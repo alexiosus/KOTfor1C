@@ -11,6 +11,7 @@ import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnaps
 import { sameVanessaFeaturePath, type VanessaControlFailure, type VanessaControlSession } from './vanessaControlSession';
 import type { VanessaFeatureDocument } from './vanessaControlFeature';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
+import { withVanessaCommand } from './vanessaControlLease';
 import { readNativeScenarioMetadata } from './spprScenarioFiles';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
@@ -18,7 +19,8 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 /** Runtime fragments never replace the user's scenario document. */
 export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext, session: VanessaControlSession,
     getDefinitions: (uri: vscode.Uri) => Promise<ProjectDefinitionView>, ensureConnected: () => Promise<boolean> = async () => true,
-    failureHover?: (failure: VanessaControlFailure, document: vscode.TextDocument) => vscode.MarkdownString | undefined): {
+    failureHover?: (failure: VanessaControlFailure, document: vscode.TextDocument) => vscode.MarkdownString | undefined,
+    checkLibraries?: import('./liveProjectLibraries').CheckLiveLibraries): {
         isFailedLine(document: vscode.TextDocument, line: number): boolean
     } {
     const decoration = new VanessaExecutionHighlighter();
@@ -90,9 +92,11 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
                 void kotUi.showInformationMessage(vscode.l10n.t('A step trial executes only the selected ordinary Vanessa step and its payload. Preceding preparation is skipped; current runtime variables and test clients are reused.'));
                 void context.workspaceState.update('kotTestToolkit.vanessaControl.trialNotice', true);
             }
+            if (checkLibraries && !await checkLibraries({ uri: vscode.Uri.file(file).toString(), projectUri: trial.source.uri,
+                text: trial.featureText, mode: 'oneStep', lineNumber: trial.lineNumber }, isCurrent)) { return; }
             selected = { trial, file, generation: session.snapshot.generation };
             try {
-                await session.run('oneStep', file, trial.lineNumber, trial.featureText, isCurrent);
+                await withVanessaCommand(session, isCurrent, () => session.run('oneStep', file, trial.lineNumber, trial.featureText, isCurrent));
                 if (session.snapshot.execution?.status === 'passed' && isCurrent()) {
                     const editor = vscode.window.activeTextEditor;
                     const lines = trial.source.text.split(/\r\n|\r|\n/u);
@@ -143,9 +147,11 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
                 const trial = prepareVanessaSelection(source, start, end, definitions, getConfiguredScenarioLanguage());
                 const file = await ports.materialize(trial);
                 if (!isCurrent()) { throw new Error('The selected source changed. Select the steps again.'); }
+                if (checkLibraries && !await checkLibraries({ uri: vscode.Uri.file(file).toString(), projectUri: trial.source.uri,
+                    text: trial.featureText }, isCurrent)) { return; }
                 selected = { trial, file, generation: session.snapshot.generation };
                 await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Vanessa: run selected steps') },
-                    () => session.run('runFromLine', file, trial.lineNumber, trial.featureText, isCurrent));
+                    () => withVanessaCommand(session, isCurrent, () => session.run('runFromLine', file, trial.lineNumber, trial.featureText, isCurrent)));
             } catch (error) { void kotUi.showErrorMessage(error instanceof Error ? vscode.l10n.t(error.message) : vscode.l10n.t('Vanessa MCP command failed.')); }
             finally { render(); }
         }), session.onDidChange(render), vscode.window.onDidChangeVisibleTextEditors(render), vscode.workspace.onDidChangeTextDocument(render),

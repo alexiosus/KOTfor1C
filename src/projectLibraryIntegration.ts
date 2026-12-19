@@ -170,6 +170,7 @@ export function watchProjectLibrary(context: vscode.ExtensionContext, changed: (
         const env = projectLibraryEnvironment();
         const roots = new Set([...env.workspaceRoots, ...env.scanRoots.map(root => resolveProjectLibraryRoot(root, env.workspaceRoots, env.scanRoots))]);
         const branchChanged = () => { clearProjectLibrarySnapshot(); formatRefresh=true; refresh(); };
+        // Nested repositories also go through the same debounced refresh as the workspace Git roots.
         watchers = [...roots].flatMap(root => {
             return ['.kot/**/*.{yaml,yml}', '**/*.kot.yml'].flatMap(pattern => {
                 const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), pattern));
@@ -180,6 +181,10 @@ export function watchProjectLibrary(context: vscode.ExtensionContext, changed: (
                 return [watcher,watcher.onDidCreate(branchChanged),watcher.onDidChange(branchChanged),watcher.onDidDelete(branchChanged)];
             })));
         });
+        for (const root of env.workspaceRoots) {
+            const nested = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), '*/**/.git/HEAD'));
+            watchers.push(nested, nested.onDidCreate(branchChanged), nested.onDidChange(branchChanged));
+        }
     };
     setup();
     context.subscriptions.push({ dispose: () => { disposed = true; if (timer) { clearTimeout(timer); } for (const watcher of watchers) { watcher.dispose(); } } });

@@ -1,4 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as diagnosticUpdates from '../src/diagnosticUpdates';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -112,6 +113,7 @@ function harness(ignoredCodes: string[] = []) {
     };
     const documentValidator = loadModule('yamlValidator', { yaml, vscode: api, './compilerFormatDiagnostics': compilerFormat });
     const exports = loadModule('scenarioDiagnostics', {
+        './diagnosticUpdates': diagnosticUpdates,
         vscode: api, './yamlValidator': documentValidator,
         './scenarioCompilerSyntax': { getCompilerScenarioBody: () => null },
         './scenarioValidationPolicy': { getScenarioValidationOptions: () => ({}), createDocumentValidationCancellation: () => () => false }
@@ -119,10 +121,12 @@ function harness(ignoredCodes: string[] = []) {
     const provider = Object.create(exports.ScenarioDiagnosticsProvider.prototype);
     const published = new Map<string, Diagnostic[]>();
     provider.diagnostics = {
+        get: (uri: vscode.Uri) => published.get(uri.toString()),
         set: (uri: vscode.Uri, values: Diagnostic[]) => published.set(uri.toString(), values),
         delete: (uri: vscode.Uri) => published.delete(uri.toString())
     };
     provider.rawDiagnosticsByUri = new Map();
+    provider.runningValidations = new Map();
     provider.phaseSwitcherProvider = { ensureFreshScenarioCatalog: () => { throw new Error('No catalog needed for YAML indentation'); } };
     provider.definitionResolver = { getView: () => { throw new Error('No definitions needed for YAML indentation'); } };
     return { provider, published };

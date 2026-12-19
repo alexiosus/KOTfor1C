@@ -240,11 +240,14 @@ export class VanessaRuntimeClients {
 
     async connect(name: string, expected?: VanessaClientProfile): Promise<void> { await this.change('connect', name, expected); }
     async disconnect(name: string, expected?: VanessaClientProfile): Promise<void> { await this.change('disconnect', name, expected); }
-    async close(name: string): Promise<void> { await this.change('close', name); }
+    async close(name: string, expected?: VanessaClientProfile): Promise<void> { await this.change('close', name, expected); }
 
     private async change(operation: 'connect' | 'disconnect' | 'close', name: string, expected?: VanessaClientProfile): Promise<void> {
         const profiles = await this.list(); const selected = profiles.find(profile => profile.name === name);
         if (!selected) { throw new VanessaClientControlError('This Vanessa client profile no longer exists. Refresh the list.'); }
+        if (operation === 'close' && expected && (!selected.connected || selected.pid !== expected.pid || selected.windowHandle !== expected.windowHandle)) {
+            throw new VanessaClientControlError('The Vanessa client profile changed. Refresh the client list.');
+        }
         if (expected && !sameVanessaClientProfile(selected, expected)) { throw new VanessaClientControlError('The Vanessa client profile changed. Refresh the client list.'); }
         // .45 disconnect ignores profileName and disconnects the CURRENT client only.
         if (operation === 'disconnect' && (!selected.connected || profiles.filter(profile => profile.connected).length !== 1)) {

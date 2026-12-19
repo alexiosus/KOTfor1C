@@ -112,7 +112,7 @@ test('Git sidecar and group changes refresh both owning roots and reconfigure wa
     t.after(() => context.subscriptions.forEach(value => value.dispose()));
     let refreshes = 0;
     h.api.watchProjectLibrary(context as Parameters<typeof h.api.watchProjectLibrary>[0], () => { refreshes++; });
-    assert.deepEqual(h.watchers.filter(watcher => !['HEAD','index','packed-refs','refs/heads/**'].includes(watcher.pattern)).map(value => [value.root, value.pattern]), [
+    assert.deepEqual(h.watchers.filter(watcher => !['HEAD','index','packed-refs','refs/heads/**','*/**/.git/HEAD'].includes(watcher.pattern)).map(value => [value.root, value.pattern]), [
         [path.resolve("/repo"), '.kot/**/*.{yaml,yml}'], [path.resolve("/repo"), '**/*.kot.yml'],
         [path.resolve("/external-tests"), '.kot/**/*.{yaml,yml}'], [path.resolve("/external-tests"), '**/*.kot.yml']
     ]);
@@ -130,6 +130,8 @@ test('Git checkout events request a full library rescan while ordinary metadata 
     t.after(()=>context.subscriptions.forEach(value=>value.dispose()));const fullRefreshes:boolean[]=[];
     h.api.watchProjectLibrary(context as any,full=>{fullRefreshes.push(!!full);});
     h.watchers.find(watcher=>watcher.pattern==='HEAD')!.change?.();
+    h.watchers.find(watcher=>watcher.pattern==='index')!.change?.();
+    h.watchers.find(watcher=>watcher.pattern==='*/**/.git/HEAD')!.change?.();
     h.watchers.find(watcher=>watcher.pattern==='refs/heads/**')!.create?.();
     await new Promise(resolve=>setTimeout(resolve,150));assert.deepEqual(fullRefreshes,[true]);
     h.watchers[0].change?.();await new Promise(resolve=>setTimeout(resolve,150));

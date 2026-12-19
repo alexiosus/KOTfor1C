@@ -34,6 +34,23 @@ function harness() {
     return { documents, saved, host, session: new ScenarioPropertiesSession(host) };
 }
 
+test('opening an existing document by a path alias retains script usages, settings and metadata under its canonical URI', async () => {
+    const h = harness();
+    const alias = sourceUri.replace('project', 'Project');
+    const source = h.documents.get(sourceUri)!;
+    source.text = source.text.split('ТекстСценария:')[0] +
+        'ВложенныеСценарии:\n    - ВложенныеСценарии1:\n        UIDВложенныйСценарий: child\n        ИмяСценария: Child\n';
+    h.documents.set(sourceUri, { ...source, scriptText: 'And Child\nAnd Child\n', scriptUri: 'file:///project/scen.feature' });
+    h.documents.set(metadataUri, { uri: metadataUri, version: 1, dirty: false, text: 'metadata: {description: Sales}' });
+    const read = h.host.readDocument;
+    h.host.readDocument = uri => read(uri === alias ? sourceUri : uri);
+    const state = await h.session.open(alias);
+    assert.equal(h.session.currentSourceUri, state.source?.uri);
+    assert.equal(state.settings.length, 1);
+    assert.equal(state.metadata?.values.description, 'Sales');
+    assert.equal(state.source?.model.sections.find(section => section.key === 'ВложенныеСценарии')?.records?.[0].usages, 2);
+});
+
 test('display order edits use local state without creating or dirtying a sidecar', async () => {
     const h = harness();
     let order: number | null = 7;

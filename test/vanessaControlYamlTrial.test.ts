@@ -144,7 +144,15 @@ test('Russian YAML steps use Russian headers; mismatched and unsupported languag
     assert.throws(() => prepareVanessaYamlTrial({ ...value, text: value.text.replace('#language: en', '#language: fr') }, view), /language/u);
 });
 
-test('nested/exported/user/unknown and ambiguous invocations require a compiler build', () => {
+test('a resolved local exported scenario is runnable in a YAML trial', () => {
+    const position = { line: 3, character: 0 };
+    const view = createProjectDefinitionView('with-export', [...definitions().all,
+        { ...definitions('exportScenario', 'And Prepare client').all[0], id: 'export',
+            definitionLocation: { uri: 'file:///KOT/lib/export.feature', range: { start: position, end: position } } }]);
+    assert.match(prepareVanessaYamlTrial(source('    And Prepare client'), view).featureText, /And Prepare client/u);
+});
+
+test('nested, unbacked exported/user, unknown and ambiguous invocations require a compiler build', () => {
     const value = source('    And Delay 1');
     for (const kind of ['nestedScenario', 'exportScenario', 'userStep'] as const) {
         const view = createProjectDefinitionView('with-catalog', [...definitions(kind).all,

@@ -9,6 +9,7 @@ import {
 } from './boundedConcurrency';
 import { parseUserStepSource } from './bslStepSourceParser';
 import { parseExportScenarios } from './exportScenarioParser';
+import { isTemporaryScenario } from './temporaryScenario';
 import type {
     ProjectDefinitionFileRecord,
     ProjectDefinitionSnapshot,
@@ -518,8 +519,14 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             .filter(candidate => candidate.matchLength >= 0)
             .sort((left, right) => right.matchLength - left.matchLength)[0]?.item;
 
-        return findBestMatch(item => [item.configuration.workspaceFolderUri])
+        const owner = findBestMatch(item => [item.configuration.workspaceFolderUri])
             ?? findBestMatch(item => externalProjectPaths(item.configuration).map(fileUri));
+        if (owner || this.#coordinators.size !== 1 || !value.startsWith('file:')) { return owner; }
+        // The draft uses the project's definitions but is never indexed as a library.
+        try {
+            if (isTemporaryScenario(fileURLToPath(value))) { return this.#coordinators.values().next().value; }
+        } catch { /* A malformed URI cannot identify a local draft. */ }
+        return undefined;
     }
 
     async #coordinatorForPhysicalResource(

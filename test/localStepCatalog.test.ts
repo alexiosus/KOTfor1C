@@ -115,6 +115,7 @@ async function offlineService(t: test.TestContext, fail = false, invalid = false
     const files = new Map<string, Uint8Array>(); let mode = initialMode; let local = ''; let builds = 0; let network = 0;
     let configurationChanged!: (event: { affectsConfiguration(section: string): boolean }) => void;
     class Uri {
+        readonly scheme = 'file';
         constructor(readonly fsPath: string) {}
         toString() { return this.fsPath; }
         static file(value: string) { return new Uri(path.resolve(value)); }
@@ -131,7 +132,7 @@ async function offlineService(t: test.TestContext, fail = false, invalid = false
             dispose() { this.listeners.clear(); }
         }, Uri, window: {},
         workspace: { workspaceFolders: [folder],
-            getWorkspaceFolder: (resource: Uri) => { assert.ok(resource instanceof Uri, 'VS Code requires a complete URI'); return folder; },
+            getWorkspaceFolder: (resource: Uri) => { assert.ok(resource instanceof Uri, 'VS Code requires a complete URI'); return resource.fsPath.startsWith(folder.uri.fsPath) ? folder : undefined; },
             getConfiguration: (_section: string, resource: Uri) => { assert.ok(resource instanceof Uri, 'VS Code requires a complete URI'); return configuration; },
             onDidChangeConfiguration: (listener: typeof configurationChanged) => { configurationChanged = listener; return { dispose() {} }; }, onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
             fs: { stat: async (uri: Uri) => { if (!files.has(uri.fsPath)) { throw new Error('Missing'); } return {}; },
@@ -154,6 +155,15 @@ async function offlineService(t: test.TestContext, fail = false, invalid = false
         online: () => { mode = 'online'; }, useFile: (file: string) => { local = file; },
         enableOffline: () => { mode = 'offline'; configurationChanged({ affectsConfiguration: section => section === 'kotTestToolkit.steps.catalogMode' }); } };
 }
+
+test('temporary KOT drafts use the project offline catalog without affecting other external features', async t => {
+    const h = await offlineService(t);
+    const resource = (name: string) => ({ toString: () => path.join(os.tmpdir(), name, 'draft.feature') }) as any;
+    const draft = await h.service.getCatalog(resource('kot-vanessa-draft-Abc123'));
+    assert.ok(draft.steps.length);
+    assert.equal((await h.service.getCatalog(resource('external'))).source, 'unavailable');
+    assert.equal(h.network(), 0);
+});
 
 test('offline catalogs load through the project resolver for IntelliSense and the Step Library', async t => {
     const h = await offlineService(t);

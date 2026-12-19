@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import test from 'node:test';
 import { version as kotVersion } from '../package.json';
 import { VanessaControlHttpTransport } from '../src/vanessaControlTransport';
@@ -35,6 +37,45 @@ function server(options: { hang?: string; sse?: boolean; brokenSse?: boolean; fa
     };
     return { fetcher, requests };
 }
+
+test('local MCP bypasses a stalled host fetch, streams SSE and refuses redirects without replaying a tool', async t => {
+    const fixture = server({ sse: true });
+    let redirected = 0;
+    const listener = createServer(async (req, res) => {
+        if (req.url === '/other') { redirected++; res.writeHead(403).end(); return; }
+        if (req.method === 'GET') { res.writeHead(405).end(); return; }
+        let body = '';
+        req.setEncoding('utf8');
+        for await (const chunk of req) { body += chunk; }
+        const message = JSON.parse(body);
+        if (message.params?.name === 'redirect') { res.writeHead(307, { location: '/other' }).end(); return; }
+        const response = await fixture.fetcher('http://localhost', { method: req.method, body });
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        if (response.body) { for await (const chunk of response.body) { res.write(chunk); } }
+        res.end();
+    });
+    listener.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const original = globalThis.fetch;
+    let hostCalls = 0;
+    globalThis.fetch = async () => { hostCalls++; return new Promise(() => {}); };
+    const transport = new VanessaControlHttpTransport({ timeoutMs: 2000 });
+    t.after(async () => {
+        globalThis.fetch = original;
+        await transport.dispose();
+        listener.closeAllConnections();
+        listener.close();
+    });
+    const address = listener.address();
+    assert.ok(address && typeof address === 'object');
+    await transport.initialize(`http://127.0.0.1:${address.port}/mcp`);
+    assert.equal((await transport.listTools()).length, 1);
+    const result = await transport.callTool('echo', { text: 'Проверка' });
+    assert.equal((result.content[0] as { text: string }).text, '{"text":"Проверка"}');
+    await assert.rejects(transport.callTool('redirect', {}));
+    assert.equal(redirected, 0);
+    assert.equal(hostCalls, 0);
+});
 
 test('the official SDK negotiates MCP, lists all pages, and calls a tool over HTTP without running 1C', async t => {
     const s = server({ pages: true });

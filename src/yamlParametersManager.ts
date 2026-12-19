@@ -521,7 +521,7 @@ export class YamlParametersManager {
             { key: 'TestClientDBPath', description: launchFolderDescription, fixed: true },
             { key: 'InfobasePath', description: launchConnectionDescription },
             { key: 'TestClientDB', description: launchConnectionDescription },
-            { key: 'ProcessFolder', description: t('Separate root folder for process YAML files if they are stored outside ScenarioFolder.') },
+            { key: 'ProcessFolder', description: t('Separate root folder for process YAML files if they are stored outside ScenarioFolder.'), fixed: true },
             { key: 'ModelDBid', description: t('Identifier of the model database used to filter or route build artifacts.') },
             { key: 'CompileFile', description: t('Custom path to compile.txt written by the SPPR processing.') },
             { key: 'CreateJson', description: t('Controls whether SPPR creates per-test JSON launch files.') },
@@ -1759,9 +1759,10 @@ export class YamlParametersManager {
                             if (available()) { await panel.webview.postMessage({ ...response, snapshot: snapshot ?? null,
                                 ...(message.action === 'set' ? { savedKey: message.key } : {}),
                                 status: status || (snapshot ? '' : this.t('Connect to Vanessa to edit the current session.')) }); }
-                        } catch {
+                        } catch (error) {
                             if (mounted && isCurrent()) { await panel.webview.postMessage({ ...response,
-                                status: this.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.') }); }
+                                status: runtime?.failureMessage(error) ??
+                                    this.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.') }); }
                         } finally { runtimeBusy = false; }
                         break;
                     }

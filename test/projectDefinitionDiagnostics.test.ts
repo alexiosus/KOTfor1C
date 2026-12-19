@@ -1,6 +1,8 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as diagnosticUpdates from '../src/diagnosticUpdates';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -8,6 +10,10 @@ import * as realBlockParser from '../src/blockKeywordParser';
 import * as compilerSyntax from '../src/scenarioCompilerSyntax';
 import * as scenarioParameterUtils from '../src/scenarioParameterUtils';
 import { AGENT_REPAIR_DIFF_SCHEME_PREFIX } from '../src/agentRepair';
+import { ProjectDefinitionIndexService } from '../src/projectDefinitionIndexService';
+import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { buildScenarioCatalog } from '../src/scenarioCatalog';
+import { localFileUri } from './helpers/filePaths';
 
 type DefinitionKind = 'builtInStep' | 'userStep' | 'exportScenario' | 'nestedScenario';
 
@@ -156,6 +162,7 @@ function loadDiagnosticsModule(ignoredDiagnosticCodes: readonly string[] = [], n
         exports: moduleObject.exports,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === './diagnosticUpdates') { return diagnosticUpdates; }
             if (specifier === './agentRepair') { return { AGENT_REPAIR_DIFF_SCHEME_PREFIX }; }
             if (specifier === 'vscode') {
                 return vscodeApi;
@@ -305,13 +312,41 @@ const messages = {
     duplicateScenarioCode: 'Duplicate code.'
 };
 
+function diagnosticCollection() {
+    type Resource = { toString(): string };
+    type Change = [Resource, Diagnostic[] | undefined];
+    const published = new Map<string, Diagnostic[]>();
+    const batches: Change[][] = [];
+    const collection = {
+        [Symbol.iterator]: () => published.entries(),
+        get: (uri: Resource) => published.get(uri.toString()),
+        delete: (uri: Resource) => published.delete(uri.toString()),
+        set(uri: Resource | Change[], diagnostics?: Diagnostic[]) {
+            const changes: Change[] = Array.isArray(uri) ? uri : [[uri, diagnostics]];
+            batches.push(changes);
+            for (const [target, values] of changes) {
+                if (values) { published.set(target.toString(), values); }
+                else { published.delete(target.toString()); }
+            }
+        }
+    };
+    return { published, batches, collection };
+}
+
 function createProvider(resolver: object, ignoredDiagnosticCodes: readonly string[] = [], nativeMetadata?: string) {
     const exports = loadDiagnosticsModule(ignoredDiagnosticCodes, nativeMetadata);
     const Provider = exports.ScenarioDiagnosticsProvider as { prototype: object };
-    const published = new Map<string, Diagnostic[]>();
+    const { collection, published, batches } = diagnosticCollection();
+    const duplicates = diagnosticCollection();
     const provider = Object.create(Provider.prototype) as {
-        diagnostics: { set: (uri: { toString(): string }, diagnostics: Diagnostic[]) => void; delete: () => void };
-        duplicateCodeDiagnostics: { set: () => void; delete: () => void };
+        diagnostics: typeof collection;
+        duplicateCodeDiagnostics: typeof collection;
+        runningValidations: Map<string, symbol>;
+        validationTimers: Map<string, NodeJS.Timeout>;
+        relatedValidationTimers: Map<string, NodeJS.Timeout>;
+        catalogGeneration: number;
+        cancelPendingValidations(): void;
+        rebuildDuplicateScenarioCodeDiagnosticsFromCache(): void;
         messages: typeof messages;
         phaseSwitcherProvider: object;
         definitionResolver: object;
@@ -324,11 +359,12 @@ function createProvider(resolver: object, ignoredDiagnosticCodes: readonly strin
         republishDiagnostics: () => void;
         provideCodeActions: (...args: any[]) => Promise<CodeAction[]>;
     };
-    provider.diagnostics = {
-        set: (uri, diagnostics) => published.set(uri.toString(), diagnostics),
-        delete: () => undefined
-    };
-    provider.duplicateCodeDiagnostics = { set: () => undefined, delete: () => undefined };
+    provider.diagnostics = collection;
+    provider.duplicateCodeDiagnostics = duplicates.collection;
+    provider.runningValidations = new Map();
+    provider.validationTimers = new Map();
+    provider.relatedValidationTimers = new Map();
+    provider.catalogGeneration = 0;
     provider.messages = messages;
     provider.rawDiagnosticsByUri = new Map();
     provider.phaseSwitcherProvider = {
@@ -336,7 +372,7 @@ function createProvider(resolver: object, ignoredDiagnosticCodes: readonly strin
         getScenarioCatalog: () => ({ all: [], byName: new Map() })
     };
     provider.definitionResolver = resolver;
-    return { provider, published };
+    return { provider, published, batches, duplicates };
 }
 
 const fullValidation = {
@@ -345,6 +381,88 @@ const fullValidation = {
     includeStepSuggestions: true,
     includeScenarioSuggestions: true
 };
+
+test('duplicate warnings survive a pending refresh and only changed files are published together', () => {
+    const { provider, duplicates } = createProvider({});
+    const all = Array.from({ length: 256 }, (_, i) => ({
+        name: 'Scenario' + i, yamlFileUri: 'file:///s' + i, scenarioCode: String(Math.floor(i / 2))
+    }));
+    const refresh = (catalog: { all: typeof all } | null) => {
+        provider.phaseSwitcherProvider = { getScenarioCatalog: () => catalog };
+        provider.rebuildDuplicateScenarioCodeDiagnosticsFromCache();
+    };
+    refresh({ all });
+    refresh(null);
+    refresh({ all });
+    assert.equal(duplicates.published.size, 256);
+    assert.deepEqual(duplicates.batches.map(batch => batch.length), [256]);
+    all[0].scenarioCode = 'unique';
+    all[2].name = 'Renamed';
+    refresh({ all });
+    assert.equal(duplicates.published.size, 254);
+    assert.deepEqual(duplicates.batches.map(batch => batch.length), [256, 3]);
+    assert.equal(duplicates.published.has('file:///s0'), false);
+    assert.match(duplicates.published.get('file:///s3')![0].message, /Renamed/u);
+    refresh({ all: [] });
+    assert.equal(duplicates.published.size, 0);
+    assert.deepEqual(duplicates.batches.map(batch => batch.length), [256, 3, 254]);
+});
+
+test('a checkout cancels queued and in-flight checks without clearing existing document diagnostics', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const first = new Promise<void>(resolve => { started = resolve; });
+    let checks = 0;
+    const { provider, published, batches } = createProvider({
+        getView: async () => ({ all: [] }),
+        resolve: async () => {
+            if (++checks === 1) { return { kind: 'missing' }; }
+            started();
+            await pending;
+            return { kind: 'unique', match: match(definition('builtInStep')) };
+        }
+    });
+    const doc = featureDocumentWithLine('And missing');
+    const key = doc.uri.toString();
+    await provider.validateDocument(doc, fullValidation);
+    const validation = provider.validateDocument(doc, fullValidation);
+    await first;
+    provider.validationTimers.set(key, setTimeout(() => assert.fail('stale document timer'), 1000));
+    provider.relatedValidationTimers.set(key, setTimeout(() => assert.fail('stale related timer'), 1000));
+    provider.cancelPendingValidations();
+    release();
+    await validation;
+    assert.equal(provider.validationTimers.size + provider.relatedValidationTimers.size, 0);
+    assert.equal(published.get(key)?.length, 1);
+    assert.equal(batches.length, 1);
+    await provider.validateDocument(doc, fullValidation);
+    assert.equal(published.get(key)?.length, 0);
+});
+
+test('an older validation cannot overwrite a newer result for the same document version', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const first = new Promise<void>(resolve => { started = resolve; });
+    let checks = 0;
+    const { provider, published, batches } = createProvider({
+        getView: async () => ({ all: [] }),
+        resolve: async () => {
+            if (++checks === 1) { started(); await pending; return { kind: 'missing' }; }
+            return { kind: 'unique', match: match(definition('builtInStep')) };
+        }
+    });
+    const document = featureDocumentWithLine('And something');
+    const older = provider.validateDocument(document, fullValidation);
+    await first;
+    await provider.validateDocument(document, fullValidation);
+    release();
+    await older;
+    await provider.validateDocument(document, fullValidation);
+    assert.equal(published.get(document.uri.toString())?.length, 0);
+    assert.equal(batches.length, 1);
+});
 
 test('startup validation waits for local definitions before reporting unknown Feature or YAML calls', async () => {
     for (const document of [featureDocumentWithLine('And I refill TestClient connections table'), documentWithLine('And I refill TestClient connections table')]) {
@@ -367,6 +485,43 @@ test('startup validation waits for local definitions before reporting unknown Fe
         assert.equal(partialViews, 0);
         assert.equal((published.get(document.uri.toString()) ?? []).some(item => item.code === 'kotTestToolkit.unknownStep'), false);
     }
+});
+
+test('a temporary KOT draft resolves a parameterized project export and still flags a missing step', async t => {
+    const root = path.resolve('/project');
+    const library = path.join(root, 'Libraries');
+    const local = new ProjectDefinitionIndexService({
+        parserVersion: 'test',
+        loadConfigurations: async () => [{ identity: 'project', profileId: 'active', workspaceFolderPath: root,
+            workspaceFolderUri: localFileUri(root), libraryRootPaths: [library], warnings: [] }],
+        fileSystem: {
+            readDirectory: async () => [{ name: 'TechnicalSteps.feature', type: 'file' }],
+            readFile: async () => '@ExportScenarios\nFeature: Drive\nScenario: "WindowName" window is opened and ready for input\n    And Delay 0',
+            stat: async () => ({ size: 123, mtimeMs: 1 }),
+            realpath: async file => file
+        }
+    });
+    const subscribe = () => ({ dispose() {} });
+    const scenarios = buildScenarioCatalog([]);
+    const resolver = new ProjectDefinitionResolver({
+        local, scenarios: { getScenarioCatalog: () => scenarios, ensureFreshScenarioCatalog: async () => scenarios, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => { resolver.dispose(); local.dispose(); });
+    const { provider, published } = createProvider(resolver);
+    const step = 'Then "Cash registers" window is opened and ready for input';
+    const doc = featureDocumentWithLine(step + '\nAnd nonexistent draft step');
+    doc.fileName = path.join(os.tmpdir(), 'kot-vanessa-draft-Abc123', 'draft.feature');
+    const uri = localFileUri(doc.fileName).replace(/^(file:\/\/\/[a-z]):(?=\/)/iu, '$1%3A');
+    doc.uri = { scheme: 'file', fsPath: doc.fileName, toString: () => uri };
+    await provider.validateDocument(doc, { ...fullValidation, includeStepSuggestions: false });
+    const diagnostics = published.get(uri)!;
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0].code, 'kotTestToolkit.unknownStep');
+    assert.equal(diagnostics[0].range.start.line, 4);
+    const view = await resolver.getView(doc.uri as any);
+    assert.equal(view.all[0].kind, 'exportScenario');
+    assert.equal((await resolver.resolve(undefined, step, view)).kind, 'unique');
 });
 
 test('startup validation discards results when the document changes during indexing', async () => {
@@ -414,11 +569,11 @@ test('native SPPR scripts validate missing call parameters, extra bindings and c
 test('native diagnostics read parameter declarations from adjacent metadata and ignore references in comments', async () => {
     const metadata = 'ТипФайла: Сценарий\nДанныеСценария:\n    Имя: "Parent"\nПараметрыСценария:\n    - ПараметрыСценария1:\n        Имя: "Existing"\n        Значение: "value"\n';
     const { provider, published } = createProvider({ getView: async () => ({ all: [] }), resolve: async () => ({ kind: 'unique', match: match(definition('builtInStep')) }) }, [], metadata);
-    const doc = featureDocumentWithLine('And use "[Existing]" and "[Missing]"\n    # [NotAParameter]'); doc.fileName = '/repo/scen.feature';
+    const doc = featureDocumentWithLine('And use "[existing]" and "[Missing]"\n    # [NotAParameter]'); doc.fileName = '/repo/scen.feature';
     await provider.validateDocument(doc as ReturnType<typeof documentWithLine>, fullValidation);
     const incomplete = (published.get(doc.uri.toString()) ?? []).find(item => item.code === 'kotTestToolkit.incompleteBlock');
     assert.match(incomplete?.message ?? '', /Missing ScenarioParameters entries: Missing/u);
-    assert.doesNotMatch(incomplete?.message ?? '', /Existing|NotAParameter/u);
+    assert.doesNotMatch(incomplete?.message ?? '', /Existing|NotAParameter/iu);
 });
 
 test('compiler diagnostics reject crossed blocks, mixed delimiters and orphan branches', async () => {
@@ -447,6 +602,22 @@ test('compiler diagnostics ignore controls, quotes and missing steps in block co
     const document = documentWithLine('/*\nEndDo\nAnd missing "\n*/\n"""\nEndIf\nAnd missing "\n"""');
     await provider.validateDocument(document, fullValidation);
     assert.equal((published.get(document.uri.toString()) ?? []).length, 0);
+});
+
+test('compiler bindings ignore case and double quotes inside single-quoted arguments', async () => {
+    const nested = { ...definition('nestedScenario'), template: 'Child', parameters: [{ name: 'fullName' }, { name: 'Размер' }] };
+    const { provider, published } = createProvider({
+        resolve: async () => ({ kind: 'unique', match: match(nested) }),
+        getView: async () => ({ all: [nested] })
+    });
+    const doc = documentWithLine(`And Child\n    FullName = '8"'\n    размер = '9"'\nAnd Child\n    Wrong = "unfinished`);
+    await provider.validateDocument(doc, fullValidation);
+    const diagnostics = published.get(doc.uri.toString()) ?? [];
+    const lines = (name: string) => Array.from(diagnostics).filter(item => item.code === 'kotTestToolkit.' + name).map(item => item.range.start.line);
+    const last = doc.getText().split('\n').findIndex(line => line.includes('Wrong'));
+    assert.deepEqual(lines('unclosedQuote'), [last]);
+    assert.deepEqual(lines('extraScenarioParameter'), [last]);
+    assert.deepEqual(lines('missingScenarioParameter'), [last - 1]);
 });
 
 test('return mappings and parameters after a table are validated without requiring quoted results', async () => {

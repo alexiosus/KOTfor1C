@@ -110,6 +110,21 @@ test('run-log line parser recognizes current Russian and English step location f
     assert.equal(extractFeatureLineNumberFromRunLogLine('FeatureLineNumber: 0'), undefined);
 });
 
+test('failure diagnostics cannot replace the active source location with a library line', () => {
+    for (const details of [
+        'Технические данные:\n        ИмяСценария: Other\n        НомерСтрокиФичи: 11\n        ПолныйПутьКФиче: /lib.feature',
+        'Technical data:\n        ScenarioName: Other\n        FeatureLineNumber: 11\n        FullPathToFeature: /lib.feature'
+    ]) {
+        const log = 'Feature: /draft.feature\nScenario: Try\n(7). Step: Then call\nStep (Then call) failed\n' + details;
+        const expected = { featurePath: '/draft.feature', featureLineNumber: 7 };
+        assert.deepEqual(extractLastStepLocation(log), expected);
+        assert.deepEqual(extractFailedStepLocation(log), expected);
+        assert.deepEqual(extractLastStepLocation(log + '\nErrorFileJson: error.json\nFeatureLineNumber: 8'), { ...expected, featureLineNumber: 8 });
+        assert.deepEqual(extractLastStepLocation(log + '\n(9). Step: And continue', { scenarioName: 'Try' }),
+            { ...expected, featureLineNumber: 9 });
+    }
+});
+
 test('failure parser selects the latest failed-step block for the requested scenario', () => {
     const content = [
         'Сценарий: Other scenario',

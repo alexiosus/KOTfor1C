@@ -88,7 +88,9 @@ function normalizeWithOffsets(value: string, start: number, end: number): Normal
 }
 
 function fold(value: string): string {
-    return value.toLocaleLowerCase();
+    // Offsets into the folded string also index the original text. Full lowercase
+    // expands U+0130 to "i" plus a combining dot, shifting every following token.
+    return value.replace(/İ/gu, 'i').toLocaleLowerCase('en');
 }
 
 function prepareProjectInvocation(invocation: string): PreparedProjectInvocation {

@@ -9,7 +9,8 @@ import * as os from 'os';
 import { createHash, randomUUID } from 'node:crypto';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
 import { buildVanessaFailureHover } from './vanessaFailureHover';
-import type { VanessaControlFailure } from './vanessaControlSession';
+import type { VanessaControlFailure, VanessaControlSession } from './vanessaControlSession';
+import type { VanessaResultStepSource } from './vanessaControlStepResults';
 import { applyVanessaManualDebugOverlay, VanessaDebugClientStore, writeVanessaDebugRuntimeJson,
     type VanessaDebugClientSelection, type VanessaDebugRuntimeJson } from './vanessaDebugClients';
 import type { DebugClientConfigurationUi } from './vanessaDebugClientConfiguration';
@@ -93,8 +94,8 @@ import { getScenarioScanRootPath, resolveProcessScanRootFsPath } from './scenari
 import { parseYamlSectionFieldValues } from './yamlHeaderFields';
 import { buildDirectSpawnCommand } from './directProcessLaunch';
 import { managedVanessaCommandParts, withVanessaAuthoringLanguageDefault, withVanessaMcpStartupCompatibility } from './vanessaControlLaunch';
-import type { VanessaManagedRunRequest, VanessaManagedRunResult } from './vanessaControlManagedRun';
-import { readFileTail, readFileTailSync } from './fileTailReader';
+import type { VanessaManagedRunRequest, VanessaManagedRunResult, VanessaRunInfobase } from './vanessaControlManagedRun';
+import { fileIdentity, type FileTailCheckpoint, readCheckedFileTail, readFileTail, readFileTailSync } from './fileTailReader';
 import { formatProcessCommandForDisplay } from './processCommandDisplay';
 import { applyPreparedFileWrites } from './preparedFileWrites';
 import type { ScenarioIdentityChangeResult } from './scenarioPropertyIdentity';
@@ -109,7 +110,11 @@ import {
     extractFeatureLineNumberFromRunLogLine,
     extractFeaturePathFromRunLogLine,
     extractLastStepLocation,
+    extractRunLogStep,
     extractScenarioNameFromRunLogLine,
+    isFailedStepLogLine,
+    isRunLogDiagnosticLine,
+    splitVanessaLogBatch,
     isRunLogStepCompatibleWithFeatureLine
 } from './vanessaRunLog';
 import {
@@ -127,7 +132,7 @@ import {
     updateScenarioDisplayNameInScenarioContent,
     updateScenarioDisplayNameInTestConfigContent
 } from './scenarioYamlMutations';
-import { resolveWorkspaceSettingPath } from './vanessaVersion';
+import { compareVanessaVersions, extractVanessaVersionFromChangelog, getVanessaChangelogPath, resolveWorkspaceSettingPath } from './vanessaVersion';
 import { parseScenarioDescriptor } from './scenarioDescriptor';
 import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnapshot';
 import { ScenarioRelationshipIndex } from './scenarioRelationshipIndex';
@@ -255,6 +260,8 @@ interface ScenarioExecutionState {
     updatedAt: number;
     message?: string;
     runLogPath?: string;
+    currentLine?: number;
+    progress?: { completed: number; total?: number };
 }
 
 interface ScenarioLaunchContext {
@@ -342,6 +349,11 @@ interface LiveRunLogWatcherState {
 }
 
 interface LiveFeatureStepTrackerState {
+    inTechnicalDetails?: boolean;
+    session?: VanessaControlSession;
+    exportVisit?: { child: VanessaResultStepSource; lastChild: boolean };
+    previousCallerLine?: number;
+    returnedExports?: Set<number>;
     scenarioKey: ScenarioRuntimeKey;
     scenarioName: string;
     runLogPath: string;
@@ -349,7 +361,7 @@ interface LiveFeatureStepTrackerState {
     startOffset: number;
     lastLength: number;
     pendingTail: string;
-    isPolling: boolean;
+    pendingPoll?: Promise<void>;
     featurePathFromLog?: string;
     currentFeaturePathFromLog?: string;
     currentScenarioNameFromLog?: string;
@@ -357,6 +369,11 @@ interface LiveFeatureStepTrackerState {
 }
 
 interface ExternalTrackedRunState {
+    checkpoint?: FileTailCheckpoint;
+    pendingBytes?: Buffer;
+    failureBlock?: string[];
+    externalRun?: { generation: number; runId: string };
+    inTechnicalDetails?: boolean;
     scenarioKey: ScenarioRuntimeKey;
     scenarioName: string;
     expectedScenarioName?: string;
@@ -368,7 +385,7 @@ interface ExternalTrackedRunState {
     lastLength: number;
     pendingTail: string;
     isPolling: boolean;
-    status: 'running' | 'passed' | 'failed';
+    status: 'idle' | 'running' | 'passed' | 'failed';
     updatedAt: number;
     message?: string;
     featurePathFromLog?: string;
@@ -396,6 +413,7 @@ interface ScenarioDisplayedRunState {
 }
 
 interface RunningFeatureStepHighlight {
+    exportCall?: boolean;
     scenarioKey: ScenarioRuntimeKey;
     scenarioName: string;
     featurePath: string;
@@ -458,6 +476,8 @@ interface VanessaInfobasePreparationPlan {
 }
 
 interface VanessaRuntimeLogSnapshot {
+    identity: string;
+    retryRead?: boolean;
     runLogPath: string;
     lastMtimeMs: number;
     lastSize: number;
@@ -487,8 +507,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private _extensionUri: vscode.Uri;
     private _context: vscode.ExtensionContext;
 
-    private _isScanning: boolean = false;
-    private readonly _scenarioCatalogState = new LazyScenarioCatalog(() => this.loadScenarioCatalog());
+    private readonly _scenarioCatalogState = new LazyScenarioCatalog(
+        () => this.loadScenarioCatalog(),
+        catalog => this._onDidUpdateScenarioCatalog.fire(catalog)
+    );
     private _scenarioDirectoryIndexCache: {
         catalog: ScenarioCatalog;
         scanRootPath: string;
@@ -580,8 +602,15 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     public readonly onDidChangeFavoriteScenarios = this._onDidChangeFavoriteScenarios.event;
     private readonly _onDidChangeScenarioArtifacts = new vscode.EventEmitter<void>();
     public readonly onDidChangeScenarioArtifacts = this._onDidChangeScenarioArtifacts.event;
+    private readonly _onDidChangeBuildState = new vscode.EventEmitter<boolean>();
+    public readonly onDidChangeBuildState = this._onDidChangeBuildState.event;
     private _publishedScenarioArtifactSignature = '';
     private _vanessaControlState = { connected: false, busy: false };
+    private _externalVanessa?: { session: VanessaControlSession; logPath: () => string | undefined };
+
+    public attachVanessaLogMonitor(session: VanessaControlSession, logPath: () => string | undefined): void {
+        this._externalVanessa = { session, logPath };
+    }
 
     public updateVanessaControlState(state: { connected: boolean; busy: boolean }): void {
         if (this._vanessaControlState.connected === state.connected && this._vanessaControlState.busy === state.busy) { return; }
@@ -723,20 +752,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    public async ensureFreshScenarioCatalog(): Promise<ScenarioCatalog> {
-        const cached = this.getScenarioCatalog();
-        if (cached) { return cached; }
-        const previousCatalog = this._scenarioCatalogState.current;
-        this._isScanning = true;
-        try {
-            const catalog = await this._scenarioCatalogState.ensureLoaded();
-            if (catalog !== previousCatalog) {
-                this.publishScenarioCatalog(catalog);
-            }
-            return catalog;
-        } finally {
-            this._isScanning = false;
-        }
+    public ensureFreshScenarioCatalog(): Promise<ScenarioCatalog> {
+        return this._scenarioCatalogState.ensureLoaded();
     }
 
     public handleScenarioScanRootChanged(): void {
@@ -936,7 +953,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private getActiveTrackedRunForScenario(scenarioKey: ScenarioRuntimeKey): ExternalTrackedRunState | undefined {
-        const runKey = this._activeTrackedRunKeyByScenario.get(scenarioKey);
+        const runKey = this._activeTrackedRunKeyByScenario?.get(scenarioKey);
         if (!runKey) {
             return undefined;
         }
@@ -1729,14 +1746,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 return true;
             }
 
-            const updated = this._scenarioCatalogState.update(current => updatedInfo
+            return this._scenarioCatalogState.update(current => updatedInfo
                 ? upsertScenarioInCatalog(current, updatedInfo)
                 : removeScenarioFromCatalogByUri(current, uriKey));
-            const nextCatalog = this._scenarioCatalogState.current;
-            if (updated && nextCatalog) {
-                this.publishScenarioCatalog(nextCatalog);
-            }
-            return updated;
         } catch (error) {
             console.error('[PhaseSwitcherProvider] Failed to incrementally update scenario cache entry:', error);
             return false;
@@ -1771,11 +1783,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         if (nextCatalog === catalog) {
             return true;
         }
-        const updated = this._scenarioCatalogState.update(() => nextCatalog);
-        if (updated) {
-            this.publishScenarioCatalog(nextCatalog);
-        }
-        return updated;
+        return this._scenarioCatalogState.update(() => nextCatalog);
     }
 
     private removeScenarioCacheEntriesForUris(uris: readonly vscode.Uri[]): boolean {
@@ -1799,11 +1807,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const updated = this._scenarioCatalogState.update(() => nextCatalog);
-        if (updated) {
-            this.publishScenarioCatalog(nextCatalog);
-        }
-        return updated;
+        return this._scenarioCatalogState.update(() => nextCatalog);
     }
 
     private async updateScenarioCacheEntriesForRenames(
@@ -1839,11 +1843,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const updated = this._scenarioCatalogState.update(() => nextCatalog);
-        if (updated) {
-            this.publishScenarioCatalog(nextCatalog);
-        }
-        return updated;
+        return this._scenarioCatalogState.update(() => nextCatalog);
     }
 
     private buildScenarioRuntimeRenameCandidates(
@@ -1968,7 +1968,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
     private publishScenarioCatalog(catalog: ScenarioCatalog): void {
         this._scenarioCatalogState.replace(catalog);
-        this._onDidUpdateScenarioCatalog.fire(catalog);
     }
 
     private invalidateScenarioCatalog(clearPublishedCache: boolean = false): void {
@@ -2002,7 +2001,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         this._extensionUri = extensionUri;
         this._context = context;
         context.subscriptions.push(this._onDidChangeFavoriteScenarios);
-        context.subscriptions.push(this._onDidChangeScenarioArtifacts);
+        context.subscriptions.push(this._onDidChangeScenarioArtifacts, this._onDidChangeBuildState);
         console.log("[PhaseSwitcherProvider] Initialized.");
         this._featureExecutionHighlighter = new VanessaExecutionHighlighter();
         context.subscriptions.push(this._featureExecutionHighlighter);
@@ -2150,16 +2149,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }));
 
-        const gitHeadWatcher = vscode.workspace.createFileSystemWatcher('**/.git/HEAD');
-        const onGitBranchChanged = (): void => {
-            this.invalidateScenarioCatalog();
-            if (this._view?.visible) {
-                void this._sendInitialState(this._view.webview);
-            }
-        };
-        gitHeadWatcher.onDidChange(onGitBranchChanged);
-        gitHeadWatcher.onDidCreate(onGitBranchChanged);
-        context.subscriptions.push(gitHeadWatcher);
 
         context.subscriptions.push({
             dispose: () => {
@@ -2486,7 +2475,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
     private removeAutoDetectedTrackedRunByKey(
         runLogKey: string,
-        reason: 'inactive' | 'missing'
+        reason: 'replaced' | 'missing'
     ): boolean {
         const located = this.findTrackedRunByRunLogKey(runLogKey);
         if (!located || located.tracker.origin !== 'autoDetected') {
@@ -2516,13 +2505,11 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             this.refreshScenarioHighlightsBySelectedRunSource(scenarioKey);
         }
 
-        this.outputAdvanced(
-            this.getRunOutputChannel(),
-            reason === 'missing'
-                ? this.t('Auto-detected Vanessa run tracking stopped for "{0}" because the run log disappeared.', tracker.scenarioName)
-                : this.t('Auto-detected Vanessa run tracking stopped for "{0}" after inactivity timeout.', tracker.scenarioName)
-        );
-        this.sendRunArtifactsStateToWebview();
+        if (reason === 'missing') {
+            this.outputAdvanced(this.getRunOutputChannel(),
+                this.t('Auto-detected Vanessa run tracking stopped for "{0}" because the run log disappeared.', tracker.scenarioName));
+            this.sendRunArtifactsStateToWebview();
+        }
         return true;
     }
 
@@ -2565,14 +2552,14 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private resolveScenarioForAutoDetectedVanessaLog(
-        runLogPath: string
+        runLogPath: string, content: string
     ): {
         scenarioKey: ScenarioRuntimeKey;
         scenarioName: string;
         initialFeaturePath?: string;
         expectedScenarioName?: string;
     } | null {
-        const parsed = this.parseTrackingSessionFromLogFile(runLogPath);
+        const parsed = this.parseTrackingSessionFromLogFile(runLogPath, content);
         const standalone = parsed && this._standaloneFeatureArtifacts?.get(parsed.session.sessionKey);
         if (standalone) {
             return {
@@ -2701,109 +2688,88 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 return;
             }
 
-            const seenLogKeys = new Set<string>();
+            const linkedPath = this._externalVanessa?.logPath();
+            const linkedKey = linkedPath && this.getRunLogTrackingKey(linkedPath);
+            const logPaths = new Map<string, string>();
             for (const entry of directoryEntries) {
-                if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.log') {
-                    continue;
+                if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.log') {
+                    const file = path.join(runtimeDirectory, entry.name);
+                    logPaths.set(this.getRunLogTrackingKey(file), file);
                 }
-
-                const runLogPath = path.join(runtimeDirectory, entry.name);
-                const runLogKey = this.getRunLogTrackingKey(runLogPath);
-                seenLogKeys.add(runLogKey);
-
+            }
+            // Managed MCP logs live in logs/. Only follow the explicitly linked external run.
+            for (const [key, snapshot] of this._vanessaRuntimeLogSnapshots) {
+                if (!logPaths.has(key) && this.findTrackedRunByRunLogKey(key)?.tracker.origin === 'autoDetected') {
+                    logPaths.set(key, snapshot.runLogPath);
+                }
+            }
+            if (linkedPath && linkedKey && this._externalVanessa?.session.snapshot.execution?.external) {
+                logPaths.set(linkedKey, linkedPath);
+            }
+            for (const [runLogKey, runLogPath] of logPaths) {
                 let stat: fs.Stats;
                 try {
                     stat = await fs.promises.stat(runLogPath);
-                } catch {
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') { logPaths.delete(runLogKey); }
                     continue;
                 }
-                if (!stat.isFile()) {
-                    continue;
-                }
+                if (!stat.isFile()) { continue; }
 
-                const snapshot = this._vanessaRuntimeLogSnapshots.get(runLogKey) || {
-                    runLogPath,
-                    lastMtimeMs: stat.mtimeMs,
-                    lastSize: stat.size,
-                    startupFreshUpdateCount: 0,
-                    lastFreshActivityAt: 0
+                const identity = fileIdentity(stat);
+                const previous = this._vanessaRuntimeLogSnapshots.get(runLogKey);
+                const snapshot: VanessaRuntimeLogSnapshot = previous ?? {
+                    runLogPath, identity, lastMtimeMs: stat.mtimeMs, lastSize: stat.size,
+                    startupFreshUpdateCount: 0, lastFreshActivityAt: 0
                 };
-                const hadStartupBurst = snapshot.startupFreshUpdateCount > 0;
-                const hasFreshActivity = this._vanessaRuntimeLogSnapshots.has(runLogKey)
-                    ? (stat.mtimeMs > snapshot.lastMtimeMs || stat.size !== snapshot.lastSize)
-                    : stat.mtimeMs >= this._vanessaRuntimeLogMonitorStartedAt;
-                const trackedRunState = this.findTrackedRunByRunLogKey(runLogKey);
-                const trackedRun = trackedRunState?.tracker;
-                const canAccumulateStartupBurst = !this.isInternalRunningStateUsingRunLog(runLogKey)
-                    && (!trackedRun
-                        || (trackedRun.origin === 'autoDetected' && trackedRun.status !== 'running'));
-
-                if (hadStartupBurst
-                    && snapshot.lastFreshActivityAt > 0
-                    && now - snapshot.lastFreshActivityAt >= inactivityTimeoutMs) {
-                    snapshot.startupFreshUpdateCount = 0;
-                }
-
-                if (hasFreshActivity) {
-                    snapshot.lastFreshActivityAt = now;
-                    if (canAccumulateStartupBurst) {
-                        snapshot.startupFreshUpdateCount += 1;
-                    } else {
-                        snapshot.startupFreshUpdateCount = 0;
-                    }
-                } else if (trackedRun?.origin === 'autoDetected'
-                    && trackedRun.status === 'running'
-                    && snapshot.lastFreshActivityAt > 0
-                    && now - snapshot.lastFreshActivityAt >= inactivityTimeoutMs) {
-                    this.removeAutoDetectedTrackedRunByKey(runLogKey, 'inactive');
-                    snapshot.startupFreshUpdateCount = 0;
-                }
-
-                snapshot.runLogPath = runLogPath;
-                snapshot.lastMtimeMs = stat.mtimeMs;
-                snapshot.lastSize = stat.size;
+                const fresh = previous ? stat.mtimeMs !== snapshot.lastMtimeMs || stat.size !== snapshot.lastSize
+                    || identity !== snapshot.identity : stat.mtimeMs >= this._vanessaRuntimeLogMonitorStartedAt;
+                const inactive = snapshot.lastFreshActivityAt > 0 && now - snapshot.lastFreshActivityAt >= inactivityTimeoutMs;
+                if (inactive) { snapshot.startupFreshUpdateCount = 0; }
+                if (fresh) { snapshot.lastFreshActivityAt = now; }
+                Object.assign(snapshot, { identity, lastMtimeMs: stat.mtimeMs, lastSize: stat.size });
                 this._vanessaRuntimeLogSnapshots.set(runLogKey, snapshot);
 
-                if (!hasFreshActivity) {
+                const tracker = this.findTrackedRunByRunLogKey(runLogKey)?.tracker;
+                if (tracker?.origin === 'manual' || this.isInternalRunningStateUsingRunLog(runLogKey)) {
+                    snapshot.startupFreshUpdateCount = 0;
                     continue;
                 }
-                if (this.isInternalRunningStateUsingRunLog(runLogKey)) {
-                    continue;
-                }
-                if (trackedRun?.origin === 'manual') {
-                    continue;
-                }
-                if (trackedRun?.origin === 'autoDetected' && trackedRun.status === 'running') {
-                    continue;
-                }
-                if (snapshot.startupFreshUpdateCount < minStartupUpdates) {
-                    continue;
-                }
-
-                const resolvedScenario = this.resolveScenarioForAutoDetectedVanessaLog(runLogPath);
-                if (!resolvedScenario) {
-                    continue;
-                }
-
-                this.startTrackedRunLogWatcher(
-                    resolvedScenario.scenarioKey,
-                    resolvedScenario.scenarioName,
-                    runLogPath,
-                    {
-                        initialFeaturePath: resolvedScenario.initialFeaturePath,
-                        expectedScenarioName: resolvedScenario.expectedScenarioName,
-                        origin: 'autoDetected',
-                        activate: this.shouldAutoActivateTrackedRun(resolvedScenario.scenarioKey, runLogKey),
-                        restartForFreshRun: true
+                const session = runLogKey === linkedKey ? this._externalVanessa?.session.snapshot : undefined;
+                const external = session?.execution?.external && session.execution.runId && session.status === 'running'
+                    && session.execution.status === 'running' ? session.execution : undefined;
+                if (fresh && !tracker) { snapshot.startupFreshUpdateCount++; }
+                if (fresh || snapshot.retryRead) {
+                    if (!tracker && !external && snapshot.startupFreshUpdateCount < minStartupUpdates) { continue; }
+                    snapshot.retryRead = true;
+                    try {
+                        await this.readAutoDetectedRun(snapshot, runLogKey, tracker, session);
+                    } catch (error) {
+                        console.error('[PhaseSwitcherProvider] Failed to read Vanessa run log', error);
                     }
-                );
-                snapshot.startupFreshUpdateCount = 0;
+                } else if (tracker && (tracker.status === 'running' || tracker.status === 'idle')) {
+                    // A crashed writer can close without the trailing newline. Only accept
+                    // an unambiguous failure after a stable poll, never a partial step or count of zero.
+                    const pending = tracker.pendingBytes?.toString('utf8').trim();
+                    if (pending && !tracker.inTechnicalDetails && isFailedStepLogLine(pending)
+                        && !/^Failed:\s*0*$/iu.test(pending)) {
+                        this.consumeTrackedRunLines(tracker, [pending]);
+                        this.publishTrackedRun(tracker, false);
+                    } else if (this.reconcileExternalRun(tracker, session)) {
+                        this.publishTrackedRun(tracker, false);
+                    } else if (inactive && tracker.status === 'running') {
+                        tracker.status = 'idle';
+                        tracker.message = this.t('Auto-detected Vanessa run tracking paused for "{0}" after inactivity timeout.', tracker.scenarioName);
+                        if (this.getActiveTrackedRunForScenario(tracker.scenarioKey) === tracker) {
+                            this.applyRunningFeatureStepDecorations();
+                            this.sendRunArtifactsStateToWebview();
+                        }
+                    }
+                }
             }
 
             for (const existingKey of Array.from(this._vanessaRuntimeLogSnapshots.keys())) {
-                if (seenLogKeys.has(existingKey)) {
-                    continue;
-                }
+                if (logPaths.has(existingKey)) { continue; }
                 this.removeAutoDetectedTrackedRunByKey(existingKey, 'missing');
                 this._vanessaRuntimeLogSnapshots.delete(existingKey);
             }
@@ -2952,7 +2918,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         this.applyRunningFeatureStepDecorations();
     }
 
-    private finalizeRunningFeatureStepHighlight(scenarioKey: ScenarioRuntimeKey): void {
+    private finalizeRunningFeatureStepHighlight(scenarioKey: ScenarioRuntimeKey, completeCurrent = true): void {
         const highlight = this._runningFeatureStepHighlights.get(scenarioKey);
         if (!highlight) {
             return;
@@ -2960,7 +2926,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
         let changed = false;
         if (highlight.featureLineNumber > 0) {
-            if (!highlight.completedFeatureLineNumbers.has(highlight.featureLineNumber)) {
+            if (!completeCurrent) {
+                // The current visit may have interrupted a previously successful iteration.
+                highlight.completedFeatureLineNumbers.delete(highlight.featureLineNumber);
+            } else if (!highlight.exportCall) {
                 highlight.completedFeatureLineNumbers.add(highlight.featureLineNumber);
             }
             highlight.featureLineNumber = 0;
@@ -3187,9 +3156,18 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         featureLineNumber: number,
         iteration = 1
     ): void {
+        if (this.recordRunningFeatureStep(scenarioKey, scenarioName, featurePath, featureLineNumber, iteration)) {
+            this.applyRunningFeatureStepDecorations();
+            this.sendRunArtifactsStateToWebview();
+        }
+    }
+
+    private recordRunningFeatureStep(
+        scenarioKey: ScenarioRuntimeKey, scenarioName: string, featurePath: string, featureLineNumber: number, iteration: number, exportCall = false
+    ): boolean {
         const featurePathCompareKey = this.normalizeFilePathForComparison(featurePath);
         if (!featurePathCompareKey || featureLineNumber <= 0) {
-            return;
+            return false;
         }
         const now = Date.now();
 
@@ -3202,36 +3180,33 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 featurePathCompareKey,
                 featureLineNumber,
                 iteration: Math.max(1, Math.floor(iteration)),
+                exportCall,
                 completedFeatureLineNumbers: new Set<number>(),
                 updatedAt: now
             });
-            this.applyRunningFeatureStepDecorations();
-            this.sendRunArtifactsStateToWebview();
-            return;
+            return true;
         }
 
         const normalizedIteration = Math.max(1, Math.floor(iteration));
         if (previous.featureLineNumber === featureLineNumber && previous.iteration === normalizedIteration) {
-            return;
+            return false;
         }
 
         if (previous.featureLineNumber === featureLineNumber) {
             previous.iteration = normalizedIteration;
             previous.updatedAt = now;
-            this.applyRunningFeatureStepDecorations();
-            this.sendRunArtifactsStateToWebview();
-            return;
+            return true;
         }
 
-        if (previous.featureLineNumber > 0) {
+        if (previous.featureLineNumber > 0 && !previous.exportCall) {
             previous.completedFeatureLineNumbers.add(previous.featureLineNumber);
         }
+        previous.exportCall = exportCall;
         previous.featurePath = featurePath;
         previous.featureLineNumber = featureLineNumber;
         previous.iteration = normalizedIteration;
         previous.updatedAt = now;
-        this.applyRunningFeatureStepDecorations();
-        this.sendRunArtifactsStateToWebview();
+        return true;
     }
 
     private clearRunningFeatureStepHighlight(scenarioKey: ScenarioRuntimeKey): void {
@@ -3305,7 +3280,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 continue;
             }
 
-            const currentLineIndex = highlight.featureLineNumber - 1;
+            const paused = this.getActiveTrackedRunForScenario(highlight.scenarioKey)?.status === 'idle';
+            const currentLineIndex = paused ? -1 : highlight.featureLineNumber - 1;
             for (const editor of matchingEditors) {
                 const editorUriKey = editor.document.uri.toString();
                 const currentIndexes = currentLineIndexesByEditorUri.get(editorUriKey);
@@ -3325,7 +3301,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     }
                 }
 
-                for (const completedLineNumber of highlight.completedFeatureLineNumbers) {
+                const returned = currentLineIndex >= 0 ? this._liveFeatureStepTrackers?.get(highlight.scenarioKey)?.returnedExports : undefined;
+                const completed = returned?.size ? [...highlight.completedFeatureLineNumbers, ...returned] : highlight.completedFeatureLineNumbers;
+                for (const completedLineNumber of completed) {
                     const completedLineIndex = completedLineNumber - 1;
                     if (completedLineIndex < 0 || completedLineIndex >= editor.document.lineCount) {
                         continue;
@@ -3419,7 +3397,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private applyFeatureStepSyncLogLine(tracker: LiveFeatureStepTrackerState, line: string): void {
+    private applyFeatureStepSyncLogLine(tracker: LiveFeatureStepTrackerState, line: string): boolean | undefined {
+        if (isRunLogDiagnosticLine(tracker, line)) { return; }
         const standalone = this._standaloneFeatureArtifacts?.has(tracker.scenarioKey) === true || this._mcpFeatureRuns?.has(tracker.scenarioKey) === true;
         const featurePathFromLine = extractFeaturePathFromRunLogLine(line);
         if (featurePathFromLine) {
@@ -3434,10 +3413,16 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const featureLineNumber = extractFeatureLineNumberFromRunLogLine(line);
-        if (!featureLineNumber) {
+        if (featurePathFromLine || scenarioNameFromLine || isFailedStepLogLine(line)) {
+            tracker.exportVisit = undefined;
+            tracker.previousCallerLine = undefined;
+        }
+        const step = extractRunLogStep(line);
+        if (!step) {
             return;
         }
+        const previousCallerLine = tracker.previousCallerLine;
+        tracker.previousCallerLine = undefined;
 
         if (!standalone && tracker.currentScenarioNameFromLog
             && !areScenarioNamesEqual(tracker.currentScenarioNameFromLog, tracker.scenarioName)) {
@@ -3466,26 +3451,37 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        if (!this.isRunLogStepCompatibleWithFeature(expectedFeaturePath, featureLineNumber, line)) {
-            return;
-        }
-
         if (this.isTrackedRunSelectedForScenario(tracker.scenarioKey)) {
             return;
         }
 
+        const visit = tracker.exportVisit;
+        const call = tracker.session?.logExportCall(expectedFeaturePath, step.lineNumber, step.stepText, visit?.child, previousCallerLine);
+        tracker.exportVisit = call?.child ? { child: call.child, lastChild: call.lastChild } : undefined;
+        const featureLineNumber = call ? call.lineNumber : step.lineNumber;
+        if (!featureLineNumber || !call && !this.isRunLogStepCompatibleWithFeature(expectedFeaturePath, featureLineNumber, line)) { return; }
+        if (!call && step.stepText) { tracker.previousCallerLine = featureLineNumber; }
+        // The next caller step after all children marks a return. Keep this live
+        // decoration separate from the final, result-backed status of the call.
+        if (visit?.lastChild && visit.child.lineNumber !== featureLineNumber) {
+            (tracker.returnedExports ??= new Set()).add(visit.child.lineNumber);
+        }
+        tracker.returnedExports?.delete(featureLineNumber);
+        // Several library children are one visit to the calling line.
+        if (call && this._runningFeatureStepHighlights.get(tracker.scenarioKey)?.featureLineNumber === featureLineNumber) { return; }
         const iteration = this.recordFeatureLineVisit(
             tracker.featureLineVisitCounts,
             expectedFeaturePath,
             featureLineNumber
         );
 
-        this.setRunningFeatureStepHighlight(
+        return this.recordRunningFeatureStep(
             tracker.scenarioKey,
             tracker.scenarioName,
             expectedFeaturePath,
             featureLineNumber,
-            iteration
+            iteration,
+            !!call
         );
     }
 
@@ -3530,11 +3526,14 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
     private async pollFeatureStepTracker(scenarioKey: ScenarioRuntimeKey): Promise<void> {
         const tracker = this._liveFeatureStepTrackers.get(scenarioKey);
-        if (!tracker || tracker.isPolling) {
-            return;
-        }
-        tracker.isPolling = true;
+        if (!tracker || tracker.pendingPoll) { return tracker?.pendingPoll; }
+        tracker.pendingPoll = this.readFeatureStepTracker(tracker);
+        try { await tracker.pendingPoll; }
+        finally { tracker.pendingPoll = undefined; }
+    }
 
+    private async readFeatureStepTracker(tracker: LiveFeatureStepTrackerState): Promise<void> {
+        const { scenarioKey } = tracker;
         try {
             const runState = this._scenarioExecutionStates.get(scenarioKey);
             const isRunning = runState?.status === 'running' || !!this._mcpFeatureRuns?.has(scenarioKey);
@@ -3553,6 +3552,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 tracker.startOffset = 0;
                 tracker.pendingTail = '';
                 tracker.featureLineVisitCounts.clear();
+                tracker.inTechnicalDetails = false;
+                tracker.exportVisit = undefined;
+                tracker.previousCallerLine = undefined;
+                tracker.returnedExports?.clear();
             }
 
             if (tail.content.byteLength > 0) {
@@ -3565,8 +3568,24 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 if (endsWithNewline && lines.length > 0 && lines[lines.length - 1] === '') {
                     lines.pop();
                 }
+                let highlightChanged = false;
                 for (const line of lines) {
-                    this.applyFeatureStepSyncLogLine(tracker, line);
+                    if (this.applyFeatureStepSyncLogLine(tracker, line)) { highlightChanged = true; }
+                }
+                if (highlightChanged) {
+                    const current = this._runningFeatureStepHighlights.get(scenarioKey);
+                    if (tracker.returnedExports?.size && tracker.session) {
+                        const valid = await tracker.session.logExportSourcesCurrent();
+                        if (this._liveFeatureStepTrackers.get(scenarioKey) !== tracker) { return; }
+                        if (!valid) { tracker.returnedExports.clear(); }
+                    }
+                    if (current && tracker.session) {
+                        const completed = tracker.returnedExports?.size
+                            ? new Set([...current.completedFeatureLineNumbers, ...tracker.returnedExports]) : current.completedFeatureLineNumbers;
+                        tracker.session.followRunLog(current.featurePath, current.featureLineNumber, completed);
+                    }
+                    this.applyRunningFeatureStepDecorations();
+                    this.sendRunArtifactsStateToWebview();
                 }
             }
             tracker.lastLength = tail.currentLength;
@@ -3576,8 +3595,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         } catch (error) {
             console.error(`[PhaseSwitcherProvider] Failed to poll run log for "${tracker.scenarioName}":`, error);
-        } finally {
-            tracker.isPolling = false;
         }
     }
 
@@ -3614,7 +3631,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             startOffset,
             lastLength: startOffset,
             pendingTail: '',
-            isPolling: false,
             featurePathFromLog: initialFeaturePath?.trim() || undefined,
             currentFeaturePathFromLog: undefined,
             currentScenarioNameFromLog: undefined,
@@ -3669,15 +3685,18 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
 
             this.clearFailedFeatureStepHighlight(scenarioKey);
-            if (activeTrackedRun.latestFeaturePath && activeTrackedRun.latestFeatureLineNumber) {
+            if (activeTrackedRun.status === 'passed') {
+                this.finalizeRunningFeatureStepHighlight(scenarioKey);
+            } else if (activeTrackedRun.status === 'idle') {
+                this.applyRunningFeatureStepDecorations();
+            } else if (activeTrackedRun.latestFeaturePath && activeTrackedRun.latestFeatureLineNumber) {
                 this.setRunningFeatureStepHighlight(
                     scenarioKey,
                     scenarioName,
                     activeTrackedRun.latestFeaturePath,
-                    activeTrackedRun.latestFeatureLineNumber
+                    activeTrackedRun.latestFeatureLineNumber,
+                    activeTrackedRun.latestFeatureIteration
                 );
-            } else if (activeTrackedRun.status === 'passed') {
-                this.finalizeRunningFeatureStepHighlight(scenarioKey);
             } else {
                 this.clearRunningFeatureStepHighlight(scenarioKey);
             }
@@ -3736,7 +3755,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private applyTrackedRunStepSyncLogLine(tracker: ExternalTrackedRunState, line: string): void {
+    private applyTrackedRunStepSyncLogLine(tracker: ExternalTrackedRunState, line: string): boolean | undefined {
+        if (isRunLogDiagnosticLine(tracker, line)) { return; }
         const featurePathFromLine = extractFeaturePathFromRunLogLine(line);
         if (featurePathFromLine) {
             tracker.currentFeaturePathFromLog = featurePathFromLine;
@@ -3801,8 +3821,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
         const isActiveTrackedRun = this.getActiveTrackedRunForScenario(tracker.scenarioKey)?.runLogKey === tracker.runLogKey;
         if (isActiveTrackedRun && tracker.status === 'running') {
-            this.clearFailedFeatureStepHighlight(tracker.scenarioKey);
-            this.setRunningFeatureStepHighlight(
+            return this.recordRunningFeatureStep(
                 tracker.scenarioKey,
                 tracker.scenarioName,
                 expectedFeaturePath,
@@ -3812,8 +3831,115 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private stopTrackedRunLogWatcherPolling(tracker: ExternalTrackedRunState): void {
-        this.stopTrackedRunTimer(tracker);
+    private async readAutoDetectedRun(snapshot: VanessaRuntimeLogSnapshot, key: string,
+        previous: ExternalTrackedRunState | undefined, session?: VanessaControlSession['snapshot']): Promise<void> {
+        const tail = await readCheckedFileTail(snapshot.runLogPath, previous?.checkpoint);
+        if (!tail || this._vanessaRuntimeLogSnapshots.get(key) !== snapshot
+            || this.findTrackedRunByRunLogKey(key)?.tracker !== previous) { return; }
+        snapshot.retryRead = false;
+        if (previous?.origin === 'manual' || this.isInternalRunningStateUsingRunLog(key)) { return; }
+
+        if (session !== this._externalVanessa?.session.snapshot) { session = undefined; }
+        const run = session?.execution;
+        const changedRun = previous?.externalRun && session?.generation === previous.externalRun.generation
+            && run?.external && run.status === 'running' && run.runId && run.runId !== previous.externalRun.runId;
+        const reset = tail.wasTruncated || changedRun;
+        const pending = reset ? undefined : previous?.pendingBytes;
+        const batch = splitVanessaLogBatch(tail.content, pending, !reset && !!previous?.latestFeatureLineNumber);
+        let tracker = previous;
+        if (tracker && (reset || batch.restart)) {
+            this.removeAutoDetectedTrackedRunByKey(key, 'replaced');
+            tracker = undefined;
+        }
+        if (!tracker) {
+            // A repeated Start or a new MCP run may omit the unchanged feature header.
+            const sameFeature = previous && !tail.wasTruncated && !/^\s*(?:Фича|Feature)\s*:/imu.test(batch.text)
+                && (changedRun ? this.normalizeFilePathForComparison(run.filePath)
+                    === this.normalizeFilePathForComparison(previous.featurePathFromLog ?? '') : /^\s*Start:\s*\d/iu.test(batch.text));
+            const target = sameFeature && previous ? {
+                scenarioKey: previous.scenarioKey, scenarioName: previous.scenarioName,
+                initialFeaturePath: previous.featurePathFromLog, expectedScenarioName: previous.expectedScenarioName
+            } : batch.text && this.resolveScenarioForAutoDetectedVanessaLog(snapshot.runLogPath, batch.text);
+            if (!target) {
+                // A replacement may have been written only partially. Accept its very next write.
+                if (previous) {
+                    snapshot.startupFreshUpdateCount = this.getVanessaAutoDetectMinStartupUpdates();
+                    this.sendRunArtifactsStateToWebview();
+                }
+                return;
+            }
+            tracker = this.startTrackedRunLogWatcher(target.scenarioKey, target.scenarioName, snapshot.runLogPath, {
+                initialFeaturePath: target.initialFeaturePath, expectedScenarioName: target.expectedScenarioName,
+                origin: 'autoDetected', activate: this.shouldAutoActivateTrackedRun(target.scenarioKey, key)
+            });
+            tracker.startOffset = tail.currentLength - tail.content.length - (pending?.length ?? 0) + batch.skippedBytes;
+            snapshot.startupFreshUpdateCount = 0;
+        }
+        tracker.checkpoint = tail.checkpoint;
+        tracker.pendingBytes = batch.remainder;
+        tracker.lastLength = tail.currentLength;
+        if (!batch.text) { return; }
+        const resumed = tracker.status === 'idle';
+        if (resumed) {
+            tracker.status = 'running';
+            tracker.message = this.t('Run in progress');
+        }
+        const changed = this.consumeTrackedRunLines(tracker, batch.text.split(/\r\n|\r|\n/u));
+        this.reconcileExternalRun(tracker, session);
+        this.publishTrackedRun(tracker, changed || resumed);
+    }
+
+    private reconcileExternalRun(tracker: ExternalTrackedRunState, session?: VanessaControlSession['snapshot']): boolean {
+        const run = session?.execution;
+        const feature = tracker.currentFeaturePathFromLog || tracker.featurePathFromLog;
+        if (!session || !run?.external || !run.runId || !feature
+            || this.normalizeFilePathForComparison(feature) !== this.normalizeFilePathForComparison(run.filePath)
+            || tracker.status === 'failed' || tracker.status === 'passed') { return false; }
+        if (session.status === 'running' && run.status === 'running' && tracker.status === 'running') {
+            tracker.externalRun ??= { generation: session.generation, runId: run.runId };
+        }
+        if (session.status !== 'ready' || tracker.externalRun?.generation !== session.generation
+            || tracker.externalRun.runId !== run.runId || (run.status !== 'passed' && run.status !== 'failed')) { return false; }
+        tracker.status = run.status;
+        tracker.updatedAt = Date.now();
+        tracker.message = this.getRunStatusLabel(run.status);
+        const failed = run.steps?.find(step => step.status === 'failed');
+        if (run.status === 'failed' && failed) {
+            tracker.latestFeatureLineNumber = failed.lineNumber;
+            tracker.latestFeaturePath = feature;
+        }
+        return true;
+    }
+
+    private consumeTrackedRunLines(tracker: ExternalTrackedRunState, lines: string[]): boolean {
+        let highlightChanged = false;
+        for (const line of lines) {
+            if (tracker.status === 'running' && this.applyTrackedRunStepSyncLogLine(tracker, line)) {
+                highlightChanged = true;
+            }
+            const summary = extractFailedSummaryFromLogLine(line);
+            if (summary || (tracker.origin === 'autoDetected' && !tracker.inTechnicalDetails && isFailedStepLogLine(line))) {
+                tracker.message = summary?.summaryLine ?? line.trim();
+                tracker.status = summary?.failedCount === 0 ? 'passed' : 'failed';
+                tracker.updatedAt = Date.now();
+                if (tracker.status === 'failed' && tracker.origin === 'autoDetected') { tracker.failureBlock ??= []; }
+            }
+            if (tracker.failureBlock && tracker.failureBlock.length < 400) { tracker.failureBlock.push(line); }
+        }
+        if (tracker.status === 'failed' && tracker.failureBlock) {
+            const failure = extractFailedStep(tracker.failureBlock.join('\n'));
+            if (failure) { Object.assign(tracker, failure.details); }
+        }
+        return highlightChanged;
+    }
+
+    private publishTrackedRun(tracker: ExternalTrackedRunState, highlightChanged: boolean): void {
+        if (this.getActiveTrackedRunForScenario(tracker.scenarioKey) === tracker) {
+            this.refreshScenarioHighlightsBySelectedRunSource(tracker.scenarioKey);
+            if (highlightChanged && tracker.status === 'running') { this.applyRunningFeatureStepDecorations(); }
+        }
+        if (tracker.status !== 'running') { this.stopTrackedRunTimer(tracker); }
+        this.sendRunArtifactsStateToWebview();
     }
 
     private async pollTrackedRunLogWatcher(scenarioKey: ScenarioRuntimeKey, runLogKey: string): Promise<void> {
@@ -3836,78 +3962,31 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 tracker.startOffset = 0;
                 tracker.pendingTail = '';
                 tracker.featureLineVisitCounts.clear();
+                tracker.inTechnicalDetails = false;
                 tracker.latestFeatureIteration = undefined;
             }
 
-            let hasStateChanges = false;
-            let hasNewLines = false;
-            if (tail.content.byteLength > 0) {
-                const chunk = tail.content.toString('utf8');
-                const chunkWithPendingTail = tracker.pendingTail + chunk;
-                const endsWithNewline = /\r?\n$/.test(chunkWithPendingTail);
-                const lines = chunkWithPendingTail.split(/\r\n|\r|\n/);
-
-                tracker.pendingTail = endsWithNewline ? '' : (lines.pop() || '');
-                if (endsWithNewline && lines.length > 0 && lines[lines.length - 1] === '') {
-                    lines.pop();
-                }
-                hasNewLines = lines.length > 0;
-
-                const previousStatus = tracker.status;
-                for (const line of lines) {
-                    this.applyTrackedRunStepSyncLogLine(tracker, line);
-                    const failedSummary = extractFailedSummaryFromLogLine(line);
-                    if (!failedSummary) {
-                        continue;
-                    }
-
-                    tracker.message = failedSummary.summaryLine;
-                    if (typeof failedSummary.failedCount === 'number') {
-                        tracker.status = failedSummary.failedCount > 0 ? 'failed' : 'passed';
-                    } else {
-                        tracker.status = 'failed';
-                    }
-                    tracker.updatedAt = Date.now();
-                }
-                hasStateChanges = previousStatus !== tracker.status;
-            }
             tracker.lastLength = tail.currentLength;
-
-            if (tracker.status === 'failed'
-                && (!tracker.failureSummary || !tracker.failureDetails || !tracker.failureStepDescription)) {
-                const failedDetails = this.readFailedStepDetailsFromRunLog(
-                    tracker.runLogPath,
-                    tracker.expectedScenarioName,
-                    tracker.startOffset
-                );
-                tracker.failureSummary = failedDetails?.failureSummary;
-                tracker.failureDetails = failedDetails?.failureDetails;
-                tracker.failureStepDescription = failedDetails?.failureStepDescription;
+            const lines = (tracker.pendingTail + tail.content.toString('utf8')).split(/\r\n|\r|\n/u);
+            tracker.pendingTail = lines.pop() ?? '';
+            if (!lines.length) { return; }
+            const changed = this.consumeTrackedRunLines(tracker, lines);
+            // Manual tracking can attach after several scenarios, including successes after the failed one.
+            if (tracker.status === 'failed') {
                 if (this._standaloneFeatureArtifacts?.has(scenarioKey)) {
                     const failure = this.readStandaloneFeatureFailure(tracker.runLogPath, scenarioKey, tracker.startOffset);
                     if (failure) {
-                        tracker.failureSummary = failure.details.failureSummary;
-                        tracker.failureDetails = failure.details.failureDetails;
-                        tracker.failureStepDescription = failure.details.failureStepDescription;
+                        Object.assign(tracker, failure.details);
                         tracker.latestFeaturePath = failure.location?.featurePath;
                         tracker.latestFeatureLineNumber = failure.location?.featureLineNumber;
                         tracker.latestFeatureIteration = failure.location?.iteration;
                     }
+                } else {
+                    Object.assign(tracker, this.readFailedStepDetailsFromRunLog(tracker.runLogPath,
+                        tracker.expectedScenarioName, tracker.startOffset));
                 }
             }
-
-            const isActiveTrackedRun = this.getActiveTrackedRunForScenario(scenarioKey)?.runLogKey === runLogKey;
-            if (isActiveTrackedRun) {
-                this.refreshScenarioHighlightsBySelectedRunSource(scenarioKey);
-            }
-
-            if (tracker.status !== 'running') {
-                this.stopTrackedRunLogWatcherPolling(tracker);
-            }
-
-            if (hasStateChanges || (hasNewLines && isActiveTrackedRun)) {
-                this.sendRunArtifactsStateToWebview();
-            }
+            this.publishTrackedRun(tracker, changed);
         } catch (error) {
             console.error(`[PhaseSwitcherProvider] Failed to poll tracked run log for "${tracker.scenarioName}":`, error);
         } finally {
@@ -3924,7 +4003,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             expectedScenarioName?: string;
             origin?: 'manual' | 'autoDetected';
             activate?: boolean;
-            restartForFreshRun?: boolean;
         }
     ): ExternalTrackedRunState {
         const normalizedRunLogPath = runLogPath.trim();
@@ -3939,30 +4017,13 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             if (options?.expectedScenarioName?.trim()) {
                 existing.expectedScenarioName = options.expectedScenarioName.trim();
             }
-            if (options?.origin === 'manual') {
+            if (options?.origin !== 'autoDetected') {
                 existing.origin = 'manual';
+                existing.pendingTail = existing.pendingBytes?.toString('utf8') ?? existing.pendingTail;
+                existing.pendingBytes = undefined;
             }
-            if (options?.restartForFreshRun) {
-                existing.startOffset = 0;
-                existing.lastLength = 0;
-                existing.pendingTail = '';
-                existing.isPolling = false;
-                existing.status = 'running';
-                existing.updatedAt = Date.now();
-                existing.message = this.t('Run in progress');
-                existing.currentFeaturePathFromLog = undefined;
-                existing.currentScenarioNameFromLog = undefined;
-                existing.latestFeaturePath = undefined;
-                existing.latestFeatureLineNumber = undefined;
-                existing.failureSummary = undefined;
-                existing.failureDetails = undefined;
-                existing.failureStepDescription = undefined;
-                this.stopTrackedRunTimer(existing);
-                existing.timer = setInterval(
-                    () => void this.pollTrackedRunLogWatcher(existing.scenarioKey, runLogKey),
-                    this.getLiveRunLogRefreshIntervalMs()
-                );
-            } else if (!existing.timer && existing.status === 'running') {
+            if (existing.status === 'idle') { existing.status = 'running'; }
+            if (!existing.timer && existing.status === 'running') {
                 existing.timer = setInterval(
                     () => void this.pollTrackedRunLogWatcher(existing.scenarioKey, runLogKey),
                     this.getLiveRunLogRefreshIntervalMs()
@@ -4002,16 +4063,18 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             failureStepDescription: undefined
         };
 
-        tracker.timer = setInterval(
-            () => void this.pollTrackedRunLogWatcher(tracker.scenarioKey, runLogKey),
-            this.getLiveRunLogRefreshIntervalMs()
-        );
         trackedRuns.set(runLogKey, tracker);
         if (options?.activate !== false) {
             this.setActiveTrackedRunForScenario(scenarioKey, runLogKey, { refreshHighlights: true, notifyWebview: false });
         }
-        void this.pollTrackedRunLogWatcher(scenarioKey, runLogKey);
-        this.sendRunArtifactsStateToWebview();
+        if (tracker.origin === 'manual') {
+            tracker.timer = setInterval(
+                () => void this.pollTrackedRunLogWatcher(tracker.scenarioKey, runLogKey),
+                this.getLiveRunLogRefreshIntervalMs()
+            );
+            void this.pollTrackedRunLogWatcher(scenarioKey, runLogKey);
+            this.sendRunArtifactsStateToWebview();
+        }
         return tracker;
     }
 
@@ -4078,9 +4141,15 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         let progressCurrentLine: number | undefined;
         let progressTotalLines: number | undefined;
         let progressPercent: number | undefined;
-        if (rawRunStatus === 'running' && runningHighlight?.featureLineNumber && runningHighlight.featureLineNumber > 0) {
-            progressCurrentLine = runningHighlight.featureLineNumber;
-            const progressInfo = this.getFeatureProgressInfo(runningHighlight.featurePath || artifact?.featurePath);
+        const currentLine = runningHighlight?.featureLineNumber ?? executionState?.currentLine;
+        if (rawRunStatus === 'running' && executionState?.progress?.total) {
+            // MCP counts executable steps. Never use this number for editor positioning.
+            progressCurrentLine = executionState.progress.completed;
+            progressTotalLines = executionState.progress.total;
+            progressPercent = Math.round(100 * progressCurrentLine / progressTotalLines);
+        } else if (rawRunStatus === 'running' && currentLine && currentLine > 0) {
+            progressCurrentLine = currentLine;
+            const progressInfo = this.getFeatureProgressInfo(runningHighlight?.featurePath || artifact?.featurePath);
             if (progressInfo?.lineCount && progressInfo.lineCount > 0) {
                 progressTotalLines = progressInfo.lineCount;
                 const boundedLine = Math.min(Math.max(1, progressCurrentLine), progressInfo.lineCount);
@@ -6501,7 +6570,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async compiledFeatureArtifacts(feature: vscode.Uri): Promise<ScenarioBuildArtifact[]> {
-        const root = vscode.workspace.getWorkspaceFolder(feature)?.uri;
+        // SPPR can emit to an absolute FeatureFolder outside the workspace.
+        const folders = vscode.workspace.workspaceFolders;
+        const root = vscode.workspace.getWorkspaceFolder(feature)?.uri ??
+            (!this._startupArtifactsRestoreAttempted && !this._scenarioBuildArtifacts.size && folders?.length === 1 ? folders[0].uri : undefined);
         if (root) {
             await this.ensureFreshScenarioCatalog();
             await this.restoreScenarioBuildArtifactsFromDiskIfNeeded(root);
@@ -6910,8 +6982,75 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         return { filePath, text, jsonPath: scenario && this._scenarioBuildArtifacts.get(getScenarioRuntimeKey(scenario))?.jsonPath, sourceMap: build };
     }
 
+    /** Editor runs are partial. Show their progress without reporting a pass for the entire test. */
+    public trackVanessaPartialRun(filePath: string, session: VanessaControlSession, log?: string): (passed: boolean) => Promise<void> {
+        const target = this.normalizeFilePathForComparison(filePath);
+        const artifacts = [...this.getRuntimeArtifacts().values()].filter(item =>
+            target && item.featurePath && this.normalizeFilePathForComparison(item.featurePath) === target);
+        if (session.busy || artifacts.some(item => this._scenarioExecutionStates.get(item.scenarioKey)?.status === 'running')) {
+            return async () => {};
+        }
+        const finishLog = this.trackVanessaFeatureRun(filePath, log, session);
+        if (!artifacts.length) { return finishLog; }
+        const { generation, execution: previous } = session.snapshot;
+        const states = new Map<ScenarioRuntimeKey, ScenarioExecutionState>();
+        for (const { scenarioKey, scenarioName } of artifacts) {
+            this.setActiveTrackedRunForScenario(scenarioKey, undefined, { refreshHighlights: false, notifyWebview: false });
+            this.clearFailedFeatureStepHighlight(scenarioKey);
+            this.clearRunningFeatureStepHighlight(scenarioKey);
+            const state: ScenarioExecutionState = { scenarioName, status: 'running', updatedAt: Date.now(),
+                message: this.t('Run in progress'), runLogPath: log };
+            this._scenarioExecutionStates.set(scenarioKey, state);
+            states.set(scenarioKey, state);
+        }
+        this.sendRunArtifactsStateToWebview();
+        let failed = false;
+        let pending: NodeJS.Timeout | undefined;
+        const subscription = session.onDidChange(snapshot => {
+            const run = snapshot.execution;
+            if (!run || run === previous || snapshot.generation !== generation || run.external ||
+                this.normalizeFilePathForComparison(run.filePath) !== target) { return; }
+            failed = run.status === 'failed';
+            if (run.status !== 'running') { return; }
+            let changed = false;
+            for (const [key, state] of states) {
+                // Keep the first reported unit for this run. A line and a step with
+                // the same number can be far apart in a feature containing tables.
+                const line = this._runningFeatureStepHighlights.get(key)?.featureLineNumber ?? run.currentLineNumber;
+                if (state.progress || (!state.currentLine && !line && run.progress?.total)) {
+                    if (!run.progress?.total || state.progress?.completed === run.progress.completed &&
+                        state.progress.total === run.progress.total) { continue; }
+                    state.progress = run.progress;
+                    changed = true;
+                } else if (line && state.currentLine !== line) {
+                    state.currentLine = line;
+                    changed = true;
+                }
+            }
+            if (changed && !pending) {
+                pending = setTimeout(() => { pending = undefined; this.sendRunArtifactsStateToWebview(); }, 100);
+            }
+        });
+        return async passed => {
+            subscription.dispose();
+            clearTimeout(pending);
+            try { await finishLog(passed); }
+            finally {
+                for (const [key, state] of states) {
+                    if (this._scenarioExecutionStates.get(key) !== state) { continue; }
+                    if (failed && session.snapshot.generation === generation) {
+                        this._scenarioExecutionStates.set(key, { scenarioName: state.scenarioName, status: 'failed',
+                            message: this.t('Last run failed'), updatedAt: Date.now(), runLogPath: log });
+                    } else { this._scenarioExecutionStates.delete(key); }
+                    this.stopLiveRunLogWatcher(key);
+                }
+                this.sendRunArtifactsStateToWebview();
+            }
+        };
+    }
+
     /** .45 exposes only the last scenario's results; the existing log supplies confirmed intervening steps. */
-    public trackVanessaFeatureRun(filePath: string, sessionRunLogPath?: string): (passed: boolean) => Promise<void> {
+    public trackVanessaFeatureRun(filePath: string, sessionRunLogPath?: string, session?: VanessaControlSession): (passed: boolean) => Promise<void> {
         const artifact = [...(this._scenarioBuildArtifacts?.values() ?? []), ...(this._standaloneFeatureArtifacts?.values() ?? [])]
             .find(item => item.featurePath && this.normalizeFilePathForComparison(item.featurePath) === this.normalizeFilePathForComparison(filePath));
         // Artifact VAParams can describe another manager; only follow this attachment's log.
@@ -6922,14 +7061,21 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         this.setActiveTrackedRunForScenario(key, undefined, { refreshHighlights: false, notifyWebview: false });
         this._mcpFeatureRuns.add(key);
         this.startFeatureStepTracker(key, name, log, filePath);
+        const tracker = this._liveFeatureStepTrackers?.get(key);
+        if (tracker) { tracker.session = session; }
         return async passed => {
             try {
+                // A timer read may have started before Vanessa wrote its final batch.
+                if (tracker?.pendingPoll) { await tracker.pendingPoll; }
+                if (this._liveFeatureStepTrackers?.get(key) !== tracker) { return; }
                 await this.pollFeatureStepTracker(key);
-                if (passed) { this.finalizeRunningFeatureStepHighlight(key); }
-                else { this.clearRunningFeatureStepHighlight(key); }
+                if (this._liveFeatureStepTrackers?.get(key) === tracker) {
+                    this.finalizeRunningFeatureStepHighlight(key, passed);
+                }
             } finally {
-                this._mcpFeatureRuns.delete(key);
-                this.stopFeatureStepTracker(key, { preserveHighlight: true });
+                const active = this._liveFeatureStepTrackers?.get(key);
+                if (!active || active === tracker) { this._mcpFeatureRuns.delete(key); }
+                if (active === tracker) { this.stopFeatureStepTracker(key, { preserveHighlight: true }); }
             }
         };
     }
@@ -7445,6 +7591,12 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 scenarioSearchPlaceholder: this.t('Search main scenario'),
                 scenarioSearchTitle: this.t('Search main scenarios and focus match in list'),
                 scenarioSearchClearTitle: this.t('Clear scenario search'),
+                filters: this.t('Filters'),
+                allTests: this.t('All tests'),
+                builtTests: this.t('Built tests'),
+                runningTests: this.t('Running tests'),
+                highlightRelated: this.t('Highlight related scenarios'),
+                onlyRelated: this.t('Show only related scenarios'),
                 loadingPhasesAndTests: this.t('Loading groups and tests...'),
                 statusInit: this.t('Status: Initializing...'),
                 accountingMode: this.t('Accounting mode'),
@@ -7574,6 +7726,17 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 uri: typeof message.uri === 'string' && message.uri.trim() ? message.uri.trim() : undefined
             });
             switch (message.command) {
+                case 'testManagerFilter': {
+                    const command = new Map([
+                        ['all', 'kotTestToolkit.setTestManagerStatusFilterAll'],
+                        ['built', 'kotTestToolkit.setTestManagerStatusFilterBuilt'],
+                        ['running', 'kotTestToolkit.setTestManagerStatusFilterRunning'],
+                        ['highlight', 'kotTestToolkit.toggleTestManagerRelationshipHighlight'],
+                        ['related', 'kotTestToolkit.toggleTestManagerRelationshipFilter']
+                    ]).get(message.filter);
+                    if (command) { await vscode.commands.executeCommand(command); }
+                    break;
+                }
                 case 'compiledFeatureAction': {
                     const { parseTestManagerFeatureRequest, runTestManagerFeatureAction } = await import('./testManagerFeatureActions.js');
                     const request = parseTestManagerFeatureRequest(message);
@@ -8699,6 +8862,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         };
         
         this._isBuildInProgress = true;
+        this._onDidChangeBuildState.fire(true);
         this._lastCompilerBuildReportPath = undefined;
         this._compilerBuildPreflightIssues = [];
         this._buildCancellationRequested = false;
@@ -9242,6 +9406,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         });
         } finally {
             this._isBuildInProgress = false;
+            this._onDidChangeBuildState.fire(false);
             this._buildCancellationRequested = false;
             this._activeBuildProcesses.clear();
             if (this._view?.webview) {
@@ -9733,7 +9898,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             : undefined;
 
         if (status === 'idle') {
-            if (!this.isTrackedRunSelectedForScenario(runtimeKey)) {
+            const tracked = this.isTrackedRunSelectedForScenario(runtimeKey);
+            if (!tracked) {
                 this.stopFeatureStepTracker(runtimeKey, { preserveHighlight: true });
             } else {
                 this.stopFeatureStepTracker(runtimeKey);
@@ -9743,7 +9909,11 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     appendMessage: this.t('Live run log watcher stopped for "{0}".', scenarioName)
                 });
             }
-            this.refreshScenarioHighlightsBySelectedRunSource(runtimeKey);
+            // The managed run has already removed its active line. Returning the
+            // manager to idle must not erase the completed lines from that run.
+            if (tracked || !this._runningFeatureStepHighlights.get(runtimeKey)?.completedFeatureLineNumbers.size) {
+                this.refreshScenarioHighlightsBySelectedRunSource(runtimeKey);
+            }
             this.sendRunArtifactsStateToWebview();
             return;
         }
@@ -10747,10 +10917,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     });
                 } else {
                     const keyLower = key.toLowerCase();
-                    const isPathLikeKey =
-                        keyLower.includes('infobase') ||
-                        keyLower.includes('dbfolder') ||
-                        keyLower.includes('launchdbfolder');
+                    const isPathLikeKey = keyLower.includes('infobase') || keyLower.includes('dbfolder') ||
+                        ['путькинфобазе', 'testclientdbpath', 'testclientdb'].includes(keyLower);
                     if (isPathLikeKey && /[\\/]/.test(value)) {
                         const normalized = value.trim().replace(/[\\/]+$/, '');
                         if (normalized) {
@@ -10772,16 +10940,15 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private patchConnectionStringFilePath(rawValue: string, nextPath: string): string {
-        const patched = rawValue.replace(
+        if (parseInfobaseConnectionString(nextPath)) { return nextPath; }
+        if (!/File\s*=/iu.test(rawValue)) { return buildFileInfobaseConnectionArgument(nextPath, { trailingSemicolon: true }); }
+        return rawValue.replace(
             /(File\s*=\s*)("([^"]+)"|([^;]+))/i,
             (_full, prefix, captured) => {
                 const quoted = String(captured || '').trim().startsWith('"');
                 return `${prefix}${quoted ? `"${nextPath}"` : nextPath}`;
             }
         );
-        // If the regex didn't match (e.g. server or web connection string),
-        // replace the whole value with the new connection string.
-        return patched !== rawValue ? patched : nextPath;
     }
 
     private async loadVanessaLaunchOverlayParameters(): Promise<VanessaLaunchOverlayParameters> {
@@ -10923,7 +11090,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
 
         const launchPointer = (candidate: JsonStringPointerCandidate): boolean => !standalone
-            || this.isStandaloneLaunchPointer(candidate.pointer);
+            || this.isVanessaLaunchPointer(candidate.pointer);
         const statusPointers = this.collectStringPointersByKeySet(parsedJson, this.getVanessaStatusFileKeySet()).filter(launchPointer);
         const logPointers = this.collectStringPointersByKeySet(parsedJson, this.getVanessaLogFileKeySet()).filter(launchPointer);
         if (statusPointers.length === 0 && logPointers.length === 0) {
@@ -11051,7 +11218,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private isStandaloneLaunchPointer(pointer: readonly (string | number)[]): boolean {
+    private isVanessaLaunchPointer(pointer: readonly (string | number)[]): boolean {
         const launchSections = new Set([
             ...getVanessaParameterAliases('RunningScripts'), ...getVanessaParameterAliases('TestClient'),
             ...getVanessaParameterAliases('datatestclients'), 'MainSettings', 'ОсновныеНастройки',
@@ -11065,7 +11232,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return this.findFirstStringByKeySet(node, keySet);
         }
         return this.collectStringPointersByKeySet(node, keySet)
-            .find(candidate => this.isStandaloneLaunchPointer(candidate.pointer) && candidate.value.trim())?.value.trim() || null;
+            .find(candidate => this.isVanessaLaunchPointer(candidate.pointer) && candidate.value.trim())?.value.trim() || null;
     }
 
     private findFirstStringByKeySet(node: any, keySet: Set<string>): string | null {
@@ -11506,29 +11673,22 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async resolvePreferredRestoreDtPathForScenario(
-        scenarioName: string,
-        workspaceRootPath: string
+        scenarioKey: ScenarioRuntimeKey,
+        workspaceRootPath: string,
+        builtDatabaseId?: string
     ): Promise<string | null> {
         try {
-            const catalog = await this.ensureFreshScenarioCatalog();
-            const scenarioKey = resolveUniqueRuntimeKeyByName(catalog, scenarioName);
-            const scenarioInfo = scenarioKey ? catalog.byUri.get(scenarioKey) : undefined;
-            if (!scenarioInfo || !this.isMainScenario(scenarioInfo)) {
-                return null;
+            // The compiled JSON identifies the exact settings used even for duplicate names.
+            let etalonBaseLookupValue = builtDatabaseId?.trim();
+            if (!etalonBaseLookupValue) {
+                const scenarioInfo = (await this.ensureFreshScenarioCatalog()).byUri.get(scenarioKey);
+                if (!scenarioInfo || !this.isMainScenario(scenarioInfo)) { return null; }
+                const testConfigUri = this.resolveMainScenarioTestConfigUri(scenarioInfo);
+                if (!testConfigUri) { return null; }
+                const text = Buffer.from(await vscode.workspace.fs.readFile(testConfigUri)).toString('utf-8');
+                const fields = parseYamlSectionFieldValues(text, 'ДанныеТеста', ['ИдентификаторБазы', 'ЭталоннаяБазаИмя']);
+                etalonBaseLookupValue = fields.ИдентификаторБазы || fields.ЭталоннаяБазаИмя;
             }
-
-            const testConfigUri = this.resolveMainScenarioTestConfigUri(scenarioInfo);
-            if (!testConfigUri) {
-                return null;
-            }
-
-            const testSettingsText = Buffer.from(await vscode.workspace.fs.readFile(testConfigUri)).toString('utf-8');
-            const testSettingsValues = parseYamlSectionFieldValues(
-                testSettingsText,
-                'ДанныеТеста',
-                ['ИдентификаторБазы', 'ЭталоннаяБазаИмя']
-            );
-            const etalonBaseLookupValue = testSettingsValues.ИдентификаторБазы || testSettingsValues.ЭталоннаяБазаИмя;
             if (!etalonBaseLookupValue) {
                 return null;
             }
@@ -11539,7 +11699,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
 
             const etalonBases = await loadEtalonBasesFromFile(modelDbSettingsFilePath);
-            const etalonBase = findEtalonBaseByIdOrName(etalonBases, etalonBaseLookupValue);
+            const etalonBase = builtDatabaseId?.trim()
+                ? etalonBases.find(base => base.databaseId.trim().toLowerCase() === builtDatabaseId.trim().toLowerCase())
+                : findEtalonBaseByIdOrName(etalonBases, etalonBaseLookupValue);
             if (!etalonBase?.dtFilePath?.trim()) {
                 return null;
             }
@@ -11553,9 +11715,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private async promptVanessaRestoreDtPath(
         scenarioName: string,
         targetInfobasePath: string,
-        workspaceRootPath: string
+        preferredDtPath: string | null
     ): Promise<string | null | undefined> {
-        const preferredDtPath = await this.resolvePreferredRestoreDtPathForScenario(scenarioName, workspaceRootPath);
         const quickPickItems: Array<{
             label: string;
             description: string;
@@ -11570,8 +11731,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         ];
 
-        if (preferredDtPath) {
-            quickPickItems.push({
+        const available = preferredDtPath && await fs.promises.stat(preferredDtPath).then(stat => stat.isFile(), () => false);
+        if (preferredDtPath && available) {
+            quickPickItems.unshift({
                 label: this.t('Restore from etalon DT'),
                 description: preferredDtPath,
                 detail: this.t('Restore the selected infobase from the DT file resolved through ModelDBSettings and test.yaml.'),
@@ -11579,12 +11741,14 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             });
         }
 
-        quickPickItems.push({
-            label: this.t('Restore from another DT'),
-            description: targetInfobasePath,
+        const missing = preferredDtPath && !available;
+        const pickFile = {
+            label: missing ? this.t('Etalon DT unavailable. Choose another DT…') : this.t('Restore from another DT'),
+            description: missing ? preferredDtPath : targetInfobasePath,
             detail: this.t('Choose any .dt file and restore it before Vanessa launch.'),
-            actionKey: 'restoreAnother'
-        });
+            actionKey: 'restoreAnother' as const
+        };
+        if (missing) { quickPickItems.unshift(pickFile); } else { quickPickItems.push(pickFile); }
 
         const selection = await kotUi.showQuickPick(quickPickItems, {
             title: this.t('Restore infobase from DT for "{0}"?', scenarioName),
@@ -11601,7 +11765,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return preferredDtPath || undefined;
         }
 
-        const defaultUri = preferredDtPath && canUseEtalonBaseDtFileAsDefaultUri(preferredDtPath)
+        const defaultUri = preferredDtPath && available && canUseEtalonBaseDtFileAsDefaultUri(preferredDtPath)
             ? vscode.Uri.file(preferredDtPath)
             : vscode.workspace.workspaceFolders?.[0]?.uri;
 
@@ -11708,7 +11872,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         scenarioKey: ScenarioRuntimeKey,
         scenarioName: string,
         workspaceRootPath: string,
-        jsonDefaultInfobasePath: string
+        jsonDefaultInfobasePath: string,
+        builtDatabaseId?: string,
+        managed = false
     ): Promise<VanessaInfobasePreparationPlan | null> {
         const lastSelectedInfobasePath = (await this.getScenarioCustomInfobasePath(scenarioKey))?.trim() || '';
         const quickPickItems: Array<vscode.QuickPickItem & {
@@ -11771,7 +11937,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         );
 
         const selection = await kotUi.showQuickPick(quickPickItems, {
-            title: this.t('Choose target infobase for Vanessa run of "{0}"', scenarioName),
+            title: managed ? this.t('Prepare infobase for "{0}" in Vanessa MCP', scenarioName)
+                : this.t('Choose target infobase for Vanessa run of "{0}"', scenarioName),
             placeHolder: this.t('Select an existing infobase or create a new one for this launch.'),
             ignoreFocusOut: true
         });
@@ -11840,7 +12007,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         let restoreDtPath: string | null | undefined = null;
         const shouldPromptRestoreDt = selection.source === 'create' || recreateExistingInfobase;
         if (shouldPromptRestoreDt) {
-            restoreDtPath = await this.promptVanessaRestoreDtPath(scenarioName, targetInfobasePath, workspaceRootPath);
+            const preferred = await this.resolvePreferredRestoreDtPathForScenario(scenarioKey, workspaceRootPath, builtDatabaseId);
+            restoreDtPath = await this.promptVanessaRestoreDtPath(scenarioName, targetInfobasePath, preferred);
             if (restoreDtPath === undefined) {
                 return null;
             }
@@ -11872,6 +12040,33 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             restoreDtPath: restoreDtPath || undefined,
             updateConfiguration: updateConfiguration || undefined
         };
+    }
+
+    private async confirmVanessaInfobasePreparation(plan: VanessaInfobasePreparationPlan, workspace: string, startup: string): Promise<boolean> {
+        const target = getFileInfobasePath(plan.targetInfobasePath);
+        const sources = [plan.restoreDtPath, plan.updateConfiguration?.sourcePath].filter((value): value is string => !!value);
+        for (const source of sources) {
+            const stat = await fs.promises.stat(source).catch(() => undefined);
+            const directory = source === plan.updateConfiguration?.sourcePath && plan.updateConfiguration.kind === 'sourceDirectory';
+            if (!(directory ? stat?.isDirectory() : stat?.isFile())) {
+                throw new Error(this.t('Infobase preparation source not found: {0}', source));
+            }
+        }
+        if (!plan.recreateExistingInfobase) { return true; }
+        if (!target || !path.isAbsolute(target) || path.resolve(target) === path.parse(path.resolve(target)).root ||
+            !(await fs.promises.lstat(target)).isDirectory() ||
+            !await fs.promises.lstat(path.join(target, '1Cv8.1CD')).then(stat => stat.isFile(), () => false)) {
+            throw new Error(this.t('Select an existing file infobase folder containing 1Cv8.1CD.'));
+        }
+        const directory = await fs.promises.realpath(target);
+        for (const item of [workspace, startup, ...sources]) {
+            if (this.isPathInside(directory, item) || this.isPathInside(directory, await fs.promises.realpath(item))) {
+                throw new Error(this.t('The selected infobase folder contains the workspace, startup infobase or preparation files.'));
+            }
+        }
+        const recreate = this.t('Recreate');
+        return await kotUi.showWarningMessage(this.t('Recreate infobase "{0}" and delete all current files?', directory),
+            { modal: true, detail: sources.join('\n') }, recreate) === recreate;
     }
 
     private async prepareTargetInfobaseForVanessa(
@@ -12129,18 +12324,60 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
+    private launchInfobaseCandidates(json: JsonValue): VanessaInfobaseCandidate[] {
+        const keys = new Set([
+            ...getVanessaParameterAliases('PathToInfobase'), 'LaunchDBFolder', 'TestClientDBPath', 'InfobasePath', 'TestClientDB'
+        ].map(key => key.toLowerCase()));
+        // Business variables may also contain File=... strings. Never retarget those.
+        return this.collectVanessaInfobaseCandidates(json).filter(candidate => this.isVanessaLaunchPointer(candidate.pointer)
+            && keys.has(String(candidate.pointer.at(-1)).toLowerCase()));
+    }
+
+    private async planConnectedInfobase(artifact: ScenarioBuildArtifact, workspace: string, parameters: string,
+        current: () => boolean): Promise<VanessaRunInfobase | undefined> {
+        const json = JSON.parse(parameters);
+        const plan = await this.promptVanessaInfobasePreparationPlan(artifact.scenarioKey, artifact.scenarioName, workspace,
+            this.launchInfobaseCandidates(json)[0]?.extractedPath ?? '', typeof json?.БазаID === 'string' ? json.БазаID : undefined, true);
+        if (!plan || !current()) { return; }
+        const changesDatabase = !!(plan.createNewInfobase || plan.recreateExistingInfobase || plan.restoreDtPath || plan.updateConfiguration);
+        let designer: string | undefined;
+        let startup: string | undefined;
+        if (changesDatabase) {
+            const platform = await (await loadSharedStartupPlatform()).resolveSharedStartupPlatform(this.t.bind(this));
+            if (!platform || !current()) { return; }
+            designer = (await loadOneCPlatform()).resolveOneCDesignerExePath(platform.clientExePath) || undefined;
+            if (!designer || !fs.existsSync(designer)) {
+                throw new Error(this.t('1C Designer executable was not found next to client path: {0}', platform.clientExePath));
+            }
+            startup = (await loadStartupInfobase()).getSharedStartupInfobasePaths()?.infobaseDirectory;
+            if (!startup) { throw new Error(this.t('Project folder must be opened.')); }
+        }
+        return {
+            target: plan.targetInfobasePath, changesDatabase,
+            confirm: async () => current() && (!changesDatabase || await this.confirmVanessaInfobasePreparation(plan, workspace, startup!)),
+            prepare: async () => {
+                if (!current()) { throw new Error(this.t('The test artifact changed. Run the test again.')); }
+                if (designer) { await this.prepareTargetInfobaseForVanessa(plan, workspace, this.getRunOutputChannel(), designer); }
+                await this.saveScenarioCustomInfobasePath(artifact.scenarioKey, plan.targetInfobasePath);
+            }
+        };
+    }
+
     private async prepareVanessaLaunchContext(
         scenarioKey: ScenarioRuntimeKey,
         scenarioName: string,
         jsonLaunchPath: string,
         startupInfobasePath: string,
         workspaceRootPath: string,
-        designerExePath: string
+        designerExePath: string,
+        managed = false,
+        isCurrent?: () => boolean,
+        preparedTarget?: string
     ): Promise<VanessaLaunchContext | null> {
         let rawJson = '';
         let parsedJson: any = null;
         try {
-            rawJson = fs.readFileSync(jsonLaunchPath, 'utf8');
+            rawJson = fs.readFileSync(jsonLaunchPath, 'utf8').replace(/^\uFEFF/u, '');
             parsedJson = JSON.parse(rawJson);
         } catch {
             kotUi.showErrorMessage(
@@ -12149,16 +12386,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return null;
         }
 
-        const discoveredCandidates = parsedJson
-            ? this.collectVanessaInfobaseCandidates(parsedJson)
-            : [];
-        const infobaseKeys = new Set([
-            ...getVanessaParameterAliases('PathToInfobase'), 'LaunchDBFolder', 'TestClientDBPath', 'InfobasePath', 'TestClientDB'
-        ].map(key => key.toLowerCase()));
-        const candidates = this._standaloneFeatureArtifacts?.has(scenarioKey)
-            ? discoveredCandidates.filter(candidate => this.isStandaloneLaunchPointer(candidate.pointer)
-                && infobaseKeys.has(String(candidate.pointer.at(-1)).toLowerCase()))
-            : discoveredCandidates;
+        const candidates = this.launchInfobaseCandidates(parsedJson);
         if (candidates.length === 0 && !this._standaloneFeatureArtifacts?.has(scenarioKey)) {
             kotUi.showErrorMessage(
                 this.t('Vanessa launch JSON for "{0}" does not contain launch infobase settings. Fill LaunchDBFolder, TestClientDBPath, InfobasePath or TestClientDB in the build parameters and rebuild tests.', scenarioName)
@@ -12169,18 +12397,26 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const jsonDefaultInfobase = candidates.length > 0
             ? candidates[0].extractedPath
             : '';
-        const plan = await this.promptVanessaInfobasePreparationPlan(
+        const plan: VanessaInfobasePreparationPlan | null = preparedTarget ? {
+            targetInfobasePath: preparedTarget, source: 'existing', createNewInfobase: false
+        } : await this.promptVanessaInfobasePreparationPlan(
             scenarioKey,
             scenarioName,
             workspaceRootPath,
-            jsonDefaultInfobase
+            jsonDefaultInfobase,
+            typeof parsedJson?.БазаID === 'string' ? parsedJson.БазаID : undefined,
+            managed
         );
         if (!plan) {
             return null;
         }
+        const checkCurrent = () => {
+            if (isCurrent && !isCurrent()) { throw new Error(this.t('The test artifact changed. Run the test again.')); }
+        };
+        checkCurrent();
 
         const chosenScenarioInfobasePath = plan.targetInfobasePath;
-        const shouldPatchInfobase = !jsonDefaultInfobase
+        const shouldPatchInfobase = !!preparedTarget || !jsonDefaultInfobase
             || chosenScenarioInfobasePath !== jsonDefaultInfobase;
         const needsTargetInfobasePreparation = Boolean(
             plan.createNewInfobase
@@ -12206,8 +12442,12 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return null;
         }
 
-        const outputChannel = this.getRunOutputChannel();
-        await this.prepareTargetInfobaseForVanessa(plan, workspaceRootPath, outputChannel, designerExePath);
+        if (needsTargetInfobasePreparation) {
+            if (!await this.confirmVanessaInfobasePreparation(plan, workspaceRootPath, startupInfobasePath)) { return null; }
+            checkCurrent();
+            await this.prepareTargetInfobaseForVanessa(plan, workspaceRootPath, this.getRunOutputChannel(), designerExePath);
+        }
+        checkCurrent();
         await this.saveScenarioCustomInfobasePath(scenarioKey, chosenScenarioInfobasePath);
 
         if (!shouldPatchInfobase) {
@@ -12308,6 +12548,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         options?: {
             manualDebug?: boolean;
             mcpPort?: number;
+            isCurrent?: () => boolean;
+            preparedTarget?: string;
         }
     ): Promise<'started' | 'skipped' | 'aborted'> {
         const manualDebug = !!options?.manualDebug;
@@ -12384,20 +12626,6 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             }
         }
 
-        const startupInfobase = await this.ensureSharedStartupInfobaseReady(
-            oneCPath,
-            this.t('Preparing shared startup infobase for Vanessa...')
-        );
-        if (!startupInfobase) {
-            return 'skipped';
-        }
-
-        if (managed) {
-            const { ensureSharedStartupInfobaseMcpReady } = await loadStartupInfobase();
-            await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: this.t('Preparing Vanessa MCP components…') },
-                () => ensureSharedStartupInfobaseMcpReady(this._context, oneCPath, startupInfobase));
-        }
-
         const config = workspaceSettings.getConfiguration('kotTestToolkit');
         const { YamlParametersManager } = await import('./yamlParametersManager.js');
         let vanessaEpfSetting = await YamlParametersManager.getInstance(this._context).loadVanessaEpfPath(workspaceFolder.uri);
@@ -12432,6 +12660,28 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             return 'skipped';
         }
 
+        if (managed) {
+            // Inspect the distribution actually selected by this test, including its instrpath override.
+            const changelog = getVanessaChangelogPath(vanessaEpfPath, path);
+            const version = extractVanessaVersionFromChangelog(await fs.promises.readFile(changelog, 'utf8').catch(() => ''));
+            if (version && compareVanessaVersions(version, '1.2.043.45') < 0) {
+                const proceed = this.t('Try MCP anyway');
+                const choice = await kotUi.showWarningMessage(this.t('Vanessa {0} predates the MCP versions tested with KOT.', version),
+                    { modal: true, detail: this.t('Use Vanessa 1.2.043.45 or later, or select process mode in the test execution settings. No infobase has been changed.') }, proceed);
+                if (choice !== proceed) { return 'aborted'; }
+            }
+        }
+        const startupInfobase = await this.ensureSharedStartupInfobaseReady(
+            oneCPath,
+            this.t('Preparing shared startup infobase for Vanessa...')
+        );
+        if (!startupInfobase) { return 'skipped'; }
+        if (managed) {
+            const { ensureSharedStartupInfobaseMcpReady } = await loadStartupInfobase();
+            await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: this.t('Preparing Vanessa MCP components…') },
+                () => ensureSharedStartupInfobaseMcpReady(this._context, oneCPath, startupInfobase));
+        }
+
         const launchContext = manualDebug
             ? await this.createVanessaDebugLaunchContext(
                 jsonLaunchPath,
@@ -12446,7 +12696,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 jsonLaunchPath,
                 startupInfobase.infobaseDirectory,
                 workspaceRootPath,
-                oneCDesignerPath!
+                oneCDesignerPath!,
+                managed,
+                options?.isCurrent,
+                options?.preparedTarget
             );
         if (!launchContext) {
             return 'aborted';
@@ -12516,7 +12769,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
         const outputTitle = manualDebug
             ? this.t('Opening Vanessa Automation manual debug session for "{0}"...', scenarioName)
-            : this.t('Starting Vanessa Automation launch for "{0}" via built-in runner...', scenarioName);
+            : managed ? this.t('Starting Vanessa MCP for "{0}" on port {1}…', scenarioName, String(options!.mcpPort))
+                : this.t('Starting Vanessa Automation launch for "{0}" via built-in runner...', scenarioName);
         this.outputInfo(outputChannel, outputTitle);
         this.outputAdvanced(outputChannel, this.t('Vanessa EPF path: {0}', vanessaEpfPath));
         this.outputAdvanced(outputChannel, this.t('Vanessa JSON run settings: {0}', launchJsonPath));
@@ -12538,6 +12792,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         let manualDebugStarted = false;
         try {
             await this.prepareVanessaInterfaceLanguage(oneCPath, startupInfobase);
+            if (options?.isCurrent && !options.isCurrent()) { throw new Error(this.t('The test artifact changed. Run the test again.')); }
             if (keepOpen) {
                 await this.execute1CProcessDetached(
                     oneCPath,
@@ -12767,7 +13022,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private parseTrackingSessionFromLogFile(
-        runLogPath: string
+        runLogPath: string, currentRun?: string
     ): {
         session: { sessionKey: string; displayName: string; featurePath: string; expectedScenarioName?: string };
         scenarioFromLog?: string;
@@ -12779,7 +13034,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
         let content = '';
         try {
-            content = fs.readFileSync(runLogPath, 'utf8');
+            content = currentRun ?? fs.readFileSync(runLogPath, 'utf8');
         } catch {
             return undefined;
         }
@@ -13725,14 +13980,20 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const basePath = (artifact.sourceUri && vscode.workspace.getWorkspaceFolder(artifact.sourceUri)?.uri.fsPath)
             ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
         const configurationKey = createHash('sha256').update(JSON.stringify([settingsPath, settingsText, basePath])).digest('hex');
-        return { filePath, sourceText, isCurrent, configurationKey, settings: { parameters: settingsText.replace(/^\uFEFF/u, ''), basePath } };
+        return { filePath, sourceText, isCurrent, configurationKey, settings: { parameters: settingsText.replace(/^\uFEFF/u, ''), basePath, configurationKey } };
     }
 
     private async runScenarioInVanessaManaged(scenarioName: string, targetKind: 'feature' | 'json', targetPath: string,
         artifact: ScenarioBuildArtifact): Promise<VanessaManagedRunResult> {
         if (!this._vanessaManagedRunner) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
-        return this._vanessaManagedRunner({ ...await this.readBuiltVanessaSettings(scenarioName, artifact),
-            launch: async port => await this.runScenarioInVanessaBuiltIn(scenarioName, targetKind, targetPath, artifact, { mcpPort: port }) === 'started' });
+        const request = await this.readBuiltVanessaSettings(scenarioName, artifact);
+        const standalone = this._standaloneFeatureArtifacts?.has(artifact.scenarioKey);
+        return this._vanessaManagedRunner({ ...request,
+            spprTestName: standalone ? undefined : scenarioName,
+            planInfobase: standalone ? undefined : () => this.planConnectedInfobase(artifact, request.settings.basePath,
+                request.settings.parameters, request.isCurrent),
+            launch: async (port, preparedTarget) => await this.runScenarioInVanessaBuiltIn(scenarioName, targetKind, targetPath, artifact,
+                { mcpPort: port, isCurrent: request.isCurrent, preparedTarget }) === 'started' });
     }
 
     private async runScenarioInVanessa(

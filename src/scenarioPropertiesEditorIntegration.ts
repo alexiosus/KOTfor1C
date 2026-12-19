@@ -20,6 +20,7 @@ export function registerScenarioPropertiesEditor(context: vscode.ExtensionContex
     const textEditor = new ScenarioYamlEditor();
     const panel = new ScenarioPropertiesPanel(context, textEditor, {
         translate: t, runAction: createScenarioPropertiesActions(context, textEditor, options),
+        findParameterCallers: options.findParameterCallers,
         onDisplayOrderChanged: options.onDisplayOrderChanged
     });
     context.subscriptions.push(vscode.languages.registerFoldingRangeProvider([

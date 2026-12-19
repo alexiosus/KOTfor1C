@@ -105,6 +105,9 @@ test('control waits for a local lease but never replays an entered action or wai
     await assert.rejects(acquireVanessaControl(async entered => { attempts++; entered(); throw busy(); }, () => false), /busy/);
     assert.equal(attempts, 1);
     await assert.rejects(acquireVanessaControl(async () => { throw busy(); }, () => true), /busy/);
+    attempts = 0;
+    await assert.rejects(acquireVanessaControl(async () => { attempts++; throw busy(); }, () => false, 0), /busy/);
+    assert.equal(attempts, 1, 'an expired wait cannot retry a command');
 });
 
 test('the authored client template preserves its test profile name and local credentials without retaining the original base', () => {

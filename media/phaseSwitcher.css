@@ -1599,9 +1599,44 @@ label.checkbox-item:focus-within .open-scenario-btn,
 
 /* Activity Bar stabilization: native search, tree order, and collision-free row actions. */
 .scenario-search-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 26px;
+    align-items: center;
+    gap: 4px;
     min-width: 0;
     box-sizing: border-box;
     padding: 4px 6px;
+}
+
+.scenario-search-row .scenario-filters-btn {
+    width: 26px;
+    height: 26px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    color: var(--vscode-icon-foreground, var(--vscode-foreground));
+    cursor: pointer;
+}
+
+.scenario-filters-btn[aria-expanded="true"] {
+    background: var(--vscode-toolbar-activeBackground, var(--vscode-list-hoverBackground));
+}
+
+.phase-context-menu[data-scope="test-filters"] {
+    box-sizing: border-box;
+    min-width: min(170px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    overflow: auto;
+}
+
+.phase-context-menu[data-scope="test-filters"] .run-mode-menu-item {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    flex-shrink: 0;
+}
+
+.phase-context-menu [aria-checked="false"] .codicon-check {
+    visibility: hidden;
 }
 
 .scenario-search-input-wrap {

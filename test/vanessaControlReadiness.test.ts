@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { awaitVanessaControlReady } from '../src/vanessaControlReadiness';
+import { awaitVanessaControlReady, VanessaAttachError } from '../src/vanessaControlReadiness';
 
 test('readiness retries a starting manager, then accepts a successful handshake', async () => {
     let attempts = 0;
@@ -19,4 +19,10 @@ test('readiness cancellation prevents attempts and rejects a late successful han
 
 test('readiness timeout exposes no raw endpoint or server error', async () => {
     await assert.rejects(awaitVanessaControlReady(async () => { throw new Error('Pwd=secret'); }, new AbortController().signal, { timeoutMs: 10, retryMs: 1 }), error => /did not become ready/.test(String(error)) && !String(error).includes('secret'));
+});
+
+test('readiness reports the last failed MCP stage without exposing transport details', async () => {
+    await assert.rejects(awaitVanessaControlReady(async () => {
+        throw new VanessaAttachError('tools/list', 'timeout');
+    }, new AbortController().signal, { timeoutMs: 20, retryMs: 1 }), /tools\/list, timeout/u);
 });

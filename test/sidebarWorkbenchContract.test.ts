@@ -372,6 +372,11 @@ test('Library definition tooltips cover the full row and expose descriptions ins
     assert.doesNotMatch(compactScript, /label\.title\s*=\s*node\.alternateLabel/u);
 });
 
+test('Infobase client names inherit the VS Code foreground when Solarized Dark omits sideBar.foreground', () => {
+    const css = read('media/infobaseSidebar.css');
+    assert.match(css, /body\s*\{[^}]*\bcolor:\s*var\(--vscode-sideBar-foreground,\s*var\(--vscode-foreground\)\)/u);
+});
+
 test('compact Infobases keeps row focus without persistent click selection', () => {
     const compactProvider = read('src/infobaseSidebarProvider.ts');
     const compactScript = read('media/infobaseSidebar.js');
@@ -823,8 +828,7 @@ test('Activity Bar views expose native title actions with an expanded 2:1 main l
         'kotTestToolkit.refreshInfobaseSidebar',
         'kotTestToolkit.openInfobaseManager'
     ]);
-    assert.ok(commandsFor('kotTestToolkit.phaseSwitcherView').includes('kotTestToolkit.testManager.relationships'));
-    assert.ok(commandsFor('kotTestToolkit.phaseSwitcherView').includes('kotTestToolkit.testManager.relationshipsActive'));
+    assert.ok(!commandsFor('kotTestToolkit.phaseSwitcherView').some(id => id?.startsWith('kotTestToolkit.testManager.relationships')));
     assert.equal(commandsFor('kotTestToolkit.phaseSwitcherView').includes('kotTestToolkit.stepLibrary.relationships'), false);
     assert.equal(commandsFor('kotTestToolkit.stepLibrarySidebarView').includes('kotTestToolkit.testManager.relationships'), false);
     assert.equal(
@@ -832,22 +836,10 @@ test('Activity Bar views expose native title actions with an expanded 2:1 main l
         '$(filter-filled)'
     );
     assert.equal(
-        manifest.contributes.submenus.find(item => item.id === 'kotTestToolkit.testManager.relationshipsActive')?.icon,
-        '$(filter-filled)'
-    );
-    assert.equal(
         manifest.contributes.submenus.find(item => item.id === 'kotTestToolkit.stepLibrary.relationships')?.icon,
         '$(filter)'
     );
     for (const surface of [
-        {
-            menuIds: [
-                'kotTestToolkit.testManager.relationships',
-                'kotTestToolkit.testManager.relationshipsActive'
-            ],
-            commandPrefix: 'TestManager',
-            contextPrefix: 'testManager'
-        },
         {
             menuIds: [
                 'kotTestToolkit.stepLibrary.relationships',
@@ -899,78 +891,34 @@ test('Activity Bar views expose native title actions with an expanded 2:1 main l
     }
     assert.doesNotMatch(JSON.stringify(manifest.contributes.menus), /"toggled"/u);
     assert.equal(commandsFor('kotTestToolkit.phaseSwitcherView').includes('kotTestToolkit.openVanessa'), false);
-    assert.deepEqual(commandsFor('kotTestToolkit.phaseSwitcherView').slice(0, 5), [
+    assert.deepEqual(commandsFor('kotTestToolkit.phaseSwitcherView'), [
         'kotTestToolkit.showCreateScenarioMenu',
-        'kotTestToolkit.testManager.relationships',
-        'kotTestToolkit.testManager.relationshipsActive',
+        'kotTestToolkit.newTemporaryScenario',
         'kotTestToolkit.toggleTestManagerGroups',
-        'kotTestToolkit.refreshPhaseSwitcher'
+        'kotTestToolkit.refreshPhaseSwitcher',
+        'kotTestToolkit.phaseSwitcher.settings'
     ]);
 });
 
-test('Test Manager filter dropdown combines status and relationship filters with an active icon', () => {
-    const manifest = JSON.parse(read('package.json')) as {
-        contributes: {
-            commands: Array<{ command: string; title: string }>;
-            submenus: Array<{ id: string; label: string; icon?: string }>;
-            menus: Record<string, Array<{
-                command?: string;
-                submenu?: string;
-                when?: string;
-                group?: string;
-            }>>;
-        };
-    };
-    const english = JSON.parse(read('package.nls.json')) as Record<string, string>;
-    const russian = JSON.parse(read('package.nls.ru.json')) as Record<string, string>;
-    const menuIds = [
-        'kotTestToolkit.testManager.relationships',
-        'kotTestToolkit.testManager.relationshipsActive'
-    ];
-    const modes = [
-        { suffix: 'All', context: 'All', title: 'All tests' },
-        { suffix: 'Built', context: 'Built', title: 'Built tests' },
-        { suffix: 'Running', context: 'Running', title: 'Running tests' }
-    ];
-
-    for (const mode of modes) {
-        const command = `kotTestToolkit.setTestManagerStatusFilter${mode.suffix}`;
-        const checkedCommand = `${command}Checked`;
-        const context = `kotTestToolkit.testManagerStatusFilter${mode.context}`;
-        const contribution = manifest.contributes.commands.find(item => item.command === command);
-        const checkedContribution = manifest.contributes.commands.find(item => item.command === checkedCommand);
-        assert.ok(contribution);
-        assert.ok(checkedContribution);
-        assert.equal(english[checkedContribution!.title.slice(1, -1)].startsWith('✓ '), true);
-        assert.equal(russian[checkedContribution!.title.slice(1, -1)].startsWith('✓ '), true);
-        for (const menuId of menuIds) {
-            const items = manifest.contributes.menus[menuId]
-                .filter(item => item.command === command || item.command === checkedCommand)
-                .map(item => ({ command: item.command, when: item.when }));
-            assert.deepEqual(items, [
-                { command, when: `!${context}` },
-                { command: checkedCommand, when: context }
-            ]);
-        }
+test('Test Manager filters live beside the search field and retain all five actions', () => {
+    const row = html.slice(html.indexOf('id="scenarioSearchRow"'), html.indexOf('id="selectionSummary"'));
+    assert.match(row, /id="scenarioSearchInput"[\s\S]+id="scenarioSearchClearBtn"[\s\S]+id="scenarioFiltersBtn"[\s\S]+aria-haspopup="menu"/u);
+    assert.match(phaseCss, /\.scenario-search-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*26px/u);
+    assert.match(script, /statusFilter !== 'all' \|\| settings.highlightAffectedMainScenarios \|\| settings.filterRelatedScenarios/u);
+    assert.match(script, /codicon-filter-filled/u);
+    assert.match(script, /setAttribute\('aria-checked', String\(action.checked\)\)/u);
+    const manifest = JSON.parse(read('package.json'));
+    for (const [filter, command] of [
+        ['all', 'setTestManagerStatusFilterAll'],
+        ['built', 'setTestManagerStatusFilterBuilt'],
+        ['running', 'setTestManagerStatusFilterRunning'],
+        ['highlight', 'toggleTestManagerRelationshipHighlight'],
+        ['related', 'toggleTestManagerRelationshipFilter']
+    ]) {
+        assert.ok(script.includes("option('" + filter + "'"));
+        assert.ok(provider.includes("['" + filter + "', 'kotTestToolkit." + command + "']"));
+        assert.ok(manifest.contributes.commands.some((entry: { command: string }) => entry.command === 'kotTestToolkit.' + command));
     }
-
-    for (const menuId of menuIds) {
-        const submenu = manifest.contributes.submenus.find(item => item.id === menuId);
-        assert.equal(submenu?.label, '%submenu.testManager.filters%');
-    }
-    assert.equal(english['submenu.testManager.filters'], 'Filters');
-    assert.equal(russian['submenu.testManager.filters'], 'Фильтры');
-
-    const titleMenus = manifest.contributes.menus['view/title']
-        .filter(item => item.submenu && menuIds.includes(item.submenu));
-    assert.deepEqual(titleMenus.map(item => item.when), [
-        'view == kotTestToolkit.phaseSwitcherView && !kotTestToolkit.testManagerFiltersActive',
-        'view == kotTestToolkit.phaseSwitcherView && kotTestToolkit.testManagerFiltersActive'
-    ]);
-    assert.equal(
-        manifest.contributes.submenus.find(item => item.id === menuIds[1])?.icon,
-        '$(filter-filled)'
-    );
 });
 
 test('relationship filtering keeps only direct matches and their tree ancestors', () => {

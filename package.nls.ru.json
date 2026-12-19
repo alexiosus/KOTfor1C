@@ -1,4 +1,5 @@
 {
+  "config.vanessaControl.libraryMode.description": "Каталоги библиотек в текущем сеансе Vanessa. ask — предложить добавление, auto — добавлять автоматически только из доверенного проекта в локальный сеанс, warn — только предупреждать.",
   "ext.displayName": "KOT for 1C",
   "ext.description": "Keep On Testing: рабочее место тестировщика 1С",
   "config.generalTitle": "Общие настройки",
@@ -64,7 +65,7 @@
   "config.runVanessa.commandTemplate.markdownDescription": "Опциональный шаблон команды для кнопки запуска в Менеджере тестов.\n\nДоступные подстановки:\n- `${scenarioName}` / `${scenarioNameQuoted}`\n- `${featurePath}` / `${featurePathQuoted}`\n- `${jsonPath}` / `${jsonPathQuoted}`\n- `${workspaceRoot}` / `${workspaceRootQuoted}`\n\nЕсли оставить пустым, расширение использует встроенный запуск Vanessa (1C + vanessa-automation.epf + StartFeaturePlayer).",
   "config.runVanessa.liveLogRefreshSeconds.description": "Интервал обновления журнала выполняемого сценария в секундах.",
   "config.runVanessa.autoDetectMinStartupUpdates.description": "Минимальное число свежих обновлений журнала на старте для автоматического обнаружения и отслеживания прогона Vanessa.",
-  "config.runVanessa.autoDetectInactivityTimeoutSeconds.description": "Время без обновлений журнала в секундах, после которого автоматически обнаруженный прогон Vanessa считается неактивным.",
+  "config.runVanessa.autoDetectInactivityTimeoutSeconds.description": "Через сколько секунд без обновлений журнала приостанавливать автоматическое отслеживание Vanessa. При следующей записи оно продолжится с сохранённой позиции.",
   "config.formExplorer.snapshotPath.description": "Путь к JSON-файлу снимка формы, который создаёт сеанс моста Исследователя форм. Путь абсолютный или относительно папки проекта.",
   "config.formExplorer.configurationSourceDirectory.description": "Каталог исходников конфигурации 1С для дополнения данных Исследователя форм и переходов к исходникам. Путь абсолютный или относительно папки проекта.",
   "config.formExplorer.generatedArtifactsDirectory.description": "Каталог служебных файлов Исследователя форм: дополнительных данных снимков, файлов моста и статического индекса. Путь абсолютный или относительно папки проекта.",
@@ -137,7 +138,6 @@
   "cmd.relationships.highlight.checked.title": "✓ Подсвечивать связанные сценарии",
   "cmd.relationships.filter.title": "Показывать только связанные сценарии",
   "cmd.relationships.filter.checked.title": "✓ Показывать только связанные сценарии",
-  "submenu.testManager.filters": "Фильтры",
   "cmd.testManagerStatusFilter.all.title": "Все тесты",
   "cmd.testManagerStatusFilter.all.checked.title": "✓ Все тесты",
   "cmd.testManagerStatusFilter.built.title": "Собранные тесты",

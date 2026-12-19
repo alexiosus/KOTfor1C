@@ -102,6 +102,7 @@
     const scenarioSearchRow = document.getElementById('scenarioSearchRow');
     const scenarioSearchInput = document.getElementById('scenarioSearchInput');
     const scenarioSearchClearBtn = document.getElementById('scenarioSearchClearBtn');
+    const scenarioFiltersBtn = document.getElementById('scenarioFiltersBtn');
     const selectedCount = document.getElementById('selectedCount');
     const selectableCount = document.getElementById('selectableCount');
     const clearSelectionBtn = document.getElementById('clearSelectionBtn');
@@ -2761,6 +2762,9 @@
     function closeContextMenu() {
         closeContextSubmenu();
         if (!activeContextMenu) return;
+        if (activeContextMenu.dataset.scope === 'test-filters') {
+            scenarioFiltersBtn.setAttribute('aria-expanded', 'false');
+        }
         activeContextMenu.remove();
         activeContextMenu = null;
     }
@@ -2877,6 +2881,11 @@
             const item = document.createElement('button');
             item.type = 'button';
             item.className = 'run-mode-menu-item';
+            if (typeof action.checked === 'boolean') {
+                item.setAttribute('role', action.role);
+                item.setAttribute('aria-checked', String(action.checked));
+                item.tabIndex = -1;
+            }
             const hasChildren = Array.isArray(action.children) && action.children.length > 0;
             if (hasChildren) {
                 item.setAttribute('aria-haspopup', 'menu');
@@ -2917,6 +2926,53 @@
         menu.style.top = `${clampedTop}px`;
 
         activeContextMenu = menu;
+    }
+
+    function updateFilterButton() {
+        const active = statusFilter !== 'all' || settings.highlightAffectedMainScenarios || settings.filterRelatedScenarios;
+        const icon = scenarioFiltersBtn?.querySelector('.codicon');
+        if (icon) { icon.className = active ? 'codicon codicon-filter-filled' : 'codicon codicon-filter'; }
+    }
+
+    function showTestFilters() {
+        const loc = window.__loc;
+        const option = (filter, label, checked, role = 'menuitemradio') => ({
+            label, checked, role, icon: 'codicon-check',
+            onClick: () => {
+                scenarioFiltersBtn.focus();
+                vscode.postMessage({ command: 'testManagerFilter', filter });
+            }
+        });
+        const bounds = scenarioFiltersBtn.getBoundingClientRect();
+        showContextMenuAt(bounds.left, bounds.bottom + 2, [
+            option('all', loc.allTests, statusFilter === 'all'),
+            option('built', loc.builtTests, statusFilter === 'built'),
+            option('running', loc.runningTests, statusFilter === 'running'),
+            { separator: true },
+            option('highlight', loc.highlightRelated, settings.highlightAffectedMainScenarios, 'menuitemcheckbox'),
+            option('related', loc.onlyRelated, settings.filterRelatedScenarios, 'menuitemcheckbox')
+        ], 'test-filters');
+        const menu = activeContextMenu;
+        if (!menu) { return; }
+        scenarioFiltersBtn.setAttribute('aria-expanded', 'true');
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('aria-label', loc.filters);
+        const items = [...menu.querySelectorAll('button')];
+        menu.addEventListener('keydown', event => {
+            const index = items.indexOf(document.activeElement);
+            if (event.key === 'Escape' || event.key === 'Tab') {
+                if (event.key === 'Escape') { event.preventDefault(); }
+                closeContextMenu();
+                scenarioFiltersBtn.focus();
+                return;
+            }
+            const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+            if (typeof next === 'number') {
+                event.preventDefault();
+                items[(next + items.length) % items.length].focus();
+            }
+        });
+        items.find(item => item.getAttribute('aria-checked') === 'true')?.focus();
     }
 
     function handlePhaseContextMenu(event) {
@@ -3446,6 +3502,7 @@
                     settings.filterRelatedScenarios = settings.filterRelatedScenarios === true;
                     statusFilter = scenarioProtocol.normalizeStatusFilter(settings.statusFilter);
                     settings.statusFilter = statusFilter;
+                    updateFilterButton();
                     isBuildInProgress = !!settings.buildInProgress;
                     log("Received settings in webview:");
                     log('Test Manager settings updated.');
@@ -3615,6 +3672,7 @@
                 relationshipState = scenarioProtocol.parseRelationshipState(message);
                 settings.highlightAffectedMainScenarios = relationshipState.enabled;
                 settings.filterRelatedScenarios = message.filterRelatedScenarios === true;
+                updateFilterButton();
                 applyAffectedMainScenarioHighlighting();
                 applyScenarioVisibility();
                 break;
@@ -3622,6 +3680,7 @@
             case 'updateStatusFilter':
                 statusFilter = scenarioProtocol.normalizeStatusFilter(message.statusFilter);
                 settings.statusFilter = statusFilter;
+                updateFilterButton();
                 applyScenarioVisibility();
                 break;
 
@@ -3721,6 +3780,11 @@
         applyCheckboxStatesToVisible();
         updatePendingStatus();
         sendScenarioSelectionStates();
+    });
+
+    scenarioFiltersBtn?.addEventListener('click', event => {
+        event.stopPropagation();
+        showTestFilters();
     });
 
     if (scenarioSearchInput instanceof HTMLInputElement) {

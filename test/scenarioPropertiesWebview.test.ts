@@ -696,6 +696,29 @@ test('an unavailable source preserves actionable errors and releases queued requ
     h.state(snapshot()); assert.equal(h.field('База')?.value, 'other');
 });
 
+test('successive paired parameter renames use the acknowledged script version and parameter identity', () => {
+    const messages: any[] = [];
+    const client = loadProtocol().createClient({ postMessage: (message: any) => messages.push(message) });
+    const initial = snapshot();
+    Object.assign(initial.source, { scriptUri: 'file:///project/scen.feature', scriptVersion: 6 });
+    client.setState(initial);
+    for (const value of ['Department', 'Department1']) {
+        client.enqueue({ command: 'edit', documentUri: initial.source.uri, documentVersion: initial.source.version,
+            edit: { section: 'ПараметрыСценария', recordKey: 'customer', field: 'Имя', value } });
+    }
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].scriptVersion, 6);
+    const next = snapshot();
+    Object.assign(next.source, { version: 4, scriptUri: 'file:///project/scen.feature', scriptVersion: 7 });
+    next.source.model.sections[0].records[0].key = 'Department';
+    next.source.model.sections[0].records[0].fields[0].value = 'Department';
+    client.setState(next);
+    assert.equal(messages[1].documentVersion, 4);
+    assert.equal(messages[1].scriptVersion, 7);
+    assert.equal(messages[1].edit.recordKey, 'Department');
+    assert.equal(messages[1].edit.value, 'Department1');
+});
+
 test('an older visible error does not discard queued edits or prevent rekeying after a successful rename', () => {
     const api = loadProtocol(); const messages: any[] = []; const rekeys: any[] = [];
     const client = api.createClient({ postMessage: (value: any) => messages.push(value), onRekey: (value: any) => rekeys.push(value) });

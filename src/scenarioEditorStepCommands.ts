@@ -1,7 +1,5 @@
 import * as vscode from 'vscode';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { createTemporaryScenario } from './temporaryScenario';
 import { kotWindow } from './kotInteraction';
 import { getConfiguredScenarioLanguage } from './gherkinLanguage';
 import { getCompilerScenarioBody, parseCompilerParameterBinding, scanCompilerLines, stepHasDocString } from './scenarioCompilerSyntax';
@@ -18,9 +16,7 @@ export function registerScenarioEditorStepCommands(context: vscode.ExtensionCont
         const language = getConfiguredScenarioLanguage();
         const body = language === 'ru' ? ['Функциональность: Черновик', 'Сценарий: Проверка шагов', '    И Пауза 0']
             : ['Feature: Draft', 'Scenario: Try steps', '    And Delay 0'];
-        const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-vanessa-draft-'));
-        const file = path.join(directory, 'draft.feature');
-        await fs.writeFile(file, [`# language: ${language}`, ...body, ''].join('\n'), { flag: 'wx', mode: 0o600 });
+        const file = await createTemporaryScenario([`# language: ${language}`, ...body, ''].join('\n'));
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file)),
             { preview: false, selection: new vscode.Range(3, 0, 3, 0) });
     }), vscode.commands.registerCommand('kotTestToolkit.translateScenarioSteps', async () => {

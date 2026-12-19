@@ -8,6 +8,8 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as compilerArtifacts from '../src/compilerArtifacts';
+import * as fileTailReader from '../src/fileTailReader';
+import * as runLog from '../src/vanessaRunLog';
 import * as runtimeIdentity from '../src/scenarioRuntimeIdentity';
 import * as compilerBuildParameters from '../src/compilerBuildParameters';
 import { managedVanessaCommandParts } from '../src/vanessaControlLaunch';
@@ -18,6 +20,7 @@ import { findExportScenarioBuildCallers } from '../src/scenarioBuildDependencies
 import { createProjectDefinitionView } from '../src/projectDefinition';
 import * as vanessaLaunchJson from '../src/vanessaLaunchJson';
 import * as standaloneFeatureLaunch from '../src/standaloneFeatureLaunch';
+import * as vanessaVersion from '../src/vanessaVersion';
 import * as projectLibraryRoots from '../src/projectLibraryRoots';
 import * as boundedConcurrency from '../src/boundedConcurrency';
 
@@ -33,6 +36,174 @@ test('refreshing combined run artifacts validates every configured path before w
         resolvePath: async (file, create) => { checked.push([file, create]); if (file === 'denied.json') { throw new Error('Access denied'); } }
     }, () => provider.refreshCombinedScenarioJsonArtifacts()), /Access denied/);
     assert.equal(writes, 0); assert.deepEqual(checked, [['first.json', false], ['first.json.combined', true], ['denied.json', false]]);
+});
+
+function logMonitor(t: test.TestContext) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-log-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const parsed: string[] = [];
+    const reads: number[] = [];
+    const frames: string[] = [];
+    const Provider = loadPhaseSwitcherProvider({ fsPath: root }, {
+        './fileTailReader': { ...fileTailReader, readCheckedFileTail(file: string, previous?: fileTailReader.FileTailCheckpoint) {
+            reads.push(previous?.offset ?? 0);
+            return fileTailReader.readCheckedFileTail(file, previous);
+        } },
+        './vanessaRunLog': runLog
+    });
+    const p = Object.create(Provider.prototype) as Record<string, any>;
+    Object.assign(p, {
+        _vanessaRuntimeLogSnapshots: new Map(), _vanessaRuntimeLogMonitorStartedAt: 0,
+        _externalTrackedRunsByScenario: new Map(), _activeTrackedRunKeyByScenario: new Map(),
+        _scenarioExecutionStates: new Map(), _runningFeatureStepHighlights: new Map(), _failedFeatureStepHighlights: new Map(),
+        _runningFeatureStepRevealGuardByEditorUri: new Map(), _lastAutoFollowLineByEditorUri: new Map(),
+        getVanessaAutoDetectInactivityTimeoutMs: () => 20000, getVanessaAutoDetectMinStartupUpdates: () => 2,
+        resolveVanessaRuntimeDirectory: () => root, t: (message: string) => message,
+        getRunOutputChannel() {}, outputAdvanced() {}, stopLiveRunLogWatcher() {}, setRunningFeatureStepAutoFollowEnabled() {},
+        getScenarioNameForRuntimeKey: (key: string) => key, applyRunningFeatureStepDecorations() {},
+        resolveScenarioForAutoDetectedVanessaLog(_file: string, content: string) {
+            const feature = content.split(/\r?\n/u).map(runLog.extractFeaturePathFromRunLogLine).find(Boolean);
+            if (feature) { return { scenarioKey: feature, scenarioName: feature, initialFeaturePath: feature }; }
+        },
+        resolveReadableFeaturePathForTracking: (name: string) => name,
+        isRunLogStepCompatibleWithFeature(_path: string, _line: number, text: string) { parsed.push(text); return true; },
+        getFeatureProgressInfo: () => ({ lineCount: 12000 }),
+        sendRunArtifactsStateToWebview() {
+            for (const key of p._activeTrackedRunKeyByScenario.keys()) {
+                const state = p.getScenarioDisplayedRunState(key, key);
+                frames.push([key, state.status, state.progressCurrentLine, state.progressIteration].join('/'));
+            }
+        }
+    });
+    const poll = () => p.pollVanessaRuntimeLogMonitor();
+    const pause = async () => {
+        for (const snapshot of p._vanessaRuntimeLogSnapshots.values()) { snapshot.lastFreshActivityAt = Date.now() - 21000; }
+        await poll();
+    };
+    const file = path.join(root, 'run.log');
+    return { root, file, p, frames, reads, parsed, poll, pause };
+}
+
+test('automatic log resumes at the exact byte after timeout and publishes just the latest visit', async t => {
+    const { file, p, frames, reads, parsed, poll, pause } = logMonitor(t);
+    fs.writeFileSync(file, 'Фича: A.feature\nStart: 01.01.2026\nСценарий: A\n');
+    await poll();
+    assert.equal(reads.length, 0);
+    const split = Buffer.from('(8). Шаг: И ещё\n');
+    fs.appendFileSync(file, '(5). Шаг: И начало\n(8). Шаг: И ещё\n');
+    fs.appendFileSync(file, split.subarray(0, 6));
+    const offset = fs.statSync(file).size;
+    await poll();
+    await pause();
+    assert.equal(frames.at(-1), 'A.feature/idle/8/1');
+    fs.appendFileSync(file, split.subarray(6));
+    fs.appendFileSync(file, '(10). Шаг: И дальше\n(8). Шаг: И ещё\n');
+    frames.length = 0;
+    await poll();
+    assert.deepEqual(reads, [0, offset]);
+    assert.deepEqual(frames, ['A.feature/running/8/3']);
+    assert.equal(parsed.length, 5);
+    assert.equal(parsed[2], '(8). Шаг: И ещё');
+    assert.equal(p._runningFeatureStepHighlights.get('A.feature').featureLineNumber, 8);
+    await pause();
+    fs.appendFileSync(file, 'Шаг (И ещё) не выполнен. Строка дерева №8\n');
+    await poll();
+    assert.equal(frames.at(-1), 'A.feature/failed/8/3');
+    assert.equal(p._failedFeatureStepHighlights.get('A.feature').featureLineNumber, 8);
+    assert.equal(p.getActiveTrackedRunForScenario('A.feature').timer, null);
+    await pause();
+    assert.equal(frames.at(-1), 'A.feature/failed/8/3');
+});
+
+test('independent logs accept a single final write and recognize replacements and appended runs', async t => {
+    const { file, root, p, poll, pause } = logMonitor(t);
+    const second = path.join(root, 'other.log');
+    fs.writeFileSync(file, 'Feature: A.feature\n');
+    fs.writeFileSync(second, 'Feature: B.feature\n');
+    await poll();
+    for (const log of [file, second]) { fs.appendFileSync(log, '(7). Step: And something\n'); }
+    await poll();
+    await pause();
+    fs.appendFileSync(file, 'Failed: 1\n');
+    fs.appendFileSync(second, 'Failed: 0\n');
+    await poll();
+    const active = (key: string) => p.getActiveTrackedRunForScenario(key);
+    assert.equal(active('A.feature').status, 'failed');
+    assert.equal(active('B.feature').status, 'passed');
+    fs.appendFileSync(file, 'Feature: A.feature\nStart: 01.01.2026\n(7). Step: And new\n');
+    fs.writeFileSync(second, 'Feature: C.feature\n(13). Step: And replacement longer than the previous log\n');
+    await poll();
+    assert.equal(active('A.feature').status, 'running');
+    assert.equal(active('A.feature').latestFeatureIteration, 1);
+    assert.equal(active('A.feature').failureSummary, undefined);
+    fs.appendFileSync(file, 'Start: 02.01.2026\n(7). Step: And again\n');
+    await poll();
+    assert.equal(active('A.feature').latestFeatureIteration, 1);
+    assert.equal(active('B.feature'), undefined);
+    assert.equal(active('C.feature').latestFeatureLineNumber, 13);
+    await pause();
+    fs.writeFileSync(second, 'Feature: C.feature\n(4). Step: And short\n');
+    await poll();
+    assert.equal(active('C.feature').latestFeatureLineNumber, 4);
+    fs.renameSync(second, second + '.old');
+    fs.writeFileSync(second, 'Feature: C.feature\n(4). Step: And short\n(4). Step: And short\n');
+    await poll();
+    assert.equal(active('C.feature').latestFeatureIteration, 2);
+    fs.unlinkSync(second);
+    await poll();
+    assert.equal(active('C.feature'), undefined);
+    fs.appendFileSync(file, 'Failed: 1');
+    await poll();
+    await poll();
+    assert.equal(active('A.feature').status, 'failed');
+});
+
+test('external MCP result without a log footer must match the linked log, generation, feature and run', async t => {
+    const { root, p, poll, pause } = logMonitor(t);
+    fs.mkdirSync(path.join(root, 'logs'));
+    const file = path.join(root, 'logs', 'managed.log');
+    const execution = { external: true, runId: 'current', filePath: 'A.feature', status: 'running' };
+    const snapshot = { generation: 5, status: 'running', execution };
+    let linked = file;
+    p.attachVanessaLogMonitor({ snapshot }, () => linked);
+    fs.writeFileSync(file, 'Feature: A.feature\n(14). Step: And wait\n');
+    await poll();
+    await pause();
+    const active = () => p.getActiveTrackedRunForScenario('A.feature');
+    assert.equal(active().status, 'idle');
+    snapshot.status = 'ready';
+    execution.status = 'failed';
+    execution.runId = 'old';
+    await poll();
+    assert.equal(active().status, 'idle');
+    execution.runId = 'current';
+    snapshot.generation++;
+    await poll();
+    assert.equal(active().status, 'idle');
+    snapshot.generation--;
+    execution.filePath = 'B.feature';
+    await poll();
+    assert.equal(active().status, 'idle');
+    execution.filePath = 'A.feature';
+    linked = path.join(root, 'other.log');
+    await poll();
+    assert.equal(active()?.status, 'idle');
+    linked = file;
+    await poll();
+    assert.equal(active().status, 'failed');
+    assert.equal(p._failedFeatureStepHighlights.get('A.feature').featureLineNumber, 14);
+    snapshot.status = 'running';
+    execution.runId = 'next';
+    execution.status = 'running';
+    fs.appendFileSync(file, '(14). Step: And wait\n');
+    await poll();
+    assert.equal(active().latestFeatureIteration, 1);
+    assert.equal(active().status, 'running');
+    assert.equal(p._failedFeatureStepHighlights.has('A.feature'), false);
+    snapshot.status = 'ready';
+    execution.status = 'passed';
+    await poll();
+    assert.equal(active().status, 'passed');
 });
 
 function loadPhaseSwitcherProvider(workspaceUri: object, dependencies: Record<string, unknown> = {}): { prototype: object } {
@@ -70,6 +241,7 @@ function loadPhaseSwitcherProvider(workspaceUri: object, dependencies: Record<st
             if (specifier === './compilerArtifacts') { return compilerArtifacts; }
             if (specifier === './boundedConcurrency') { return boundedConcurrency; }
             if (specifier === './scenarioRuntimeIdentity') { return runtimeIdentity; }
+            if (specifier === './vanessaVersion') { return vanessaVersion; }
             if (specifier === './deferredLoader') {
                 return { createDeferredLoader: (factory: () => Promise<unknown>) => factory };
             }
@@ -158,8 +330,10 @@ test('managed Test Manager run keeps authored settings and reports the confirmed
         let launched = 0;
         provider.runScenarioInVanessaBuiltIn = async (...args: any[]) => { assert.deepEqual(JSON.parse(JSON.stringify(args[4])), { mcpPort: 9877 }); launched++; return 'started'; };
         provider.attachVanessaManagedRunner(async (request: any) => {
+            assert.equal(request.spprTestName, 'Own');
             assert.equal(request.filePath, feature); assert.equal(request.sourceText, fs.readFileSync(feature, 'utf8')); assert.ok(request.isCurrent());
             assert.match(request.configurationKey, /^[a-f0-9]{64}$/u);
+            assert.equal(request.settings.configurationKey, request.configurationKey);
             assert.equal(request.settings.parameters, '{"ownSetting":true}');
             assert.equal(request.settings.basePath, root);
             assert.equal(await request.launch(9877), true);
@@ -257,6 +431,73 @@ test('MCP full/from-line tracking tails the bound session log and finalizes afte
     await finish(true); assert.deepEqual(calls, [['own', 'Own', path.resolve("/workspace/run.log"), artifact.featurePath], 'tail', 'complete', 'stop']);
 });
 
+test('editor partial runs publish Test Manager progress with or without a log and never pass a whole test', async () => {
+    const root = { fsPath: 'C:\\Git\\Drive' };
+    const Provider = loadPhaseSwitcherProvider(root, {
+        './scenarioFilesModel': { compiledScenarioResourcesFromFeaturePath: () => null },
+        vscode: { EventEmitter: class {}, workspace: { workspaceFolders: [{ uri: root }], getWorkspaceFolder: () => undefined } }
+    });
+    const provider = Object.create(Provider.prototype) as Record<string, any>;
+    const filePath = 'c:\\EtalonDrive\\tests\\Example.feature';
+    const compiled = { scenarioKey: 'own', scenarioName: 'Own', featurePath: 'C:/EtalonDrive/tests/Example.feature', jsonPath: 'test.json' };
+    const standalone = { scenarioKey: 'other', scenarioName: 'Other', featurePath: 'C:/Elsewhere/Example.feature' };
+    const frames: any[] = [];
+    const listeners = new Set<(event: unknown) => void>();
+    const session = { snapshot: { generation: 2 }, onDidChange(listener: (event: unknown) => void) {
+        listeners.add(listener); return { dispose: () => listeners.delete(listener) };
+    } };
+    const emit = (execution: object, generation = 2) => listeners.forEach(listener => listener({ generation, execution: {
+        filePath, status: 'running', mode: 'runFromLine', lineNumber: 20, ...execution
+    } }));
+    Object.assign(provider, {
+        _scenarioBuildArtifacts: new Map(), _standaloneFeatureArtifacts: new Map([['other', standalone]]),
+        _externalTrackedRunsByScenario: new Map(), _activeTrackedRunKeyByScenario: new Map(), _mcpFeatureRuns: new Set(),
+        _scenarioExecutionStates: new Map(), _runningFeatureStepHighlights: new Map(), _staleBuiltScenarioNames: new Set(),
+        _liveRunLogWatchers: new Map(), getFeatureProgressInfo: () => ({ lineCount: 1600 }),
+        getScenarioCatalog: () => undefined, ensureFreshScenarioCatalog: async () => {}, pruneScenarioBuildArtifactsByCache() {},
+        restoreScenarioBuildArtifactsFromDiskIfNeeded: async (workspace: unknown) => {
+            assert.equal(workspace, root); provider._scenarioBuildArtifacts.set('own', compiled);
+        },
+        t: (v: string) => v, clearFailedFeatureStepHighlight() {}, clearRunningFeatureStepHighlight() {},
+        sendRunArtifactsStateToWebview() { frames.push(provider.buildRunArtifactsState()); },
+        startFeatureStepTracker() {}, pollFeatureStepTracker: async () => {}, stopFeatureStepTracker() {}
+    });
+    assert.equal((await provider.compiledFeatureArtifacts({ fsPath: filePath })).length, 1);
+    const stop = provider.trackVanessaPartialRun(filePath, session);
+    assert.equal(frames.at(-1).own.runStatus, 'running');
+    assert.equal(frames.at(-1).own.blocksControls, true);
+    assert.equal(frames.at(-1).own.canWatchLiveLog, false);
+    assert.equal(frames.at(-1).other.runStatus, 'idle');
+    emit({ progress: { completed: 32, total: 1600 } });
+    assert.equal(provider.buildRunArtifactsState().own.progressCurrentLine, 32);
+    emit({ currentLineNumber: 33 });
+    emit({ currentLineNumber: 75 }, 1);
+    emit({ filePath: standalone.featurePath, currentLineNumber: 55 });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(frames.at(-1).own.progressCurrentLine, 32, 'keep step counts when a line arrives after MCP progress');
+    assert.equal(frames.at(-1).own.progressTotalLines, 1600);
+    emit({ status: 'stopped' });
+    await stop(false);
+    assert.equal(frames.at(-1).own.runStatus, 'idle');
+    assert.equal(listeners.size, 0);
+
+    const finish = provider.trackVanessaPartialRun(filePath, session);
+    emit({ currentLineNumber: 33 });
+    emit({ currentLineNumber: 34, progress: { completed: 33, total: 500 } });
+    assert.equal(provider.buildRunArtifactsState().own.progressCurrentLine, 34);
+    assert.equal(provider.buildRunArtifactsState().own.progressTotalLines, 1600);
+    emit({ status: 'passed' });
+    await finish(true);
+    assert.equal(frames.at(-1).own.runStatus, 'idle');
+    const fail = provider.trackVanessaPartialRun(standalone.featurePath, session, '/manager.log');
+    assert.equal(frames.at(-1).other.canWatchLiveLog, true);
+    assert.equal(frames.at(-1).other.runStatus, 'running');
+    emit({ filePath: standalone.featurePath, status: 'failed' });
+    await fail(false);
+    assert.equal(frames.at(-1).other.runStatus, 'failed');
+    assert.equal(listeners.size, 0);
+});
+
 test('Run from YAML Properties restores disk artifacts before launching after a restart', async () => {
     const root = { fsPath: path.resolve("/workspace") };
     const Provider = loadPhaseSwitcherProvider(root);
@@ -317,11 +558,13 @@ test('managed full launch reuses normal infobase preparation and keeps the autho
             librarycatalogs: ['#SourcesPath/common'], TestClient: { datatestclients: [{ Name: 'OwnClient' }] } };
         fs.writeFileSync(json, JSON.stringify(authored));
         let provisioned = 0; let prepared = 0; let command: string[] = []; let runtime: unknown;
+        const warnings: string[] = [];
         let appliedLanguage: string | undefined;
         const Provider = loadPhaseSwitcherProvider({ fsPath: root }, {
             vscode: { EventEmitter: class {}, ProgressLocation: { Notification: 1 }, Uri: { file: (file: string) => ({ toString: () => localFileUri(file) }) }, workspace: { workspaceFolders: [{ uri: { fsPath: root } }],
                 getConfiguration: () => ({ get: (key: string) => key === 'runVanessa.interfaceLanguage' ? 'en' : epf }) },
-                window: { withProgress: async (_options: unknown, work: () => Promise<unknown>) => work() } },
+                window: { withProgress: async (_options: unknown, work: () => Promise<unknown>) => work(),
+                    showWarningMessage: async (message: string) => { warnings.push(message); } } },
             './oneCPlatform.js': { resolveOneCPlatformForLaunch: async () => ({ clientExePath: platform }), resolveOneCDesignerExePath: () => platform },
             './sharedStartupPlatform.js': { resolveSharedStartupPlatform: async () => ({ clientExePath: platform }) },
             './startupInfobase.js': {
@@ -365,6 +608,15 @@ test('managed full launch reuses normal infobase preparation and keeps the autho
         assert.equal(command[command.indexOf('/Execute') + 1], requestedVanessa);
         assert.deepEqual(runtime, { ...authored, librarycatalogs: ['#SourcesPath/common', requestedLibrary], ExecuteScenarios: false, CloseSystemOnComplete: false });
         assert.deepEqual(JSON.parse(fs.readFileSync(json, 'utf8')), authored);
+        const docs = path.join(path.dirname(requestedVanessa), 'docs');
+        provider.checkProjectLibraries = undefined;
+        fs.mkdirSync(docs);
+        fs.writeFileSync(path.join(docs, 'Changelog.md'), '## 1.2.043.23\n');
+        const old = await provider.runScenarioInVanessaBuiltIn('Own', 'feature', feature, { scenarioKey: 'own', featurePath: feature, jsonPath: json }, { mcpPort: 9878 });
+        assert.equal(old, 'aborted');
+        assert.match(warnings[0], /predates/u);
+        assert.equal(prepared, 1);
+        assert.equal(provisioned, 1);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

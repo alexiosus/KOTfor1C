@@ -8,8 +8,13 @@ interface ExecutionPaint {
     readonly detail?: string;
     readonly hoverMessage?: vscode.MarkdownString | vscode.MarkdownString[];
     readonly hoverPriority?: number;
+    readonly confirmedCurrent?: boolean;
 }
-const priority = { skipped: -1, passed: 0, unknown: 1, stopped: 2, running: 3, failed: 4 };
+const priority = { skipped: -1, passed: 0, unknown: 1, stopped: 2, running: 3, failed: 5 };
+function paintPriority(line: ExecutionPaint): number {
+    // The log records step starts. A live result for this visit can precede the next log line.
+    return line.confirmedCurrent && (line.status === 'passed' || line.status === 'stopped') ? 4 : priority[line.status];
+}
 const sources = new WeakMap<vscode.TextEditor, Map<VanessaExecutionHighlighter, readonly ExecutionPaint[]>>();
 let styles: Map<ExecutionPaint['status'], vscode.TextEditorDecorationType> | undefined;
 let owners = 0;
@@ -24,6 +29,14 @@ export class VanessaExecutionHighlighter implements vscode.Disposable {
         if (styles) { return; }
         styles = new Map();
         for (const status of ['running', 'passed', 'failed', 'stopped', 'unknown'] as const) {
+            if (status === 'stopped') {
+                const marker = new vscode.ThemeColor('editorWarning.foreground');
+                styles.set(status, vscode.window.createTextEditorDecorationType({ isWholeLine: true,
+                    borderColor: marker, borderStyle: 'solid', borderWidth: '0 0 0 3px',
+                    overviewRulerColor: marker, overviewRulerLane: vscode.OverviewRulerLane.Center,
+                    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed }));
+                continue;
+            }
             const background = status === 'failed' ? 'rgba(255, 0, 0, 0.18)' : new vscode.ThemeColor(status === 'passed' ? 'diffEditor.insertedTextBackground' : 'editor.wordHighlightStrongBackground');
             styles.set(status, vscode.window.createTextEditorDecorationType({ isWholeLine: true, backgroundColor: background,
                 borderColor: new vscode.ThemeColor(status === 'failed' ? 'editorError.border' : status === 'passed' ? 'diffEditor.insertedTextBorder' : 'editor.wordHighlightStrongBorder'),
@@ -50,7 +63,7 @@ export class VanessaExecutionHighlighter implements vscode.Disposable {
                 const hover = new vscode.MarkdownString(); hover.appendText([line.label, line.detail].filter(Boolean).join('\n\n'));
                 const hovers = line.hoverMessage ? [line.hoverMessage].flat() : line.label || line.detail ? [hover] : [];
                 const hoverPriority = line.hoverPriority ?? (line.hoverMessage ? 1 : 0);
-                if (!previous || priority[line.status] > priority[previous.line.status]) {
+                if (!previous || paintPriority(line) > paintPriority(previous.line)) {
                     selected.set(line.range.start.line, { line, hovers, hoverPriority });
                 } else if (line.status === previous.line.status) {
                     if (hoverPriority > previous.hoverPriority) { previous.hovers = hovers; previous.hoverPriority = hoverPriority; }

@@ -71,7 +71,10 @@ export function prepareVanessaYamlTrial(source: VanessaFeatureDocument, definiti
         throw new Error('The Vanessa step catalog is unavailable. Check the configured Vanessa version and refresh its step catalog before trying a step.');
     }
     const resolution = resolveProjectInvocation(definitions, step, lines.slice(1).some(line => /^\s*(?:"""|```)/u.test(line)));
-    if (resolution.kind !== 'unique' || resolution.match.definition.kind !== 'builtInStep') {
+    const definition = resolution.kind === 'unique' ? resolution.match.definition : undefined;
+    if (resolution.kind !== 'unique' || !(definition?.kind === 'builtInStep' ||
+        definition?.kind === 'exportScenario' && definition.definitionLocation?.uri.startsWith('file:') ||
+        definition?.kind === 'userStep' && definition.userStepLibrary?.status === 'ready')) {
         throw new Error('This is not a uniquely resolved ordinary Vanessa step. Compile nested, exported or user-defined calls first.');
     }
     const argumentText = [...resolution.match.arguments.map(argument => argument.value), ...lines.slice(1).filter(text => !/^\s*(?:"""|```)/u.test(text))];

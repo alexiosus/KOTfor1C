@@ -1,6 +1,39 @@
 import type { VanessaControlSession } from './vanessaControlSession';
-import type { VanessaSettingsReply } from './vanessaControlSettings';
-import { supportsVanessaVariableValue, validVanessaVariableName, type VanessaRuntimeVariable, type VanessaVariableValue } from './vanessaControlVariables';
+import { VanessaControlBusyError, withVanessaCommand } from './vanessaControlLease';
+import type { VanessaRuntimeSettings, VanessaSettingsReply } from './vanessaControlSettings';
+import { supportsVanessaVariableValue, validVanessaVariableName, type VanessaRuntimeVariable, type VanessaRuntimeVariables, type VanessaVariableValue } from './vanessaControlVariables';
+
+export function withVanessaSettings<T>(session: VanessaControlSession, current: () => boolean,
+    work: (settings: VanessaRuntimeSettings) => Promise<T>): Promise<T> {
+    return withVanessaCommand(session, current, () => session.withSettingsControl(work, current));
+}
+
+export function withVanessaGlobals<T>(session: VanessaControlSession, current: () => boolean,
+    work: (variables: VanessaRuntimeVariables) => Promise<T>): Promise<T> {
+    return withVanessaCommand(session, current, () => session.withVariableControl(work, current));
+}
+
+class VanessaSettingsChangedError extends Error {
+    constructor() { super('Vanessa settings changed. Refresh them and try again.'); }
+}
+
+export function vanessaSettingsFailureMessage(error: unknown): string {
+    if (error instanceof VanessaSettingsChangedError || error instanceof VanessaControlBusyError) { return error.message; }
+    return 'The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.';
+}
+
+/** Recheck the preview under the same lock as the write. Keep expected_revision on the MCP request too. */
+export async function withConfirmedVanessaSettings<T>(session: VanessaControlSession, current: () => boolean, revision: number,
+    work: (settings: VanessaRuntimeSettings, before: VanessaSettingsReply) => Promise<T>): Promise<T> {
+    const result = await withVanessaSettings(session, current, async settings => {
+        const before = await settings.list();
+        if (!before.ok || before.errors.length || !before.items) { throw new Error('Unconfirmed Vanessa settings response.'); }
+        if (before.revision !== revision || !current()) { return; }
+        return { value: await work(settings, before) };
+    });
+    if (!result) { throw new VanessaSettingsChangedError(); }
+    return result.value;
+}
 
 const globalSectionKeys = new Set(['globalvars', 'глобальныепеременные', 'globalvariables', 'global_vars']);
 
@@ -72,7 +105,7 @@ export async function previewVanessaGlobals(session: VanessaControlSession, glob
         return false;
     });
     if (!supported.length) { return { review: { ...review, skipped }, updates: [] }; }
-    const baseline = await session.withVariableControl(async variables => globalValues(await variables.list()), current).catch(() => undefined);
+    const baseline = await withVanessaGlobals(session, current, async variables => globalValues(await variables.list())).catch(() => undefined);
     if (!baseline) { return { review: { ...review, skipped, unavailable: 'unconfirmed' }, updates: [] }; }
     // Matching text can describe values of different types in a typed session.
     const typedWrites = types?.some(type => type !== 'string');
@@ -87,7 +120,7 @@ export async function previewVanessaGlobals(session: VanessaControlSession, glob
 export async function applyVanessaGlobals(session: VanessaControlSession, plan: VanessaGlobalsPlan, current: () => boolean):
     Promise<{ review: VanessaGlobalsReview; ok: boolean }> {
     const changed: string[] = [];
-    const ok = await session.withVariableControl(async variables => {
+    const ok = await withVanessaGlobals(session, current, async variables => {
         const baseline = globalValues(await variables.list());
         if (plan.updates.some(row => row.expected !== baseline.get(row.name.toLocaleLowerCase()))) { return false; }
         for (const { name, value, expected, needsWrite } of plan.updates) {
@@ -96,6 +129,6 @@ export async function applyVanessaGlobals(session: VanessaControlSession, plan: 
             changed.push(name);
         }
         return true;
-    }, current).catch(() => false);
+    }).catch(() => false);
     return { ok, review: { ...plan.review, changed, unchanged: ok ? plan.review.unchanged : [] } };
 }

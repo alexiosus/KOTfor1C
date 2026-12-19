@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { VanessaControlSession } from '../src/vanessaControlSession';
+import { VanessaControlBusyError, withVanessaCommand } from '../src/vanessaControlLease';
 import { VanessaAuthoringError } from '../src/vanessaControlAuthoring';
 import type { VanessaControlTransport } from '../src/vanessaControlTransport';
 import { createProjectDefinitionView } from '../src/projectDefinition';
@@ -736,6 +737,10 @@ test(`external VA progress only highlights confirmed steps in the matching saved
     phase = 'finished'; await session.refreshState(); await session.refreshState();
     const expected = !modern ? [3, 4] : variant === 'fast' ? [3] : [];
     assert.deepEqual(session.snapshot.execution?.steps ?? [], expected.map(lineNumber => ({ lineNumber, status: 'passed' })));
+    if (modern && variant !== 'dirty editor') {
+        assert.equal(session.snapshot.execution?.runId, 'external');
+        assert.equal(session.snapshot.execution?.status, variant === 'fast' ? 'passed' : 'unknown');
+    }
     assert.equal(session.executionMatchesSource(file, source), variant !== 'dirty editor');
     assert.equal(session.executionMatchesSource(file, source + '# changed locally'), false);
     assert.equal(resultReads, variant === 'dirty editor' ? 0 : variant === 'legacy transition' ? 2 : 1);
@@ -747,6 +752,38 @@ test('continue requires a freshly confirmed breakpoint stop, never a detached, f
     const session = new VanessaControlSession();
     await session.attach(fake(), 'http://localhost:9876');
     await assert.rejects(session.run('resume', 'C:\\own.feature', 4), /confirmed breakpoint/u);
+});
+
+test('editor actions wait for a local variable read but cannot outlive the source or attachment', async () => {
+    for (const change of ['none', 'source', 'reconnect'] as const) {
+        const pending = deferred<{ content: Array<{ type: 'text'; text: string }> }>();
+        const wire = fake(async name => name === 'manage_variables' ? pending.promise : state());
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        const read = session.withVariableControl(variables => variables.list());
+        let current = true;
+        let entries = 0;
+        const command = withVanessaCommand(session, () => current, async () => { entries++; });
+        assert.equal(entries, 0);
+        if (change === 'source') { current = false; }
+        if (change === 'reconnect') { await session.attach(fake(), 'http://localhost:9999'); }
+        pending.resolve({ content: [{ type: 'text', text: '# Переменные контекста\n\n## Контекст ($var$)\n- `X` = 1\n\n## Сохраняемый контекст ($$var$$)' }] });
+        if (change === 'reconnect') { await assert.rejects(read); } else { await read; }
+        if (change === 'none') { await command; } else { await assert.rejects(command, /changed/u); }
+        assert.equal(entries, change === 'none' ? 1 : 0);
+        await session.detach();
+    }
+});
+
+test('editor actions do not queue behind an active run or replay a started operation', async () => {
+    const session = { snapshot: { generation: 1, status: 'ready' as const, runActive: true }, busy: true };
+    let entries = 0;
+    const command = () => withVanessaCommand(session, () => true, async () => { entries++; throw new VanessaControlBusyError(); });
+    await assert.rejects(command(), /busy/u);
+    assert.equal(entries, 0);
+    session.snapshot.runActive = session.busy = false;
+    await assert.rejects(command(), /busy/u);
+    assert.equal(entries, 1);
 });
 
 test('runtime variables use the session lock, exclude values from shared state and reject old-session results', async () => {
@@ -911,6 +948,9 @@ test(`${mode} keeps its run active after a passed step and a failed state poll`,
     try {
         reply={content:[{type:'text',text:state(true).content[0].text.replace('status: Running','status: Success')}]};
         await session.refreshState();assert.ok(session.snapshot.execution?.steps?.some(step=>step.status==='passed'));
+        reply = state(true);
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.steps?.some(step => step.lineNumber === 12), false, 're-entering a step clears its old result');
         failPoll=true;await assert.rejects(session.refreshState(),/Could not read Vanessa state/u);
         assert.equal(session.snapshot.status,'unknown');
         assert.equal(session.snapshot.runActive,true,'the first passed step and lost status do not finish the run');
@@ -947,7 +987,7 @@ test('external running state blocks local execution and all lines must be positi
 test('a failed initial state request clears capabilities and observations after disposing the connection', async () => {
     const wire = fake(async () => { throw new Error('offline'); });
     const session = new VanessaControlSession();
-    await assert.rejects(session.attach(wire, 'http://localhost:9876'));
+    await assert.rejects(session.attach(wire, 'http://localhost:9876'), /get_vanessa_automation_state, failed/u);
     assert.equal(wire.closes, 1);
     assert.equal(session.snapshot.capabilities, undefined);
     assert.equal(session.snapshot.observed, undefined);
@@ -990,6 +1030,230 @@ test('failed and stopped steps require matching remote file and line, never an u
     await session.run('oneStep', 'C:\\Tests\\sales.feature', 12);
     assert.equal(session.snapshot.execution?.status, 'failed');
 });
+
+test('Stop while preparing a feature cancels locally and the next run starts exactly once', async () => {
+    const preparing = deferred<void>();
+    const file = 'C:\\Tests\\sales.feature';
+    const source = 'Feature: purchases\nScenario: first\n    And Delay 1';
+    const session = new VanessaControlSession();
+    const resolver = session.useResultSourceResolver(async (_file, _text, signal) => {
+        preparing.resolve();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return undefined;
+    });
+    const wire = fake(async name => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 3\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') { return { content: [{ type: 'text', text: '## Result of script execution: all scripts executed successfully\n\nScript name: first\nScenario execution result: Success' }] }; }
+        return state();
+    });
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', file, 3, source);
+    await preparing.promise;
+    await session.stop();
+    await running;
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.snapshot.status, 'ready');
+    assert.equal(session.snapshot.runActive, false);
+    assert.equal(session.failure, undefined);
+    assert.equal(wire.calls.includes('stop_scenario'), false);
+    assert.equal(wire.calls.includes('run_scenario'), false);
+    resolver.dispose();
+    await session.run('runFromLine', file, 3, source);
+    assert.equal(session.snapshot.execution?.status, 'passed');
+    assert.equal(wire.calls.filter(name => name === 'run_scenario').length, 1);
+    await session.detach();
+});
+
+test('Stop during the initial results read keeps the lock until the read settles and skips execution', async () => {
+    const pending = deferred<ReturnType<typeof state>>();
+    const started = deferred<void>();
+    const wire = fake(async name => {
+        if (name === 'get_test_results') { started.resolve(); return pending.promise; }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', 'C:\\Tests\\sales.feature', 20);
+    await started.promise;
+    await session.stop();
+    assert.equal(session.snapshot.status, 'stopping');
+    assert.equal(session.busy, true);
+    pending.resolve(state());
+    await running;
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.busy, false);
+    assert.ok(!wire.calls.some(name => name === 'run_scenario' || name === 'stop_scenario'));
+    await session.detach();
+});
+
+test('only an explicit cancellation of the outstanding run plus idle confirms a user stop', async () => {
+    for (const kind of ['stopped', 'other error', 'no stop'] as const) {
+        const done = deferred<void>(); const started = deferred<void>();
+        const wire = fake(async name => {
+            if (name === 'run_scenario') {
+                started.resolve(); await done.promise;
+                return { isError: true, content: [{ type: 'text', text: kind === 'other error' ? 'ACTION_FAILED: Unexpected error'
+                    : 'ACTION_FAILED: Выполнение остановлено пользователем. Активное окно: example' }] };
+            }
+            return state();
+        });
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        const running = session.run('runFromLine', 'C:\\Tests\\sales.feature', 12);
+        await started.promise;
+        if (kind !== 'no stop') { await session.stop(); }
+        done.resolve();
+        if (kind === 'stopped') {
+            await running;
+            assert.equal(session.snapshot.execution?.status, 'stopped');
+            assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 12, status: 'stopped' }]);
+            assert.equal(session.failure, undefined);
+        } else { await assert.rejects(running, /ACTION_FAILED/u); }
+        assert.equal(session.snapshot.runActive, false);
+        await session.detach();
+    }
+});
+
+for (const variant of ['last step', 'edited library', 'return to caller'] as const) {
+test('VA .54 confirms an exported step only from all children of the unchanged library: ' + variant, async () => {
+    const file = 'C:\\Tests\\draft.feature';
+    const resume = variant === 'return to caller';
+    const source = '# language: en\nFeature: Draft\nScenario: Try steps\n    And Delay 0\n    Then "Cash registers" window is opened and ready for input \n' +
+        (resume ? '    And Later\n' : '');
+    let library = '# language: en\n@ExportScenarios\nFeature: Library\n\n\n\n\n\nScenario: "WindowName" window is opened and ready for input\n\n' +
+        '    Then "WindowName" window is opened\n    And Delay "0.3"\n';
+    const definitions = createProjectDefinitionView('exports', parseExportScenarios(library, {
+        sourceUri: 'file:///KOT/library.feature', workspaceFolderUri: 'file:///KOT', profileId: '', libraryRootUri: 'file:///KOT', sourceLabel: 'Library', defaultLanguage: 'en'
+    }).definitions);
+    const last = { lineNumber: 12, name: 'And Delay "0.3"', status: 'success' };
+    const later = { lineNumber: 6, name: 'And Later', status: 'success' };
+    const started = deferred<void>(); const finish = deferred<void>();
+    let ran = false; let running = false; let returned = false; let stale = false;
+    const json = (data: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1',
+        runId: ran ? 'own' : '', ok: true, isRunning: running, ...data }) }] });
+    const wire = fake(async name => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 4\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') {
+            ran = true;
+            if (variant === 'edited library') { library += '\n    And More\n'; }
+            if (resume) { running = true; started.resolve(); await finish.promise; running = false; }
+            return capturedReply('run-passed.live.ru.md');
+        }
+        if (name === 'get_vanessa_automation_state') {
+            const current = stale ? { name: 'And Delay 0', lineNumber: 4, status: 'running' } : returned ? later : last;
+            return json(ran ? { currentFeature: { fullPath: file }, currentStep: { ...current, status: running ? 'running' : current.status } } : {});
+        }
+        if (name === 'get_test_results') {
+            return json(ran ? { featurePath: file, isComplete: !running, status: running ? 'running' : 'success', scenarioName: 'Try steps',
+                steps: [{ lineNumber: 4, name: 'And Delay 0', status: 'success' },
+                    { lineNumber: 11, name: 'Then "Cash registers" window is opened', status: 'success' }, last,
+                    ...(returned && !running ? [later] : [])] } : { ok: false, isComplete: false });
+        }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    session.useResultSourceResolver(async (_file, text) => prepareVanessaResultSources(text, definitions, async () => library));
+    await session.attach(wire, 'http://localhost:9876');
+    const run = session.run('runFromLine', file, 4, source);
+    if (resume) {
+        await started.promise;
+        stale = true;
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 4);
+        const call = session.logExportCall(file, 11, 'Then "Cash registers" window is opened');
+        assert.equal(call?.lineNumber, 5);
+        session.followRunLog(file, call!.lineNumber!, new Set([4]));
+        assert.equal(session.snapshot.execution?.currentLineNumber, 5);
+        assert.ok(!session.snapshot.execution?.steps?.length);
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 5, 'a late poll cannot repaint the first line');
+        assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 4, status: 'passed' }]);
+        stale = false;
+        returned = true;
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 6);
+        assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 4, status: 'passed' }, { lineNumber: 5, status: 'passed' }]);
+        finish.resolve();
+    }
+    await run;
+    assert.equal(session.snapshot.execution?.status, 'passed');
+    assert.equal(session.snapshot.execution?.currentLineNumber, resume ? 6 : 5);
+    const expected = resume ? [4, 5, 6] : variant === 'edited library' ? [4] : [4, 5];
+    assert.deepEqual(session.snapshot.execution?.steps, expected.map(lineNumber => ({ lineNumber, status: 'passed' })));
+    await session.detach();
+});
+}
+
+for (const variant of ['during wait', 'only after stop', 'foreign run', 'Vanessa button', 'Vanessa cancellation reply'] as const) {
+test(`run from line 5 retains only confirmed earlier steps when VA .54 stops on line 7: ${variant}`, async () => {
+    const file = 'C:\\Tests\\draft.feature';
+    const source = '# language: en\nFeature: Draft\nScenario: Try steps\n    And Delay 0\n    And First\n    And Second\n    And Wait for window\n    And Later\n';
+    const started = deferred<void>();
+    const cancelled = deferred<void>();
+    let phase: 'ready' | 'running' | 'stopped' = 'ready';
+    const json = (data: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', vaVersion: 'ver 1.2.043.54',
+        runId: phase === 'ready' ? '' : 'current', ok: true, isRunning: phase === 'running', ...data }) }] });
+    const wire = fake(async (name, _args, signal) => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 5\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') {
+            phase = 'running'; started.resolve();
+            if (variant === 'Vanessa cancellation reply') {
+                await cancelled.promise;
+                return { isError: true, content: [{ type: 'text', text: 'ACTION_FAILED: Выполнение остановлено пользователем.' }] };
+            }
+            return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
+        }
+        if (name === 'stop_scenario') { phase = 'stopped'; }
+        if (name === 'get_vanessa_automation_state') {
+            return json(phase === 'ready' ? {} : { currentFeature: { fullPath: file },
+                currentStep: { lineNumber: 7, status: phase === 'running' ? 'running' : variant === 'Vanessa cancellation reply' ? 'pending' : 'broken' } });
+        }
+        if (name === 'get_test_results') {
+            if (phase === 'ready') { return json({ ok: false, reason: 'no_results', isComplete: false }); }
+            return json({ runId: variant === 'foreign run' ? 'other' : 'current', featurePath: file, isComplete: false,
+                steps: [{ lineNumber: 4, name: 'And Delay 0', status: 'success' }, { lineNumber: 5, name: 'And First', status: 'success' },
+                    { lineNumber: 6, name: 'And Second', status: 'success' },
+                    { lineNumber: 7, name: 'And Wait for window', status: phase === 'running' ? 'running' : 'broken' },
+                    { lineNumber: 8, name: 'And Different source', status: 'success' }] });
+        }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', file, 5, source);
+    await started.promise;
+    const passed = variant === 'foreign run' ? [] : [{ lineNumber: 5, status: 'passed' }, { lineNumber: 6, status: 'passed' }];
+    if (variant === 'Vanessa button' || variant === 'Vanessa cancellation reply') {
+        await session.refreshState();
+        assert.deepEqual(session.snapshot.execution?.steps ?? [], [], 'no intermediate results before stopping in Vanessa');
+    } else if (variant !== 'only after stop') {
+        await session.refreshState(); await session.refreshState(); await session.refreshState();
+        assert.equal(wire.calls.filter(call => call === 'get_test_results').length, 2, 'one baseline and one read for the waiting step');
+        assert.deepEqual(session.snapshot.execution?.steps ?? [], passed);
+        assert.equal(session.snapshot.execution?.status, 'running');
+    }
+    if (variant === 'Vanessa button' || variant === 'Vanessa cancellation reply') {
+        phase = 'stopped';
+        if (variant === 'Vanessa cancellation reply') { cancelled.resolve(); }
+        else { await session.refreshState(); }
+        assert.equal(wire.calls.includes('stop_scenario'), false);
+    } else {
+        await session.stop();
+        await session.refreshState();
+    }
+    await running;
+    assert.deepEqual(session.snapshot.execution?.steps, [...passed, { lineNumber: 7, status: 'stopped' }]);
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.snapshot.runActive, false);
+    assert.equal(session.snapshot.execution?.currentLineNumber, 7);
+    await session.detach();
+});
+}
 
 test('confirmed idle Broken after Stop cancels only the pending run request and releases its lock', async () => {
     const session = new VanessaControlSession();
@@ -1042,8 +1306,9 @@ test(`a rejected .47 ${mode} cannot adopt a previous failure with the same runId
 }
 }
 
-for (const mismatch of ['none', 'fresh', 'unobserved', 'old run', 'other results', 'other feature'] as const) {
+for (const mismatch of ['none', 'fresh', 'unobserved', 'old run', 'other results', 'other feature', 'user stop', 'Vanessa stop'] as const) {
 test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, async () => {
+    const cancelledByUser = mismatch === 'user stop' || mismatch === 'Vanessa stop';
     const file = 'C:\\Tests\\own.feature';
     const json = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', ...data }) }] });
     let running = false; let started = false; let runId = 'owned'; let resultRunId = 'owned'; let observedFile = file;
@@ -1061,7 +1326,8 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
         if (name === 'get_test_results') {
             if (!started) { return json({ ok: false, runId: mismatch === 'fresh' ? '' : 'previous', isRunning: false }); }
             return json({ ok: true, runId: resultRunId, isRunning: false, isComplete: true, status: 'failed', featurePath: file,
-                failedStep: { lineNumber: 8 }, steps: [{ lineNumber: 8, status: 'failed' }], error: { message: 'Hidden control' } });
+                failedStep: { lineNumber: 8 }, steps: [{ lineNumber: 8, status: 'failed' }],
+                error: { message: cancelledByUser ? 'Выполнение остановлено пользователем.' : 'Hidden control' } });
         }
         return { content: [] };
     });
@@ -1072,17 +1338,19 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
     if (mismatch !== 'unobserved') { running = true; await session.refreshState(); }
     if (mismatch === 'other results') { resultRunId = 'foreign'; }
     if (mismatch === 'other feature') { observedFile = 'C:\\Tests\\foreign.feature'; }
+    if (mismatch === 'user stop') { await session.stop(); }
     running = false; await session.refreshState();
-    assert.equal(runSignal?.aborted, mismatch === 'none' || mismatch === 'fresh');
-    if (mismatch !== 'none' && mismatch !== 'fresh') {
+    const confirmed = mismatch === 'none' || mismatch === 'fresh' || cancelledByUser;
+    assert.equal(runSignal?.aborted, confirmed);
+    if (!confirmed) {
         assert.equal(session.snapshot.runActive, true, 'unrelated evidence must not release the pending run');
         runId = resultRunId = 'owned'; observedFile = file;
         running = true; await session.refreshState(); running = false; await session.refreshState();
     }
     await executing;
-    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.snapshot.execution?.status, cancelledByUser ? 'stopped' : 'failed');
     assert.equal(session.snapshot.execution?.currentLineNumber, 8);
-    assert.equal(session.failure?.message, 'Hidden control');
+    assert.equal(session.failure?.message, cancelledByUser ? undefined : 'Hidden control');
     assert.equal(session.snapshot.runActive, false);
     assert.equal(session.snapshot.status, 'ready');
     await session.withTestClientControl(async () => undefined);

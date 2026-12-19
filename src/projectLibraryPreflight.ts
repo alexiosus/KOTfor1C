@@ -1,13 +1,7 @@
 import * as vscode from 'vscode';
-import * as path from 'node:path';
 import { kotWindow } from './kotInteraction';
-import type { JsonValue } from './vanessaLaunchJson';
 import { collectLibraryRequirements, findUnavailableLibraries, type LibrarySource } from './projectLibraryRequirements';
-import { resolveVanessaLibraryCatalogs } from './projectLibraryRoots';
-import { launchLibraryCatalogs } from './standaloneFeatureLaunch';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
-import type { VanessaControlSession } from './vanessaControlSession';
-import type { VanessaManagedRunSettings } from './vanessaControlManagedRun';
 
 const ui = kotWindow?.(vscode.window) ?? vscode.window;
 
@@ -31,39 +25,10 @@ export function createProjectLibraryPreflight(resolver: ProjectDefinitionResolve
             missing.binaries.length ? vscode.l10n.t('Custom steps with no up-to-date EPF: {0}', missing.binaries.join(', ')) : ''].filter(Boolean);
         if (!details.length) { return true; }
         const proceed = vscode.l10n.t('Continue anyway');
-        const cancel = vscode.l10n.t('Cancel');
         const register = vscode.l10n.t('Add missing library folders');
         const choice = configuration.add && missing.folders.length ? [register] : [];
-        const selected = await ui.showWarningMessage(details.join('\n'), { modal: true }, proceed, ...choice, cancel);
+        const selected = await ui.showWarningMessage(details.join('\n'), { modal: true }, proceed, ...choice);
         if (selected === register && configuration.add) { return configuration.add(missing.folders); }
         return selected === proceed;
     };
 }
-
-export async function checkLiveProjectLibraries(check: CheckProjectLibraries, session: VanessaControlSession, source: LibrarySource,
-    configured?: VanessaManagedRunSettings): Promise<boolean> {
-    const generation = session.snapshot.generation;
-    const current = () => session.snapshot.generation === generation;
-    const resource = vscode.Uri.parse(source.uri);
-    const base = vscode.workspace.getWorkspaceFolder(resource)?.uri.fsPath ?? path.dirname(resource.fsPath);
-    return await check([source], async () => {
-        const snapshot = session.snapshot.capabilities?.settingsRead?.supported
-            ? await session.withSettingsControl(settings => settings.get('КаталогиБиблиотек'), current).catch(() => undefined) : undefined;
-        const item = snapshot?.ok ? snapshot.item ?? snapshot.items?.[0] : undefined;
-        if (!item || item.current_present === false) {
-            const catalogs = configured && launchLibraryCatalogs(JSON.parse(configured.parameters) as JsonValue);
-            return { roots: catalogs && configured ? resolveVanessaLibraryCatalogs(catalogs.owner[catalogs.key], configured.basePath) : undefined };
-        }
-        let value: JsonValue = item.current;
-        try { value = JSON.parse(item.current) as JsonValue; } catch { /* Older responses can report a path list. */ }
-        const roots = resolveVanessaLibraryCatalogs(value, base);
-        const add = item.settable && session.snapshot.capabilities?.settingsWrite?.supported && Array.isArray(value)
-            ? async (folders: readonly string[]) => {
-                const result = await session.withSettingsControl(settings => settings.set(item.key, JSON.stringify([...value, ...folders]), snapshot!.revision, item.current), current);
-                if (!result.ok) { throw new Error(vscode.l10n.t('Vanessa did not confirm the library folder update.')); }
-                return current();
-            } : undefined;
-        return { roots, add };
-    }) && current();
-}
-

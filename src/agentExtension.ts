@@ -377,7 +377,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                         if (key !== last) { last = key; events = events.then(() => event('progress', { ...execution, steps: undefined })).catch(() => undefined); }
                     });
                     const abort = () => { if (agentRunning) { void session.stop().catch(() => undefined); } }; signal.addEventListener('abort', abort, { once: true });
-                    const finishTracking = provider.trackVanessaFeatureRun(filePath, dependencies.runLog());
+                    const finishTracking = provider.trackVanessaFeatureRun(filePath, dependencies.runLog(), session);
                     let passed = false;
                     try {
                         await event('source_snapshot', { feature: { path: filePath, text }, sources: inputs });

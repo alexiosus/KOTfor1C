@@ -1,4 +1,5 @@
 {
+  "config.vanessaControl.libraryMode.description": "Library folders for the current Vanessa session. ask prompts before adding, auto adds trusted workspace folders to a local session, warn only warns.",
   "ext.displayName": "KOT for 1C",
   "ext.description": "Keep On Testing: a QA workspace for 1C projects",
   "config.generalTitle": "General settings",
@@ -64,7 +65,7 @@
   "config.runVanessa.commandTemplate.markdownDescription": "Optional command template used by the run icon in Test Manager.\n\nAvailable placeholders:\n- `${scenarioName}` / `${scenarioNameQuoted}`\n- `${featurePath}` / `${featurePathQuoted}`\n- `${jsonPath}` / `${jsonPathQuoted}`\n- `${workspaceRoot}` / `${workspaceRootQuoted}`\n\nIf empty, the extension uses built-in Vanessa launch logic (1C + vanessa-automation.epf + StartFeaturePlayer).",
   "config.runVanessa.liveLogRefreshSeconds.description": "Live run log refresh interval in seconds for running scenarios.",
   "config.runVanessa.autoDetectMinStartupUpdates.description": "Minimum number of fresh run-log updates required at startup before the background Vanessa auto-detection attaches tracking.",
-  "config.runVanessa.autoDetectInactivityTimeoutSeconds.description": "How many seconds the auto-detected Vanessa run may stay without log updates before tracking is removed as inactive.",
+  "config.runVanessa.autoDetectInactivityTimeoutSeconds.description": "Seconds without log updates before automatic tracking pauses. The next log entry resumes tracking from the saved position.",
   "config.formExplorer.snapshotPath.description": "Path to the universal Form Explorer snapshot JSON file produced by the bridge session. Absolute or relative to workspace root.",
   "config.formExplorer.configurationSourceDirectory.description": "Path to the 1C configuration source directory used for static Form Explorer enrichment and source mapping. Absolute or relative to workspace root.",
   "config.formExplorer.generatedArtifactsDirectory.description": "Directory for generated Form Explorer artifacts such as snapshot sidecars, bridge files and static index. Absolute or relative to workspace root.",
@@ -137,7 +138,6 @@
   "cmd.relationships.highlight.checked.title": "✓ Highlight related scenarios",
   "cmd.relationships.filter.title": "Show only related scenarios",
   "cmd.relationships.filter.checked.title": "✓ Show only related scenarios",
-  "submenu.testManager.filters": "Filters",
   "cmd.testManagerStatusFilter.all.title": "All tests",
   "cmd.testManagerStatusFilter.all.checked.title": "✓ All tests",
   "cmd.testManagerStatusFilter.built.title": "Built tests",

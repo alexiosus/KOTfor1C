@@ -194,12 +194,17 @@ test('Test Manager creation actions use the native view title menu', () => {
     const phaseCommands = actions
         .filter(action => action.when === 'view == kotTestToolkit.phaseSwitcherView')
         .map(action => action.command);
-    assert.ok(phaseCommands.includes('kotTestToolkit.showCreateScenarioMenu'));
+    assert.deepEqual(phaseCommands.slice(0, 2), ['kotTestToolkit.showCreateScenarioMenu', 'kotTestToolkit.newTemporaryScenario']);
     const commandContributions = packageManifest.contributes.commands as Array<{
         command: string;
         category?: string;
     }>;
     for (const command of phaseCommands) {
+        // This shared editor action keeps its command palette category.
+        if (command === 'kotTestToolkit.newTemporaryScenario') {
+            assert.equal(commandContributions.find(candidate => candidate.command === command)?.category, '%cmd.category%');
+            continue;
+        }
         assert.equal(
             commandContributions.find(candidate => candidate.command === command)?.category,
             undefined,

@@ -1,5 +1,6 @@
 import { kotWorkspace } from './kotInteraction';
 import * as vscode from 'vscode';
+import { applyDiagnosticSnapshot, updateDocumentDiagnostics } from './diagnosticUpdates';
 import { projectedProjectScenario } from './projectLibraryIntegration';
 import { collectCompilerParameterReferences, getCompilerScenarioBody, scanCompilerLines, stepHasDocString, validateCompilerBlocks, parseCompilerParameterBinding, type CompilerParameterBinding } from './scenarioCompilerSyntax';
 import * as path from 'path';
@@ -250,7 +251,7 @@ function parseDefinedScenarioParameters(documentText: string): Set<string> {
     const nameRegex = /^\s*Имя:\s*"([^"]+)"/gm;
     let nameMatch: RegExpExecArray | null;
     while ((nameMatch = nameRegex.exec(match[1])) !== null) {
-        names.add(nameMatch[1]);
+        names.add(nameMatch[1].toLowerCase());
     }
     return names;
 }
@@ -608,6 +609,22 @@ function looksLikePotentialGherkinStep(content: string): boolean {
     return false;
 }
 
+function hasUnclosedDoubleQuote(text: string): boolean {
+    let quote = '';
+    for (let index = 0; index < text.length; index++) {
+        const char = text[index];
+        if (char === '\\') { index++; continue; }
+        if (quote) {
+            if (char === quote) {
+                if (text[index + 1] === quote) { index++; } else { quote = ''; }
+            }
+        } else if (char === '"' || (char === "'" && !/[\p{L}\p{N}]/u.test(text[index - 1] ?? ''))) {
+            quote = char;
+        }
+    }
+    return quote === '"';
+}
+
 function isQuotedValue(value: string): boolean {
     const trimmed = value.trim();
     if (trimmed.length < 2) {
@@ -738,6 +755,8 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
     private readonly subscriptions: vscode.Disposable[] = [];
     private readonly validationTimers = new Map<string, NodeJS.Timeout>();
     private readonly relatedValidationTimers = new Map<string, NodeJS.Timeout>();
+    private readonly runningValidations = new Map<string, symbol>();
+    private catalogGeneration = 0;
     private readonly rawDiagnosticsByUri = new Map<string, {
         uri: vscode.Uri;
         diagnostics: readonly vscode.Diagnostic[];
@@ -799,15 +818,22 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
                 this.republishDiagnostics();
                 this.rebuildDuplicateScenarioCodeDiagnosticsFromCache();
             }),
-            this.phaseSwitcherProvider.onDidUpdateScenarioCatalog(() => {
+            this.phaseSwitcherProvider.onDidUpdateScenarioCatalog(catalog => {
                 this.resetDependencyGraph();
+                if (!catalog) {
+                    // A refresh temporarily invalidates the catalog. Keep the last complete result.
+                    this.cancelPendingValidations();
+                    if (!vscode.workspace.workspaceFolders?.length) { this.duplicateCodeDiagnostics.clear(); }
+                    return;
+                }
                 this.rebuildDuplicateScenarioCodeDiagnosticsFromCache();
                 const activeDocument = vscode.window.activeTextEditor?.document;
                 if (activeDocument) {
                     this.scheduleValidation(activeDocument, 150, CHANGE_VALIDATION_OPTIONS);
                 }
             }),
-            this.definitionResolver.onDidChangeView(() => {
+            this.definitionResolver.onDidChangeView(event => {
+                if (event.reason === 'scenario') { return; }
                 const activeDocument = vscode.window.activeTextEditor?.document;
                 if (activeDocument) {
                     this.scheduleValidation(activeDocument, 150, CHANGE_VALIDATION_OPTIONS);
@@ -837,8 +863,9 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         await this.workspaceScanPromise;
     }
 
-    public dispose(): void {
-        this.disposed = true;
+    private cancelPendingValidations(): void {
+        this.catalogGeneration++;
+        this.runningValidations.clear();
         for (const timer of this.validationTimers.values()) {
             clearTimeout(timer);
         }
@@ -847,6 +874,11 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             clearTimeout(timer);
         }
         this.relatedValidationTimers.clear();
+    }
+
+    public dispose(): void {
+        this.disposed = true;
+        this.cancelPendingValidations();
         this.rawDiagnosticsByUri.clear();
         this.resetDependencyGraph();
         this.diagnostics.dispose();
@@ -1069,8 +1101,8 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
                 }
 
                 const expectedParams = new Set(scenarioInfo.parameters.map(param => param.trim()).filter(Boolean));
-                const actualParams = new Set(callBlock.parameters.map(param => param.name));
-                const missingParams = Array.from(expectedParams).filter(param => !actualParams.has(param));
+                const actualParams = new Set(callBlock.parameters.map(param => param.name.toLowerCase()));
+                const missingParams = Array.from(expectedParams).filter(param => !actualParams.has(param.toLowerCase()));
                 if (missingParams.length === 0) {
                     continue;
                 }
@@ -1138,6 +1170,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             if (script) { this.scheduleValidation(script, delayMs, options); }
         }
         const key = document.uri.toString();
+        this.runningValidations.delete(key);
         const existing = this.validationTimers.get(key);
         if (existing) {
             clearTimeout(existing);
@@ -1214,26 +1247,26 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
 
     private publishDiagnostics(uri: vscode.Uri, diagnostics: readonly vscode.Diagnostic[], resourceUri = uri): void {
         this.rawDiagnosticsByUri.set(uri.toString(), { uri, diagnostics: [...diagnostics], resourceUri });
-        this.diagnostics.set(uri, this.filterIgnoredDiagnostics(resourceUri, diagnostics));
+        updateDocumentDiagnostics(this.diagnostics, uri, this.filterIgnoredDiagnostics(resourceUri, diagnostics));
     }
 
     private deleteDiagnostics(uri: vscode.Uri): void {
+        this.runningValidations.delete(uri.toString());
         this.rawDiagnosticsByUri.delete(uri.toString());
         this.diagnostics.delete(uri);
     }
 
     private republishDiagnostics(): void {
+        const entries: [vscode.Uri, vscode.Diagnostic[]][] = [];
         for (const { uri, diagnostics, resourceUri } of this.rawDiagnosticsByUri.values()) {
-            this.diagnostics.set(uri, this.filterIgnoredDiagnostics(resourceUri ?? uri, diagnostics));
+            entries.push([uri, this.filterIgnoredDiagnostics(resourceUri ?? uri, diagnostics)]);
         }
+        applyDiagnosticSnapshot(this.diagnostics, entries);
     }
 
     private rebuildDuplicateScenarioCodeDiagnosticsFromCache(): void {
         const catalog = this.phaseSwitcherProvider.getScenarioCatalog();
-        this.duplicateCodeDiagnostics.clear();
-        if (!catalog || catalog.all.length === 0) {
-            return;
-        }
+        if (!catalog) { return; }
 
         const scenariosByCode = new Map<string, TestInfo[]>();
         for (const testInfo of catalog.all) {
@@ -1287,12 +1320,9 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             }
         }
 
-        for (const { uri, diagnostics } of diagnosticsByUri.values()) {
-            const visibleDiagnostics = this.filterIgnoredDiagnostics(uri, diagnostics);
-            if (visibleDiagnostics.length > 0) {
-                this.duplicateCodeDiagnostics.set(uri, visibleDiagnostics);
-            }
-        }
+        applyDiagnosticSnapshot(this.duplicateCodeDiagnostics, [...diagnosticsByUri.values()].map(
+            ({ uri, diagnostics }) => [uri, this.filterIgnoredDiagnostics(uri, diagnostics)]
+        ));
     }
 
     private resetDependencyGraph(): void {
@@ -1413,11 +1443,14 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         sourceDocument: vscode.TextDocument,
         options: ValidationOptions = RELATED_VALIDATION_OPTIONS
     ): Promise<void> {
+        const generation = this.catalogGeneration;
         const relatedUris = this.getRelatedScenarioUris(sourceDocument, LOCAL_DEPENDENCY_SCAN_MAX_FILES);
         for (let index = 0; index < relatedUris.length; index++) {
             const uri = relatedUris[index];
             try {
                 const document = await vscode.workspace.openTextDocument(uri);
+                if (this.disposed || generation !== this.catalogGeneration) { return; }
+                if (this.runningValidations.has(uri.toString()) || this.validationTimers.has(uri.toString())) { continue; }
                 await this.validateDocument(
                     document,
                     options,
@@ -1434,8 +1467,9 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
     }
 
     private async runWorkspaceDiagnosticsScan(refreshCache: boolean): Promise<void> {
+        const generation = this.catalogGeneration;
         const workspaceScenarioUris = await this.getWorkspaceScenarioUris(refreshCache);
-        if (workspaceScenarioUris.length === 0) {
+        if (this.disposed || generation !== this.catalogGeneration || workspaceScenarioUris.length === 0) {
             return;
         }
 
@@ -1450,6 +1484,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             const uri = workspaceScenarioUris[index];
             try {
                 const document = await vscode.workspace.openTextDocument(uri);
+                if (this.disposed || generation !== this.catalogGeneration) { return; }
                 await this.validateDocument(
                     document,
                     GLOBAL_VALIDATION_OPTIONS,
@@ -1560,7 +1595,23 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
     private async validateDocument(
         document: vscode.TextDocument,
         options: ValidationOptions = FULL_VALIDATION_OPTIONS,
-        shouldCancel: () => boolean = () => false,
+        cancelled: () => boolean = () => false
+    ): Promise<void> {
+        const key = document.uri.toString();
+        const run = Symbol();
+        this.runningValidations.set(key, run);
+        const shouldCancel = () => this.disposed || document.isClosed || this.runningValidations.get(key) !== run || cancelled();
+        try {
+            await this.validateDocumentContent(document, options, shouldCancel);
+        } finally {
+            if (this.runningValidations.get(key) === run) { this.runningValidations.delete(key); }
+        }
+    }
+
+    private async validateDocumentContent(
+        document: vscode.TextDocument,
+        options: ValidationOptions,
+        shouldCancel: () => boolean,
         native?: { metadata: string; syntaxDiagnostics: readonly vscode.Diagnostic[] }
     ): Promise<void> {
         // Review snapshots have no project metadata for a native scen.feature fragment.
@@ -1595,7 +1646,6 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             this.publishDiagnostics(document.uri, diagnostics);
             return;
         }
-        if (diagnostics.length > 0) { this.publishDiagnostics(document.uri, diagnostics); }
 
         const documentText = native?.metadata ?? document.getText();
         const configuredLanguage = getScenarioLanguageForDocument(document);
@@ -1612,7 +1662,11 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         try {
             definitionView = await this.getValidationDefinitionView(document.uri, shouldCancel);
         } catch (error) {
+            if (shouldCancel()) { return; }
             console.error('[ScenarioDiagnostics] Failed to load project definitions for validation:', error);
+            if (diagnostics.length && !this.rawDiagnosticsByUri.has(document.uri.toString())) {
+                this.publishDiagnostics(document.uri, diagnostics);
+            }
             return;
         }
         if (shouldCancel()) {
@@ -1647,8 +1701,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             const text = document.lineAt(line).text;
             if (compilerLines[line - bodyRange.startLine].kind !== 'code') { continue; }
 
-            const quotes = text.match(/(?<!\\)"/g);
-            if (quotes && quotes.length % 2 !== 0) {
+            if (hasUnclosedDoubleQuote(text)) {
                 diagnostics.push(createDiagnostic(document, line, this.messages.unmatchedQuote, vscode.DiagnosticSeverity.Error, CODE_UNCLOSED_QUOTE));
             }
         }
@@ -1782,10 +1835,11 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             const expectedParams = new Set((scenarioInfo?.parameters
                 ?? (definitionResolution.kind === 'unique' ? definitionResolution.match.definition.parameters.map(item => item.name) : []))
                 .map(item => item.trim()).filter(Boolean));
-            const actualParams = new Set(block.parameters.map(param => param.name));
+            const expectedKeys = new Set(Array.from(expectedParams, name => name.toLowerCase()));
+            const actualParams = new Set(block.parameters.map(param => param.name.toLowerCase()));
 
             for (const param of block.parameters) {
-                if (!expectedParams.has(param.name)) {
+                if (!expectedKeys.has(param.name.toLowerCase())) {
                     diagnostics.push(createDiagnostic(
                         document,
                         param.line,
@@ -1809,7 +1863,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
 
             if (expectedParams.size > 0) {
                 const missing = Array.from(expectedParams).filter(paramName => {
-                    if (actualParams.has(paramName)) { return false; }
+                    if (actualParams.has(paramName.toLowerCase())) { return false; }
                     const definitionParameter = definitionResolution.kind === 'unique'
                         ? definitionResolution.match.definition.parameters.find(parameter => parameter.name === paramName) : undefined;
                     return !isMultilineScalarDefault(scenarioInfo?.parameterDefaults?.[paramName] ?? definitionParameter?.defaultValue,
@@ -1927,7 +1981,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
 
         const usedParams = parseUsedParametersFromScenarioText(document, bodyRange);
         const definedParams = parseDefinedScenarioParameters(documentText);
-        const missingDefinedParams = Array.from(usedParams).filter(name => !definedParams.has(name));
+        const missingDefinedParams = Array.from(usedParams).filter(name => !definedParams.has(name.toLowerCase()));
         if (missingDefinedParams.length > 0) {
             const line = Math.max(0, bodyRange.startLine - 1);
             diagnostics.push(createDiagnostic(
@@ -1994,7 +2048,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
             });
 
         if (nativeMetadata) {
-            await this.validateDocument(document, options, shouldCancel, { metadata: nativeMetadata.text, syntaxDiagnostics: diagnostics });
+            await this.validateDocumentContent(document, options, shouldCancel, { metadata: nativeMetadata.text, syntaxDiagnostics: diagnostics });
             return;
         }
 
@@ -2009,6 +2063,7 @@ export class ScenarioDiagnosticsProvider implements vscode.CodeActionProvider, v
         try {
             definitionView = await this.getValidationDefinitionView(document.uri, shouldCancel);
         } catch (error) {
+            if (shouldCancel()) { return; }
             console.error('[ScenarioDiagnostics] Failed to load project definitions for Feature validation:', error);
             return;
         }

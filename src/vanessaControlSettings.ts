@@ -13,6 +13,7 @@ export interface VanessaSettingsReply {
     readonly errors: readonly unknown[]; readonly warnings: readonly unknown[]; readonly out_of_scope: readonly unknown[];
     readonly ignored: readonly unknown[]; readonly changed: readonly unknown[]; readonly applied: readonly unknown[];
     readonly dry_run?: boolean;
+    readonly reset_keys?: readonly unknown[]; readonly would_apply?: readonly unknown[];
 }
 export function parseVanessaSettings(reply: unknown): VanessaSettingsReply {
     const data: unknown = JSON.parse(vanessaFormReplyText(reply));

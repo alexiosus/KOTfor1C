@@ -116,6 +116,15 @@ export class ScenarioRelationshipIndex {
         );
     }
 
+    public getDirectCallers(key: string): TestInfo[] {
+        const callers: TestInfo[] = [];
+        for (const callerKey of this.incomingByKey.get(key) ?? []) {
+            const caller = this.scenariosByKey.get(callerKey);
+            if (caller && caller.kind !== 'process') { callers.push(caller); }
+        }
+        return callers;
+    }
+
     public project(currentScenarioKeys: readonly string[]): ScenarioRelationshipProjection {
         const currentKeys = [...new Set(currentScenarioKeys)]
             .filter(key => this.scenariosByKey.has(key))

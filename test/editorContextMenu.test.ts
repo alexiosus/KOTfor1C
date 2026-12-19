@@ -72,14 +72,16 @@ test('translation is available in the KOT submenu for the current line or select
     }
 });
 
-test('editor context opens the create picker and every editor title offers a temporary scenario', () => {
+test('the editor keeps its create picker and the temporary scenario button belongs only to Test Manager', () => {
     const menus = manifest.contributes.menus;
     assert.ok(menus['kotTestToolkit.editorContext'].some((entry: any) => entry.command === 'kotTestToolkit.editorMenu.showCreateScenarioMenu'));
     assert.equal(menus['kotTestToolkit.editorContext.create'], undefined);
-    const action = menus['editor/title'].find((entry: any) => entry.command === 'kotTestToolkit.newTemporaryScenario');
-    assert.ok(action);
-    assert.equal(action.when, undefined);
-    assert.equal(manifest.contributes.commands.find((entry: any) => entry.command === action.command).icon, '$(gist)');
+    const command = 'kotTestToolkit.newTemporaryScenario';
+    assert.ok(!menus['editor/title'].some((entry: any) => entry.command === command));
+    assert.deepEqual(menus['view/title'].filter((entry: any) => entry.command === command), [
+        { command, when: 'view == kotTestToolkit.phaseSwitcherView', group: 'navigation@2' }
+    ]);
+    assert.equal(manifest.contributes.commands.find((entry: any) => entry.command === command).icon, '$(gist)');
 });
 
 test('editor aliases use the shared dispatcher and point to contributed commands', () => {

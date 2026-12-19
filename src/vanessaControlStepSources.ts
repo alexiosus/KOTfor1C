@@ -3,25 +3,44 @@ import { parseExportScenarios } from './exportScenarioParser';
 import { extractExportScenarioQuotedValues } from './exportScenarioCreator';
 import { scanFeatureStructure } from './featureEditorActions';
 import { resolveProjectInvocation } from './projectDefinitionMatcher';
-import type { ProjectDefinitionView } from './projectDefinition';
+import { createProjectDefinitionView, type ProjectDefinitionView } from './projectDefinition';
 import { scanCompilerLines } from './scenarioCompilerSyntax';
 import type { VanessaResultSourceMap, VanessaResultStepSource } from './vanessaControlStepResults';
 
 /** Capture saved export bodies, without changing the feature sent to Vanessa. */
 export async function prepareVanessaResultSources(source: string, definitions: ProjectDefinitionView,
-    readText: (uri: string) => Promise<string>): Promise<VanessaResultSourceMap | undefined> {
-    if (!definitions.all.some(definition => definition.kind === 'exportScenario')) { return undefined; }
+    readText: (uri: string) => Promise<string>, signal?: AbortSignal): Promise<VanessaResultSourceMap | undefined> {
+    const exports = definitions.all.filter(item => item.kind === 'exportScenario');
+    if (signal?.aborted || !exports.length) { return undefined; }
     const files = new Map<string, Promise<string>>();
     const read = (uri: string) => {
         let pending = files.get(uri);
         if (!pending) { pending = readText(uri); files.set(uri, pending); }
         return pending;
     };
-    let expanded = false; let remaining = 10_000;
-    const expand = async (text: string, seen: ReadonlySet<string>): Promise<readonly string[] | undefined> => {
-        if (--remaining < 0) { return undefined; }
-        const resolution = resolveProjectInvocation(definitions, text);
-        if (resolution.kind !== 'unique' || resolution.match.definition.kind !== 'exportScenario') { return [text]; }
+    // Only library expansion consumes the recursion budget. A long compiled feature
+    // may have tens of thousands of ordinary steps before its first export.
+    const exportView = exports.length === definitions.all.length ? definitions : createProjectDefinitionView('exports', exports);
+    let expanded = false; let remaining = 10_000; let processed = 0;
+    type Leaf = Omit<VanessaResultStepSource, 'lineNumber'>;
+    const calls = new Map<string, readonly Leaf[]>();
+    const expand = async (text: string, seen: ReadonlySet<string>, origin?: Leaf['origin']): Promise<readonly Leaf[] | undefined> => {
+        if (signal?.aborted || (origin && --remaining < 0)) { return undefined; }
+        // A long sequence of cached lookups otherwise starves the editor's Stop command.
+        if (signal && ++processed % 64 === 0) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            if (signal.aborted) { return undefined; }
+        }
+        const cached = !origin && calls.get(text);
+        if (cached) {
+            if (cached.length > remaining) { return undefined; }
+            remaining -= cached.length;
+            return cached;
+        }
+        const candidate = resolveProjectInvocation(exportView, text);
+        if (candidate.kind !== 'unique') { return [origin ? { text, origin } : { text }]; }
+        const resolution = exportView === definitions ? candidate : resolveProjectInvocation(definitions, text);
+        if (resolution.kind !== 'unique' || resolution.match.definition.kind !== 'exportScenario') { return [origin ? { text, origin } : { text }]; }
         const { definition, arguments: arguments_ } = resolution.match;
         const location = definition.definitionLocation;
         if (!location || seen.has(definition.id) || seen.size >= 16 || definition.parameters.some(parameter => parameter.source !== 'quoted')) { return undefined; }
@@ -43,25 +62,28 @@ export async function prepareVanessaResultSources(source: string, definitions: P
             const children = collectGherkinExecutableLines({ text: prefix + body, uri: location.uri, language: parsed.language });
             if (!children.length || children.some(child => child.text.startsWith('*'))) { return undefined; }
             const next = new Set(seen); next.add(definition.id);
-            const result: string[] = [];
+            const result: Leaf[] = [];
+            const offset = section.line.number + 1 - (prefix.split('\n').length - 1);
             for (const child of children) {
                 let substituted = child.text;
                 for (const value of [...extractExportScenarioQuotedValues(child.text)].reverse()) {
                     const argument = arguments_.find(item => item.parameter.name === value.value);
                     if (argument) { substituted = substituted.slice(0, value.start) + argument.value + substituted.slice(value.end); }
                 }
-                const leaves = await expand(substituted, next);
+                const leaves = await expand(substituted, next, { uri: location.uri, lineNumber: offset + child.lineNumber });
                 if (!leaves) { return undefined; }
                 result.push(...leaves);
             }
             expanded = true;
+            if (!origin) { calls.set(text, result); }
             return result;
         } catch { return undefined; }
     };
     const steps: VanessaResultStepSource[] = [];
     for (const line of collectGherkinExecutableLines({ text: source, uri: 'file:///runtime.feature', language: 'en' })) {
         const leaves = await expand(line.text, new Set());
-        for (const text of leaves ?? [line.text]) { steps.push({ lineNumber: line.lineNumber, text }); }
+        if (signal?.aborted) { return undefined; }
+        for (const leaf of leaves ?? [{ text: line.text }]) { steps.push({ lineNumber: line.lineNumber, ...leaf }); }
     }
     if (!expanded) { return undefined; }
     return { steps, isCurrent: async () => {

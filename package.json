@@ -9,7 +9,7 @@
   },
   "license": "MIT",
   "repository": "https://github.com/alexiosus/KOTfor1C",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "engines": {
     "vscode": "^1.106.0"
   },
@@ -683,6 +683,13 @@
             "maximum": 3600,
             "description": "%config.runVanessa.autoDetectInactivityTimeoutSeconds.description%",
             "order": 7
+          },
+          "kotTestToolkit.vanessaControl.libraryMode": {
+            "type": "string",
+            "enum": ["ask", "auto", "warn"],
+            "default": "ask",
+            "scope": "machine",
+            "description": "%config.vanessaControl.libraryMode.description%"
           },
           "kotTestToolkit.vanessaControl.autoAttach": {
             "type": "boolean",
@@ -1977,16 +1984,6 @@
         "icon": "$(settings)"
       },
       {
-        "id": "kotTestToolkit.testManager.relationships",
-        "label": "%submenu.testManager.filters%",
-        "icon": "$(filter)"
-      },
-      {
-        "id": "kotTestToolkit.testManager.relationshipsActive",
-        "label": "%submenu.testManager.filters%",
-        "icon": "$(filter-filled)"
-      },
-      {
         "id": "kotTestToolkit.stepLibrary.relationships",
         "label": "%cmd.configureScenarioRelationships.title%",
         "icon": "$(filter)"
@@ -2078,13 +2075,8 @@
           "group": "navigation@1"
         },
         {
-          "submenu": "kotTestToolkit.testManager.relationships",
-          "when": "view == kotTestToolkit.phaseSwitcherView && !kotTestToolkit.testManagerFiltersActive",
-          "group": "navigation@2"
-        },
-        {
-          "submenu": "kotTestToolkit.testManager.relationshipsActive",
-          "when": "view == kotTestToolkit.phaseSwitcherView && kotTestToolkit.testManagerFiltersActive",
+          "command": "kotTestToolkit.newTemporaryScenario",
+          "when": "view == kotTestToolkit.phaseSwitcherView",
           "group": "navigation@2"
         },
         {
@@ -2173,110 +2165,6 @@
         { "submenu": "kotTestToolkit.phaseSwitcher.create", "group": "2_tools@1" },
         { "submenu": "kotTestToolkit.phaseSwitcher.maintenance", "group": "2_tools@2" },
         { "submenu": "kotTestToolkit.phaseSwitcher.ai", "group": "2_tools@3" }
-      ],
-      "kotTestToolkit.testManager.relationships": [
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAll",
-          "when": "!kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAllChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuilt",
-          "when": "!kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuiltChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunning",
-          "when": "!kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunningChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlight",
-          "when": "!kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlightChecked",
-          "when": "kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilter",
-          "when": "!kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilterChecked",
-          "when": "kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        }
-      ],
-      "kotTestToolkit.testManager.relationshipsActive": [
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAll",
-          "when": "!kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAllChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuilt",
-          "when": "!kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuiltChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunning",
-          "when": "!kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunningChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlight",
-          "when": "!kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlightChecked",
-          "when": "kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilter",
-          "when": "!kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilterChecked",
-          "when": "kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        }
       ],
       "kotTestToolkit.stepLibrary.relationships": [
         {
@@ -2435,10 +2323,6 @@
           "command": "kotTestToolkit.openStepLibrary",
           "when": "resourceExtname == .yaml || resourceExtname == .feature",
           "group": "navigation@10"
-        },
-        {
-          "command": "kotTestToolkit.newTemporaryScenario",
-          "group": "navigation@11"
         },
         {
           "command": "kotTestToolkit.vanessaControl.recording.start",

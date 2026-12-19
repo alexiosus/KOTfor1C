@@ -1047,7 +1047,9 @@
         }
 
         const keyValue = keyInput.value.trim();
-        const defaultValue = getDefaultBuildParameterValue(keyValue);
+        const defaultValue = normalizeBuildKey(keyValue) === 'processfolder'
+            ? buildParameters.find(parameter => normalizeBuildKey(parameter.key) === 'scenariofolder')?.value ?? ''
+            : getDefaultBuildParameterValue(keyValue);
         const boolSelect = row.querySelector('.param-value-bool-select');
         const textInput = row.querySelector('.param-value');
 

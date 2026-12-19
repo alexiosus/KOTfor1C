@@ -20,7 +20,7 @@
 
 KOT помогает писать сценарии СППР и Vanessa Automation: подсказывает шаги и параметры, открывает вложенные вызовы, собирает тесты и связывает редактор с работающей Vanessa. Свойства теста, библиотека шагов, информационные базы и результаты доступны в одном рабочем пространстве.
 
-[Начать работу](docs/QUICK_START.md) · [Учебная мастерская](examples/kot-workshop/README.md) · [Все документы](#все-документы) · [Изменения 3.3.0](CHANGELOG.md) · [История проекта на Infostart](https://infostart.ru/1c/articles/2834110/)
+[Начать работу](docs/QUICK_START.md) · [Учебная мастерская](examples/kot-workshop/README.md) · [Все документы](#все-документы) · [Изменения 3.4.0](CHANGELOG.md#340) · [История проекта на Infostart](https://infostart.ru/1c/articles/2834110/)
 
 ![Редактор feature, Менеджер тестов и свойства в KOT](docs/assets/workspace.png)
 

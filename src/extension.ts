@@ -123,7 +123,8 @@ import { resolveProjectLibraryConfiguration } from './projectLibraryRoots';
 import { getCompilerBuildParameterValue } from './compilerBuildParameters';
 import { resolveWorkspaceOwnedPath } from './workspaceArtifactPath';
 import { projectPathList, standaloneFeatureRoot } from './projectTestPaths';
-import { createProjectLibraryPreflight, type CheckProjectLibraries } from './projectLibraryPreflight';
+import { createProjectLibraryPreflight } from './projectLibraryPreflight';
+import { LiveProjectLibraries, type CheckLiveLibraries } from './liveProjectLibraries';
 import { ProjectDefinitionResolver } from './projectDefinitionResolver';
 import {
     openProjectDefinitionHandler,
@@ -983,8 +984,8 @@ export async function activate(context: vscode.ExtensionContext) {
     );
     // --- Регистрация Провайдера для Webview (Test Manager) ---
     const phaseSwitcherProvider = new PhaseSwitcherProvider(context.extensionUri, context);
-    let libraryPreflight: CheckProjectLibraries | undefined;
-    const checkProjectLibraries: CheckProjectLibraries = (...args) => libraryPreflight?.(...args) ?? Promise.resolve(true);
+    let liveLibraries: LiveProjectLibraries | undefined;
+    const checkProjectLibraries: CheckLiveLibraries = (...args) => liveLibraries?.check(...args) ?? Promise.resolve(true);
     context.subscriptions.push(vscode.commands.registerCommand('kotTestToolkit.returnToRunningStep',
         (uri?: vscode.Uri) => phaseSwitcherProvider.returnToRunningFeatureStepAndRelock(uri)));
     const vanessaControl = registerVanessaControl(context, {
@@ -992,12 +993,15 @@ export async function activate(context: vscode.ExtensionContext) {
         autoLaunch: port => phaseSwitcherProvider.openVanessaManagedControl(port, true),
         managedRunLog: port => phaseSwitcherProvider.managedVanessaRunLog(port),
         attachedRunLog: endpoint => phaseSwitcherProvider.attachedVanessaRunLog(endpoint),
-        trackRun: (file, log) => phaseSwitcherProvider.trackVanessaFeatureRun(file, log),
+        trackRun: (file, log, partialSession) => partialSession
+            ? phaseSwitcherProvider.trackVanessaPartialRun(file, partialSession, log)
+            : phaseSwitcherProvider.trackVanessaFeatureRun(file, log, vanessaControlSession),
         checkProjectLibraries,
         canAutoStart: () => phaseSwitcherProvider.canAutoStartVanessaManagedControl()
     });
     kotWorkspacePanel.bindExecution(() => vanessaControl.ensureConnected(true));
     const vanessaControlSession = vanessaControl.session;
+    phaseSwitcherProvider.attachVanessaLogMonitor(vanessaControlSession, vanessaControl.runLogPath);
     const publishVanessaConnection = () => phaseSwitcherProvider.updateVanessaControlState({
         connected: !!vanessaControlSession.snapshot.capabilities && vanessaControlSession.snapshot.status !== 'unknown',
         busy: vanessaControlSession.snapshot.status === 'connecting'
@@ -1046,10 +1050,11 @@ export async function activate(context: vscode.ExtensionContext) {
         applyCompiledSettings: vanessaControl.applyCompiledSettings,
         prepareCompiledRunSettings: vanessaControl.prepareCompiledRunSettings
     };
+    const trackPartialRun = (file: string) => phaseSwitcherProvider.trackVanessaPartialRun(file, vanessaControlSession, vanessaControl.runLogPath());
     const vanessaYamlControl = createVanessaYamlControl(context, vanessaControlSession, () => phaseSwitcherProvider.loadVanessaYamlControlBuild(),
-        vanessaBreakpointMarkers, compiledVanessaSettings);
+        vanessaBreakpointMarkers, compiledVanessaSettings, checkProjectLibraries, trackPartialRun);
     registerVanessaControlCommands(context, vanessaControlSession, vanessaYamlControl, vanessaControl.ensureConnected,
-        file => phaseSwitcherProvider.trackVanessaFeatureRun(file, vanessaControl.runLogPath()),
+        trackPartialRun,
         (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries, compiledVanessaSettings);
     let compiledEditorRevision = 0;
     const updateCompiledEditorContext = async () => {
@@ -1094,9 +1099,35 @@ export async function activate(context: vscode.ExtensionContext) {
     let batchProcessingInProgress = false;
     let scenarioRepairCancellationSource: vscode.CancellationTokenSource | null = null;
     const scenarioPropertiesEditor = registerScenarioPropertiesEditor(context, {
+        findParameterCallers: async (source, from, to) => kotUi.withProgress({
+            location: vscode.ProgressLocation.Window, title: uiTranslator('Searching for calls that pass "{0}"', from)
+        }, async () => {
+            const { findParameterCallers, dirtyScenarioSources } = await import('./scenarioParameterRename.js');
+            const catalog = await phaseSwitcherProvider.ensureFreshScenarioCatalog();
+            const direct = relationshipService.getDirectCallerUris(source);
+            const folder = vscode.workspace.getWorkspaceFolder(source) ?? vscode.workspace.workspaceFolders?.[0];
+            const dirty = dirtyScenarioSources(vscode.workspace.textDocuments, catalog,
+                folder && resolveScenarioScanRootFsPath(folder.uri));
+            if (!direct.length && !dirty.length) { return { calls: 0, conflicts: 0, callers: [] }; }
+            const view = await projectDefinitionResolver.ensureReady(source);
+            const { resolveScenarioSourceUris } = await import('./spprScenarioFiles.js');
+            return findParameterCallers(source, from, to, view, direct, dirty, async uri => {
+                if (uri.scheme !== 'file' || /[\\/]kot-runtime[\\/]/iu.test(uri.fsPath)) { return undefined; }
+                if (path.basename(uri.fsPath) === 'meta.yaml') {
+                    const pair = await resolveScenarioSourceUris(uri);
+                    if (pair?.format === 'native') { return vscode.workspace.openTextDocument(pair.scriptUri); }
+                    if (catalog.byUri.has(uri.toString())) { throw new Error('Missing scenario script for ' + uri.fsPath); }
+                    return undefined;
+                }
+                if (!/\.ya?ml$/iu.test(uri.fsPath)) { return undefined; }
+                const caller = await vscode.workspace.openTextDocument(uri);
+                return isScenarioYamlFile(caller) ? caller : undefined;
+            });
+        }),
         renameScenario: (target, value, field) => phaseSwitcherProvider.renameScenarioTarget(target, value, field),
         onDisplayOrderChanged: () => phaseSwitcherProvider.refreshProjectLibraryMetadata()
     }, uiTranslator);
+    context.subscriptions.push(phaseSwitcherProvider.onDidChangeBuildState(active => scenarioPropertiesEditor.panel.setBuildInProgress(active)));
     const updateActiveScenarioContext = async (editor?: vscode.TextEditor) => {
         const document = editor?.document;
         const isScenario = !!(document && isScenarioYamlFile(document));
@@ -1188,16 +1219,17 @@ export async function activate(context: vscode.ExtensionContext) {
         scenarios: phaseSwitcherProvider,
         steps: stepCatalogService
     });
-    libraryPreflight = createProjectLibraryPreflight(projectDefinitionResolver);
-    phaseSwitcherProvider.checkProjectLibraries = libraryPreflight;
-    context.subscriptions.push(vanessaControlSession.useResultSourceResolver(async (filePath, text) => {
+    phaseSwitcherProvider.checkProjectLibraries = createProjectLibraryPreflight(projectDefinitionResolver);
+    liveLibraries = new LiveProjectLibraries(projectDefinitionResolver, vanessaControlSession);
+    context.subscriptions.push(liveLibraries);
+    context.subscriptions.push(vanessaControlSession.useResultSourceResolver(async (filePath, text, signal) => {
         const { prepareVanessaResultSources } = await import('./vanessaControlStepSources.js');
         const definitions = await projectDefinitionResolver.ensureReady(vscode.Uri.file(filePath));
         return prepareVanessaResultSources(text, definitions, async uri =>
-            Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.parse(uri))).toString('utf8'));
+            Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.parse(uri))).toString('utf8'), signal);
     }));
     const vanessaYamlTrials = registerVanessaYamlTrialCommand(context, vanessaControlSession, uri => projectDefinitionResolver.ensureReady(uri), vanessaControl.ensureConnected,
-        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()));
+        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries);
     const projectDefinitionReferenceService = createProjectDefinitionReferenceService(
         context,
         projectDefinitionResolver
@@ -1711,7 +1743,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.languages.registerCompletionItemProvider(
             completionAndHoverSelector,
             completionProvider,
-            ' ', '.', ',', ':', ';', '(', ')', '"', "'", '$', '!', '[', '@',
+            ' ', '.', ',', ':', ';', '(', ')', '"', "'", '$', '!', '[', '@', '#',
             // Добавляем буквы для триггера автодополнения
             'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
             'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',

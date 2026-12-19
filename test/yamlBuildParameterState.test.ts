@@ -340,6 +340,13 @@ test('model DB health refreshes on edits and file changes and ignores stale resp
     assert.ok(requests().at(-1)!.requestId > current.requestId);
 });
 
+test('resetting ProcessFolder uses the current scenario root', () => {
+    const editor = editorHarness([{ key: 'ScenarioFolder', value: 'tests/custom' }, { key: 'ProcessFolder', value: 'old' }],
+        [{ key: 'ScenarioFolder', fixed: true }, { key: 'ProcessFolder', fixed: true }]);
+    editor.dispatch('click', editor.row('ProcessFolder').querySelector('.reset-row-btn')!);
+    assert.equal(editor.row('ProcessFolder').querySelector('.param-value')!.value, 'tests/custom');
+});
+
 test('resetting ModelDBSettings refreshes health and its file watcher for the default path', () => {
     const editor = editorHarness([{ key: 'ModelDBSettings', value: 'custom.yaml' }], [{ key: 'ModelDBSettings', fixed: true }]);
     editor.runTimers();

@@ -198,10 +198,11 @@ function keywordItems(items: readonly vscode.CompletionItem[]): vscode.Completio
 }
 
 for (const kind of ['feature', 'export', 'yaml'] as const) {
-    test(`${kind} offers Vanessa branches and exception constructs on a blank scenario line`, async () => {
+    test(`${kind} omits branches and directives outside conditions on a blank scenario line`, async () => {
         const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', kind, '    ')));
         const labels = items.map(item => item.label);
-        for (const label of ['Else', 'ElseIf', 'Try', 'Except']) {
+        assert.ok(!labels.some(label => /^(?:#|Else|Иначе)/u.test(String(label))));
+        for (const label of ['Try', 'Except']) {
             assert.ok(labels.includes(label), `${label} should be offered`);
         }
         for (const label of ['EndIf', 'EndTry', 'EndDo', 'КонецЕсли', 'КонецПопытки', 'КонецЦикла']) {
@@ -215,7 +216,8 @@ for (const [prefix, expected] of [
     ['Ина', ['Иначе', 'ИначеЕсли']], ['Поп', ['Попытка']], ['Иск', ['Исключение']]
 ] as const) {
     test(`control completion filters the keyword prefix ${prefix} without adding a Gherkin step prefix`, async () => {
-        const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', 'feature', `\t\t${prefix}`)));
+        const opening = prefix === 'Ина' ? 'Если готово Тогда' : 'If ready Then';
+        const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', 'feature', `\t\t${opening}\n\t\t${prefix}`)));
         assert.deepEqual(Array.from(items, item => item.label).sort(), [...expected].sort());
         for (const item of items) {
             const value = typeof item.insertText === 'string' ? item.insertText : (item.insertText as SnippetString).value;
@@ -227,7 +229,7 @@ for (const [prefix, expected] of [
 }
 
 test('ElseIf inserts an editable condition and Then without disturbing the existing indentation', async () => {
-    const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', 'yaml', '        ElseI')));
+    const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', 'yaml', '        If ready Then\n        ElseI')));
     const item = items.find(candidate => candidate.label === 'ElseIf');
     assert.ok(item);
     assert.equal((item.insertText as SnippetString).value, 'ElseIf ${1:condition} Then');
@@ -235,19 +237,19 @@ test('ElseIf inserts an editable condition and Then without disturbing the exist
 });
 
 test('Russian control snippets keep their native spelling and editable condition', async () => {
-    const items = keywordItems(await complete(createProvider('ru'), withScenarioText('ru', 'yaml', '    ИначеЕ')));
+    const items = keywordItems(await complete(createProvider('ru'), withScenarioText('ru', 'yaml', '    Если готово Тогда\n    ИначеЕ')));
     assert.equal(items.length, 1);
     assert.equal(items[0].label, 'ИначеЕсли');
     assert.equal((items[0].insertText as SnippetString).value, 'ИначеЕсли ${1:условие} Тогда');
 });
 
 test('control completion replaces the entire partial word when the cursor is inside it', async () => {
-    const target = withScenarioText('en', 'feature', '        Else');
-    const items = keywordItems(await complete(createProvider('en'), target, { line: 3, character: 10 } as vscode.Position));
+    const target = withScenarioText('en', 'feature', '        If ready Then\n        Else');
+    const items = keywordItems(await complete(createProvider('en'), target, { line: 4, character: 10 } as vscode.Position));
     const item = items.find(candidate => candidate.label === 'Else');
     assert.ok(item);
     const range = item.range as unknown as { startCharacter: number; endCharacter: number };
-    const original = target.lineAt(3).text;
+    const original = target.lineAt(4).text;
     assert.equal(original.slice(0, range.startCharacter) + item.insertText + original.slice(range.endCharacter), '        Else');
 });
 
@@ -255,7 +257,9 @@ for (const kind of ['feature', 'yaml'] as const) {
     test(`${kind} infers scenario indentation when inserting a control keyword on an empty line`, async () => {
         const target = withScenarioText('en', kind, '        Given ready\n');
         const items = keywordItems(await complete(createProvider('en'), target));
-        assert.equal(items.find(item => item.label === 'Try')?.insertText, '        Try');
+        const insert = items.find(item => item.label === 'Try')?.insertText;
+        if (kind === 'feature') { assert.equal(insert, '        Try'); }
+        else { assert.equal((insert as SnippetString).value, '        Try\n            $1\n        Except\n            $0\n        EndTry'); }
     });
 
     test(`${kind} does not replace an existing step keyword when completion is invoked before it`, async () => {
@@ -291,13 +295,72 @@ test('YAML closing constructs complete their prefix and are absent from feature 
 
 test('YAML preprocessor completion uses Russian compiler directives and stays out of feature files', async () => {
     const items = keywordItems(await complete(createProvider('en'), withScenarioText('en', 'yaml', '    #')));
-    assert.deepEqual(Array.from(items, item => item.label).sort(), ['#Если', '#Иначе', '#ИначеЕсли', '#КонецЕсли']);
+    assert.deepEqual(Array.from(items, item => item.label).sort(), ['#Если', '#КонецЕсли']);
     const conditional = items.find(item => item.label === '#Если')!;
-    assert.equal((conditional.insertText as SnippetString).value, '#Если ${1:условие} Тогда');
+    assert.equal((conditional.insertText as SnippetString).value, '#Если ${1:условие} Тогда\n    $0\n#КонецЕсли');
     assert.equal(items.find(item => item.label === '#КонецЕсли')!.insertText, '#КонецЕсли');
     assert.equal(keywordItems(await complete(createProvider('en'), withScenarioText('en', 'feature', '    #И'))).some(item => String(item.label).startsWith('#')), false);
     assert.equal(keywordItems(await complete(createProvider('en'), withScenarioText('en', 'yaml', '    /*\n    #И'))).length, 0);
 });
+
+function branchLabels(items: vscode.CompletionItem[]): string[] {
+    return Array.from(keywordItems(items), item => String(item.label)).filter(label => /^#?(?:Else|Иначе)/u.test(label)).sort();
+}
+
+for (const kind of ['native', 'yaml', 'feature', 'export'] as const) {
+    function scenario(text: string): vscode.TextDocument {
+        if (kind !== 'native') { return withScenarioText('en', kind, text); }
+        const lines = text.split('\n');
+        return { ...document('en', 'feature'), fileName: '/repo/scen.feature',
+            uri: { fsPath: '/repo/scen.feature', toString: () => 'file:///repo/scen.feature' },
+            getText: () => text, lineCount: lines.length, lineAt: (index: number) => ({ text: lines[index] }) } as vscode.TextDocument;
+    }
+
+    test(`${kind} offers only branches matching the innermost condition and aligns them with its opening`, async () => {
+        const provider = createProvider('en');
+        const opening = '    If it is Web client Then\n        Если готово Тогда\n            ';
+        const items = await complete(provider, scenario(opening));
+        assert.deepEqual(branchLabels(items), ['Иначе', 'ИначеЕсли']);
+        assert.ok(!items.some(item => String(item.label).startsWith('#')));
+        const branch = items.find(item => item.label === 'ИначеЕсли')!;
+        assert.equal((branch.range as unknown as { startCharacter: number }).startCharacter, 0);
+        assert.equal((branch.insertText as SnippetString).value, '        ИначеЕсли ${1:условие} Тогда');
+        assert.deepEqual(branchLabels(await complete(provider, scenario(opening + 'El'))), []);
+        const closed = kind === 'native' || kind === 'yaml' ? '        КонецЕсли' : '        And next';
+        const outer = scenario(opening + 'И шаг\n' + closed + '\n    El');
+        assert.deepEqual(branchLabels(await complete(provider, outer)), ['Else', 'ElseIf']);
+    });
+
+    test(`${kind} suppresses duplicate Else and allows ElseIf before a later branch`, async () => {
+        const provider = createProvider('en');
+        const text = '    If ready Then\n    ElseIf pending Then\n        And step\n        ';
+        const target = scenario(text + '\n    Else\n        ');
+        assert.deepEqual(branchLabels(await complete(provider, target)), []);
+        const before = { line: target.lineCount - 3, character: 8 } as vscode.Position;
+        assert.deepEqual(branchLabels(await complete(provider, target, before)), ['ElseIf']);
+        assert.deepEqual(branchLabels(await complete(provider, scenario(text))), ['Else', 'ElseIf']);
+    });
+
+    if (kind === 'native' || kind === 'yaml') {
+        test(`${kind} gates preprocessor branches on # even in a nested English condition`, async () => {
+            const provider = createProvider('en');
+            const opening = '    If ready Then\n        #Если Истина Тогда\n            ';
+            const blank = await complete(provider, scenario(opening));
+            assert.ok(!blank.some(item => String(item.label).startsWith('#')));
+            assert.deepEqual(branchLabels(blank), []);
+            const items = await complete(provider, scenario(opening + '#'));
+            assert.deepEqual(branchLabels(items), ['#Иначе', '#ИначеЕсли']);
+            assert.ok(items.every(item => String(item.label).startsWith('#')));
+            const partial = await complete(provider, scenario(opening + '#иначее'));
+            assert.equal(partial.length, 1);
+            assert.equal((partial[0].insertText as SnippetString).value, '        #ИначеЕсли ${1:условие} Тогда');
+            assert.deepEqual(branchLabels(await complete(provider, scenario(opening + 'And step\n        #Иначе\n            #'))), []);
+            assert.deepEqual(branchLabels(await complete(provider, scenario(opening + 'And step\n        #КонецЕсли\n        '))), ['Else', 'ElseIf']);
+            const closed = scenario('    If ready Then\n    EndIf\n    """\n    If ignored Then\n    """\n    ');
+            assert.deepEqual(branchLabels(await complete(provider, closed)), []);
+        });
+    }
+}
 
 test('returned parameter completion uses the child parameter and saved variable aliases', async () => {
     const child: ProjectDefinition = {
@@ -593,6 +656,16 @@ test('native SPPR fragments offer compiler scenarios, exports and Vanessa steps 
     assert.ok(items.some(item => item.detail?.includes('built'))); assert.ok(items.some(item => item.detail?.includes('export')));
 });
 
+
+test('native SPPR completes Попытка with both branches and the compiler delimiter', async () => {
+    const line = '    Поп';
+    const target = { ...document('ru', 'feature'), fileName: '/repo/scen.feature',
+        uri: { fsPath: '/repo/scen.feature', toString: () => 'file:///repo/scen.feature' },
+        getText: () => line, lineCount: 1, lineAt: () => ({ text: line }) } as vscode.TextDocument;
+    const items = keywordItems(await complete(createProvider('ru'), target));
+    assert.equal((items.find(item => item.label === 'Попытка')?.insertText as SnippetString).value,
+        'Попытка\n    $1\nИсключение\n    $0\nКонецПопытки');
+});
 
 test('native SPPR bracket completions read parameter defaults from meta.yaml', async () => {
     const base = document('en', 'feature'); const line = 'And I use "[A';

@@ -1,5 +1,7 @@
 import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { request as httpRequest } from 'node:http';
+import { Readable } from 'node:stream';
 import { version as kotVersion } from '../package.json';
 import { normalizeVanessaControlEndpoint } from './vanessaControlProtocol';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
@@ -29,6 +31,39 @@ export interface VanessaControlHttpTransportOptions {
     readonly allowRemote?: boolean;
     readonly bearerToken?: string;
     readonly fetch?: typeof fetch;
+}
+
+// The extension host wraps global fetch. Keep the managed 1C loopback connection
+// independent from host-wide request queues and preserve the SDK's SSE streams.
+function localMcpFetch(endpoint: URL): typeof fetch {
+    return async (input, init) => {
+        if (String(input) !== endpoint.href || (init?.body !== undefined && init.body !== null && typeof init.body !== 'string')) {
+            throw new VanessaControlTransportError('failed');
+        }
+        const headers = new Headers(init?.headers);
+        if (typeof init?.body === 'string') { headers.set('content-length', String(Buffer.byteLength(init.body))); }
+        return new Promise<Response>((resolve, reject) => {
+            const request = httpRequest(endpoint, {
+                method: init?.method, headers: Object.fromEntries(headers), signal: init?.signal ?? undefined, agent: false
+            }, response => {
+                const status = response.statusCode ?? 0;
+                if (status < 200 || status > 599 || (status >= 300 && status < 400)) {
+                    response.destroy();
+                    reject(new VanessaControlTransportError('failed'));
+                    return;
+                }
+                const responseHeaders = new Headers();
+                for (let index = 0; index < response.rawHeaders.length; index += 2) {
+                    responseHeaders.append(response.rawHeaders[index], response.rawHeaders[index + 1]);
+                }
+                const empty = status === 204 || status === 205;
+                if (empty) { response.resume(); }
+                resolve(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: responseHeaders }));
+            });
+            request.on('error', reject);
+            request.end(init?.body);
+        });
+    };
 }
 
 /** One MCP connection. Session-level mutation serialization belongs above this transport. */
@@ -61,8 +96,10 @@ export class VanessaControlHttpTransport implements VanessaControlTransport {
             connection.lifetime.abort('disconnected');
             if (this.connection === connection) { this.connection = undefined; }
         };
-        const fetcher = this.options.fetch ?? globalThis.fetch;
-        const wire = new StreamableHTTPClientTransport(new URL(url), {
+        const endpointUrl = new URL(url);
+        const direct = endpointUrl.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(endpointUrl.hostname);
+        const fetcher = this.options.fetch ?? (direct ? localMcpFetch(endpointUrl) : globalThis.fetch);
+        const wire = new StreamableHTTPClientTransport(endpointUrl, {
             fetch: (input, init) => {
                 // Legacy MCP cancellation does not abort the SDK's per-POST HTTP stream.
                 // Scope requests only: shared GET and cancellation notifications stay alive.

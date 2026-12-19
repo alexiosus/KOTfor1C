@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { nativeInteraction } from './helpers/kotInteraction';
 import { createProjectDefinitionView, normalizeProjectDefinitionTemplate } from '../src/projectDefinition';
 import * as trial from '../src/vanessaControlYamlTrial';
+import * as lease from '../src/vanessaControlLease';
 import * as selections from '../src/vanessaControlSelection';
 import { nativeDocumentTextMatchesFileText } from '../src/scenarioNativeDocumentSnapshot';
 
@@ -48,6 +49,7 @@ test(`native SPPR trial command: ${outcome}`, async t => {
         if (name === './kotInteraction') { return nativeInteraction; }
         if (name === './gherkinLanguage') { return { getConfiguredScenarioLanguage: () => 'en' }; }
         if (name === './vanessaControlYamlTrial') { return trial; }
+        if (name === './vanessaControlLease') { return lease; }
         if (name === './vanessaControlSelection') { return selections; }
         if (name === './scenarioNativeDocumentSnapshot') { return { nativeDocumentTextMatchesFileText }; }
         if (name === './vanessaControlSession') { return { sameVanessaFeaturePath: (left: string, right: string) => left === right }; }

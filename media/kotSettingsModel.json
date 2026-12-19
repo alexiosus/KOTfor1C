@@ -669,6 +669,15 @@
       "labelEn": "Log inactivity timeout"
     },
     {
+      "key": "kotTestToolkit.vanessaControl.libraryMode",
+      "label": "Библиотеки текущего сеанса Vanessa",
+      "labelEn": "Current Vanessa session libraries",
+      "section": "vanessa",
+      "preferredScope": "user",
+      "optionLabels": ["Спросить перед добавлением", "Добавлять из доверенного проекта", "Только предупреждать"],
+      "optionLabelsEn": ["Ask before adding", "Add from trusted workspace", "Warn only"]
+    },
+    {
       "key": "kotTestToolkit.vanessaControl.autoAttach",
       "label": "Подключаться к найденному сеансу Vanessa",
       "section": "vanessa",

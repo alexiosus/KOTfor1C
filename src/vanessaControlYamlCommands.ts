@@ -7,6 +7,7 @@ import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnaps
 import { sameVanessaFeaturePath, type VanessaControlSession } from './vanessaControlSession';
 import type { VanessaFeatureDocument } from './vanessaControlFeature';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
+import { withVanessaCommand } from './vanessaControlLease';
 import type { VanessaBreakpointMarkers, VanessaGutterLocation } from './vanessaControlBreakpointMarkers';
 import type { CompiledSettingsCommands } from './vanessaControlCommands';
 
@@ -15,7 +16,9 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 /** Uses the existing session and compiler output. The native YAML editor remains the source of truth. */
 export function createVanessaYamlControl(context: vscode.ExtensionContext, session: VanessaControlSession,
     loadBuild: () => Promise<VanessaYamlBuild | undefined>, nativeMarkers?: VanessaBreakpointMarkers,
-    compiledSettings?: Pick<CompiledSettingsCommands, 'read' | 'prepareCompiledRunSettings'>): VanessaYamlControl {
+    compiledSettings?: Pick<CompiledSettingsCommands, 'read' | 'prepareCompiledRunSettings'>,
+    checkLibraries?: import('./liveProjectLibraries').CheckLiveLibraries,
+    trackRun?: (filePath: string) => (passed: boolean) => Promise<void>): VanessaYamlControl {
     const status = new VanessaExecutionHighlighter();
     const points = vscode.window.createTextEditorDecorationType({ gutterIconPath: context.asAbsolutePath('res/icons/VanessaBreakpoint.svg'), gutterIconSize: 'contain',
         rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed, overviewRulerColor: new vscode.ThemeColor('debugIcon.breakpointForeground'), overviewRulerLane: vscode.OverviewRulerLane.Left });
@@ -101,22 +104,27 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
                     source.line === target.source.line && (!compiled || compiled.isCurrent());
             };
             if (!isCurrent()) { throw new Error('The active YAML source or selection changed. Run the command again.'); }
+            const acquire = <T>(work: () => Promise<T>) => withVanessaCommand(session, isCurrent, work);
             selected = { target, generation }; mappedKey = ''; render();
             try {
                 if (mode === 'toggleBreakpoint') {
-                    const lines = await session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText);
+                    const lines = await acquire(() => session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText));
                     const owned = session.snapshot.breakpoints!.ownedLines; const line = target.location.lineNumber;
                     if (lines.includes(line) && !owned.includes(line)) {
                         void kotUi.showInformationMessage(vscode.l10n.t('This breakpoint was created in Vanessa. Remove it there; KOT preserves existing session breakpoints.'));
                     } else {
                         const keep = target.breakpointDesired ?? !owned.includes(line);
-                        await session.synchronizeBreakpoints(target.filePath, keep ? [...new Set([...owned, line])] : owned.filter(value => value !== line), isCurrent, target.featureText);
+                        await acquire(() => session.synchronizeBreakpoints(target.filePath, keep ? [...new Set([...owned, line])] : owned.filter(value => value !== line), isCurrent, target.featureText));
                     }
                     return { passed: false };
                 }
-                const preparation = compiled && await compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, target.filePath, editor?.viewColumn);
+                const preparation = compiled && await acquire(() =>
+                    compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, target.filePath, editor?.viewColumn));
                 offerRestore = preparation?.offerRestore;
                 if (preparation?.proceed === false) { return { passed: false }; }
+                if (checkLibraries && !await checkLibraries({ uri: vscode.Uri.file(target.filePath).toString(), text: target.featureText,
+                    mode, lineNumber: target.location.lineNumber, projectUri: target.source.uri }, isCurrent,
+                    preparation?.applied ? compiled?.settings : undefined)) { return { passed: false }; }
                 if (!isCurrent()) { throw new Error('The test artifact or Vanessa settings changed.'); }
                 if (!context.workspaceState.get('kotTestToolkit.vanessaControl.preparationNotice', false)) {
                     void kotUi.showInformationMessage(vscode.l10n.t('Manual execution skips preceding steps and preparation. Existing Vanessa variables and test clients are reused.'));
@@ -126,9 +134,16 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
                     title: vscode.l10n.t(mode === 'oneStep' ? 'Vanessa: execute one step' : 'Vanessa: run from this step') }, async () => {
                     if (mode === 'runFromLine' && session.snapshot.capabilities?.breakpoints.supported && session.snapshot.capabilities.loadFeature.supported &&
                         session.snapshot.capabilities.editor.supported && session.snapshot.capabilities.runCurrent.supported) {
-                        await session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText);
+                        await acquire(() => session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText));
                     }
-                    await session.run(mode, target.filePath, target.location.lineNumber, target.featureText, isCurrent);
+                    await acquire(async () => {
+                        const finish = mode === 'runFromLine' ? trackRun?.(target.filePath) : undefined;
+                        let passed = false;
+                        try {
+                            await session.run(mode, target.filePath, target.location.lineNumber, target.featureText, isCurrent);
+                            passed = session.snapshot.execution?.status === 'passed';
+                        } finally { await finish?.(passed); }
+                    });
                 });
                 return { passed: session.snapshot.execution?.status === 'passed', nextLineNumber: session.snapshot.execution?.nextLineNumber };
             } finally { offerRestore?.(); render(); }
