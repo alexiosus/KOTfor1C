@@ -38,12 +38,17 @@ test('selected-infobase actions are grouped by purpose without losing or duplica
         { module, exports: module.exports, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? { Uri: { joinPath: (_base: unknown, ...parts: string[]) => parts.join('/') } } : name === './localization' ? { getTranslator: async () => (text: string) => text } : {}) });
     const panel = Object.create(module.exports.InfobaseManagerPanel.prototype); panel.context = { extensionUri: {} }; panel.buildState = () => ({});
     const markup = await panel.getWebviewHtml({ asWebviewUri: (value: string) => value, cspSource: 'self' });
-    const grid = parse(markup).querySelector('.action-grid')!;
+    const root = parse(markup);
+    const tools = root.querySelectorAll('.library-heading-actions > button.icon-only');
+    assert.deepEqual(tools.map(button => button.getAttribute('id')), ['settingsBtn', 'editListBtn', 'refreshBtn', 'createBtn']);
+    assert.ok(tools.every(button => button.getAttribute('aria-label') && button.querySelector('.codicon')));
+    assert.equal(root.querySelectorAll('#personalTab, #launcherTab').length, 0);
+    const grid = root.querySelector('.action-grid')!;
     const expected = {
         launch: ['openEnterprise', 'startVanessa', 'openDesigner', 'startFormExplorer'],
         data: ['restoreDt', 'exportDt', 'restoreFromTemplate', 'copyBase', 'recreate'],
         configuration: ['updateConfig', 'saveCf', 'updateFromTemplate'],
-        management: ['editBase', 'revealFolder', 'showLogs', 'addToLauncher', 'removeFromLauncher', 'forgetManual', 'toggleHidden']
+        management: ['editBase', 'revealFolder', 'showLogs', 'addToLauncher', 'removeFromLauncher', 'importPersonal', 'unpinPersonal', 'forgetManual', 'toggleHidden']
     };
     for (const [category, commands] of Object.entries(expected)) {
         const group = grid.querySelector(`.action-category[data-category="${category}"]`);
@@ -52,10 +57,12 @@ test('selected-infobase actions are grouped by purpose without losing or duplica
         if (category !== 'management') { assert.equal(group.querySelectorAll('.action-category-buttons > button').length, 2); assert.ok(group.querySelector('.action-category-menu')); }
         assert.deepEqual(group.querySelectorAll('[data-command]').map(button => button.getAttribute('data-command')), commands);
     }
+    assert.ok(grid.querySelector('#toggleHiddenAction'));
+    assert.ok(!grid.querySelector('#toggleHiddenAction.hidden'));
     const commands = grid.querySelectorAll('[data-command]');
     assert.equal(commands.length, Object.values(expected).flat().length);
     assert.ok(commands.every(button => button.getAttribute('data-requires-selection') === 'true'));
-    assert.equal(grid.querySelectorAll('#moreActionsMenu [data-command]').length, 4);
+    assert.deepEqual(grid.querySelectorAll('#moreActionsMenu [data-command]').map(button => button.getAttribute('data-command')), expected.management.slice(3));
 });
 
 test('selected-infobase name and path stay together beside the status and platform', () => {
@@ -121,6 +128,7 @@ test('infobase list rows omit activity and registration status while keeping pat
     const refs = { infobaseList: { innerHTML: '' } };
     class Element { static [Symbol.hasInstance](value: unknown) { return Boolean(value); } }
     const render = runFunction(read('media/infobaseManager.js'), 'renderList', 'measureSectionBodyHeight', {
+        editing: false, updateSelection() {},
         HTMLElement: Element, refs, getVisibleInfobases: () => [{ displayName: 'Demo', infobasePath: '/demo', state: 'ready', hidden: true }],
         matchesSearch: () => true, isManualDragEnabled: () => false, state: {}, uiState: {}, lastListSignature: undefined, loc: {}, escapeHtml: String,
         getStateLabel: () => 'Ready', getLastActivity: () => '', syncAutoScrollText() {}

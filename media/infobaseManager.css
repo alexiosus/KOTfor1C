@@ -1029,3 +1029,46 @@ input {
 .client-overview-tools [aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
 .infobase-row-context-menu { position: fixed; z-index: 100; min-width: 180px; max-width: min(330px, 100vw); max-height: 100vh; overflow: auto; padding: 4px; border: 1px solid var(--vscode-menu-border, var(--ib-border)); background: var(--vscode-menu-background, var(--ib-surface-1)); box-shadow: var(--ib-shadow); }
 .infobase-row-context-menu .menu-item { display: flex; width: 100%; gap: 6px; }
+
+.ib-list-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+}
+#bulkTools:not([hidden]) {
+    display: grid;
+    gap: 5px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--ib-border);
+    font-size: 12px;
+    max-height: 35vh;
+    overflow: auto;
+}
+#bulkTools [data-batch="delete"] { color: var(--vscode-errorForeground); }
+.ib-check-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--ib-border);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 36px;
+}
+.ib-check-row:hover { background: var(--vscode-list-hoverBackground); }
+.ib-check-row:has(:checked) { background: var(--vscode-list-inactiveSelectionBackground); }
+.ib-check-row span { min-width: 0; }
+.ib-check-row strong, .ib-check-row small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ib-check-row small { color: var(--vscode-descriptionForeground); }
+.ib-check-row input, #checkResults { accent-color: var(--vscode-button-background); }
+.sidebar-section-head { gap: 6px; }
+.infobase-list-title { min-width: 0; overflow-wrap: anywhere; }
+#listMode { font-size: 11px; color: var(--vscode-descriptionForeground); }
+.library-heading-actions { flex-shrink: 0; }
+#editListBtn[aria-pressed="true"] {
+    background: var(--vscode-list-activeSelectionBackground);
+    color: var(--vscode-list-activeSelectionForeground);
+}

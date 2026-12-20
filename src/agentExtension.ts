@@ -20,6 +20,7 @@ import type { VanessaControlSession } from './vanessaControlSession';
 import { getScenarioScanRootPath } from './scenarioScanRoot';
 import { resolveVanessaStepLine } from './vanessaControlFeature';
 import { getFormExplorerConfigurationSourceDirectory } from './formExplorerPaths';
+import { launcherSettings } from './infobaseMode';
 import { registerInfobaseInLauncher } from './infobasePicker';
 import { getScenarioRuntimeKey } from './scenarioRuntimeIdentity';
 import { getVanessaDebugClientAuthentication, VanessaDebugClientStore, type VanessaDebugClient } from './vanessaDebugClients';
@@ -441,8 +442,11 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                 },
                 infobases: {
                     idle: () => !session.busy && !provider.agentBuildBusy,
-                    register: async (infobase, name) => {
-                        const result = await registerInfobaseInLauncher(infobase, name);
+                    register: async (infobase, name, onCreate) => {
+                        if (onCreate && launcherSettings().registration !== 'always') {
+                            return { status: 'unsupported', registeredName: null, sourceFilePath: null };
+                        }
+                        const result = await registerInfobaseInLauncher(infobase, name, 'agent');
                         await vscode.commands.executeCommand('kotTestToolkit.refreshInfobaseSidebar');
                         return result;
                     },

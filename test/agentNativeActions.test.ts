@@ -261,6 +261,7 @@ test('saved-client API validates revisions, persists secrets securely and preser
     const schema = h.adapter.list().find(value => value.id === 'scenario.selection_set')!.inputSchema;
     assert.doesNotThrow(() => validateAgentArguments(schema, { expectedRevision: 'revision', states: { 'test-id': false } }));
     assert.throws(() => validateAgentArguments(schema, { expectedRevision: 'revision', states: { 'test-id': 'false' } }));
+    await assert.rejects(h.adapter.invoke('settings.apply', { changes: [{ key: 'kotTestToolkit.infobaseManager.allowAgentLauncher', scope: 'user', token: 'revision', value: true }] }), /Only the user/);
     await assert.rejects(h.adapter.invoke('settings.apply', { changes: [{ key: 'kotTestToolkit.agent.repairPolicy', scope: 'workspace', token: 'revision', value: 'all' }] }), /cannot grant itself/);
 });
 

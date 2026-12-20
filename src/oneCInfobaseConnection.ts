@@ -48,13 +48,23 @@ function normalizeFileInfobasePath(value: string): string {
     return path.resolve(trimmedValue);
 }
 
+// Match whole fields, including quoted values that contain semicolons or doubled quotes.
+const connectionProperty = /((?:^|;)\s*([^;=\s]+)\s*=\s*)(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;]*?))(\s*)(?=;|$)/gu;
+
 export function readInfobaseConnectionProperties(value: string): ReadonlyMap<string, string> {
     const fields = new Map<string, string>();
-    const properties = /(?:^|;)\s*([^;=\s]+)\s*=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;]*?))\s*(?=;|$)/gu;
-    for (const match of value.trim().matchAll(properties)) {
-        fields.set(match[1].toLowerCase(), match[2]?.replace(/""/gu, '"') ?? match[3]?.replace(/''/gu, "'") ?? match[4].trim());
+    for (const match of value.trim().matchAll(connectionProperty)) {
+        fields.set(match[2].toLowerCase(), match[3]?.replace(/""/gu, '"') ?? match[4]?.replace(/''/gu, "'") ?? match[5].trim());
     }
     return fields;
+}
+
+export function replaceFileInfobasePath(connection: string, filePath: string): string {
+    return connection.replace(connectionProperty, (field, prefix, key, doubleQuoted, singleQuoted, _raw, suffix) => {
+        if (key.toLowerCase() !== 'file') { return field; }
+        const quoted = doubleQuoted !== undefined || singleQuoted !== undefined;
+        return prefix + quoteConnectionValue(filePath, quoted, singleQuoted !== undefined ? "'" : '"') + suffix;
+    });
 }
 
 export function parseInfobaseConnectionString(value: string): OneCInfobaseConnection | null {

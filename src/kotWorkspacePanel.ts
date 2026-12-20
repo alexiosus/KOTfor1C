@@ -84,7 +84,10 @@ export class KotWorkspacePanel implements vscode.Disposable {
                 sppr: config.get('project.spprEnabled', true), progress: this.stepCatalogs?.getPreparationState(folder.uri) }];
         }));
     }
-    async open(view: 'settings' | 'setup' = 'settings'): Promise<void> {
+    private requestedSection?: 'infobases';
+
+    async open(view: 'settings' | 'setup' = 'settings', section?: 'infobases'): Promise<void> {
+        this.requestedSection = section;
         this.view = view;
         this.pageRevision++;
         const override = workspaceSettings.getConfiguration('kotTestToolkit.localization').get<string>('languageOverride', 'System');
@@ -171,7 +174,9 @@ export class KotWorkspacePanel implements vscode.Disposable {
         const manager = YamlParametersManager.getInstance(this.context);
         const profiles = await manager.getProfilesSummary();
         const activeProfile = await manager.loadActiveProfileSnapshot();
-        await this.panel.webview.postMessage({ type: 'boot', model: this.model, view: this.view, folders, folder: this.selectedFolder,
+        const section = this.requestedSection;
+        this.requestedSection = undefined;
+        await this.panel.webview.postMessage({ type: 'boot', section, model: this.model, view: this.view, folders, folder: this.selectedFolder,
             scope: this.selectedFolder ? 'profile' : 'user', supportsProfiles: true, trusted: vscode.workspace.isTrusted, platform: process.platform, primaryFolder: folders[0]?.id,
             profiles, catalogSettings: this.catalogSettings(), fileSettings: Object.fromEntries(folders.map(folder => {
                 const config = workspaceSettings.getConfiguration('kotTestToolkit', vscode.Uri.parse(folder.id));
@@ -202,7 +207,7 @@ export class KotWorkspacePanel implements vscode.Disposable {
                     const definition = model.settings.find(item => item.key === row.key)!;
                     const sharedRow = isSharedProjectSetting(row.key) ? shared?.get(row.key) : undefined;
                     if (sharedRow) { return { ...sharedRow, supported: true, editScope: 'folder' }; }
-                    return { ...row, supported: scope === 'profile' ? canProfileSetting(definition)
+                    return { ...row, supported: definition.configScope === 'application' ? scope === 'user' : scope === 'profile' ? canProfileSetting(definition)
                         : scope !== 'folder' || !vscode.workspace.workspaceFile && vscode.workspace.workspaceFolders?.length === 1
                         || ['resource', 'language-overridable', 'machine-overridable'].includes(definition.configScope ?? 'window') };
                 });

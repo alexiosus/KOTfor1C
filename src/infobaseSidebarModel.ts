@@ -17,6 +17,7 @@ export interface InfobaseSidebarItem {
     readonly infobaseKind: ManagedInfobaseKind;
     readonly state: ManagedInfobaseState;
     readonly roles: readonly string[];
+    readonly personal: boolean;
     readonly launcherRegistered: boolean;
     readonly active: boolean;
     readonly running: boolean;
@@ -109,6 +110,7 @@ export function buildInfobaseSidebarModel(
                 infobaseKind: record.infobaseKind,
                 state: record.state,
                 roles: Object.freeze([...record.roles]),
+                personal: record.sources.includes('manual') || record.sources.includes('imported'),
                 launcherRegistered: record.launcherRegistered,
                 active,
                 running: runningInfobaseIdentities.has(

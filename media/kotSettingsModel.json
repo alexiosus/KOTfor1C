@@ -792,6 +792,45 @@
       "labelEn": "Form data source"
     },
     {
+      "key": "kotTestToolkit.infobaseManager.launcherAccess",
+      "label": "Режим списка информационных баз",
+      "labelEn": "Infobase list mode",
+      "section": "infobases",
+      "preferredScope": "user",
+      "optionLabels": [
+        "Ручной",
+        "Автоматический — читать лаунчер 1С"
+      ],
+      "optionLabelsEn": [
+        "Manual",
+        "Automatic — read the 1C launcher"
+      ]
+    },
+    {
+      "key": "kotTestToolkit.infobaseManager.registration",
+      "label": "Регистрация новых баз",
+      "labelEn": "New infobase registration",
+      "section": "infobases",
+      "preferredScope": "user",
+      "optionLabels": [
+        "Только в КОТ",
+        "Спрашивать",
+        "Также регистрировать в 1С"
+      ],
+      "optionLabelsEn": [
+        "KOT only",
+        "Ask",
+        "Also register in 1C"
+      ]
+    },
+    {
+      "key": "kotTestToolkit.infobaseManager.allowAgentLauncher",
+      "label": "Разрешить AI-агенту доступ к автоматически обнаруженным базам",
+      "labelEn": "AI agent launcher access",
+      "section": "infobases",
+      "preferredScope": "user"
+    },
+    {
       "key": "kotTestToolkit.platforms.catalog",
       "label": "Установленные платформы 1С",
       "section": "infobases",

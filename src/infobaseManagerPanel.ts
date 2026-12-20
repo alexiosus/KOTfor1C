@@ -1,8 +1,15 @@
 import { kotWorkspace, kotWindow } from './kotInteraction';
 import * as vscode from 'vscode';
+import { launcherAvailable, infobaseModeSetting, launcherEnabled } from './infobaseMode';
 import { createHash } from 'node:crypto';
 import {
     addInfobaseToLauncherInteractive,
+    clearPreviousInfobaseData,
+    INFOBASE_MANAGER_MANUAL_ORDER_KEY,
+    importLauncherRows,
+    unpinLauncherRows,
+    restoreExcludedInfobases,
+    runInfobaseBatch,
     configureInfobaseStartupParametersInteractive,
     copyInfobaseInteractive,
     createOrAddInfobaseInteractive,
@@ -13,7 +20,7 @@ import {
     openInfobaseInDesigner,
     openInfobaseInEnterprise,
     recreateInfobaseInteractive,
-    removeInfobaseFromKot,
+    removeInfobasesFromKot,
     removeInfobaseFromLauncherInteractive,
     restoreInfobaseFromDtInteractive,
     revealInfobaseInOs,
@@ -37,15 +44,16 @@ const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 type InfobaseManagerSortMode = 'alphabetical' | 'lastOpened' | 'manual';
 
 const INFOBASE_MANAGER_SORT_MODE_KEY = 'infobaseManager.sortMode';
-const INFOBASE_MANAGER_MANUAL_ORDER_KEY = 'infobaseManager.manualOrder';
 const INFOBASE_MANAGER_SHOW_HIDDEN_KEY = 'infobaseManager.showHidden';
 const TEST_CLIENT_ORDER_KEY = 'infobaseManager.testClientOrder';
 
 interface InfobaseManagerWebviewState {
+    launcherAvailable: boolean;
+    registrationKnown: boolean;
     vanessaClients: VanessaInfobaseClientsView | null;
     clientFocusRequest: number;
     testClientOrder: readonly string[];
-    infobases: Array<ManagedInfobaseRecord & { running: boolean; operation: string | null; runtimeModes: string[]; runtimeClients: string[];
+    infobases: Array<ManagedInfobaseRecord & { personal: boolean; running: boolean; operation: string | null; runtimeModes: string[]; runtimeClients: string[];
         clientView?: VanessaInfobaseClientsView }>;
     platforms: ConfiguredOneCPlatform[];
     selectedInfobasePath: string | null;
@@ -62,6 +70,8 @@ export interface InfobaseManagerClientBinding {
 
 interface InfobaseManagerWebviewMessage {
     command?: string;
+    operation?: string;
+    ids?: string[];
     infobasePath?: string;
     platformClientExePath?: string | null;
     sortMode?: string;
@@ -92,24 +102,26 @@ function escapeHtml(text: string): string {
 
 export class InfobaseManagerPanel implements vscode.Disposable {
     async apiPreferences(input?: { expectedRevision: string; sortMode?: InfobaseManagerSortMode; showHidden?: boolean; manualIds?: string[] }): Promise<unknown> {
-        this.infobases = [...(await this.managedInfobaseService.refresh()).infobases];
-        const ids = new Map(this.infobases.map(base => [this.normalizePathForCompare(base.infobasePath), base.id]));
-        const values = { sortMode: this.getSortMode(), showHidden: this.getShowHidden(), manualIds: this.buildReconciledManualOrder(this.infobases).map(key => ids.get(key)!) };
+        const personal = [...(await this.managedInfobaseService.refresh('agent')).infobases];
+        const ids = new Map(personal.map(base => [this.normalizePathForCompare(base.infobasePath), base.id]));
+        const values = { sortMode: this.getSortMode(), showHidden: this.getShowHidden(), manualIds: this.buildReconciledManualOrder(personal).map(key => ids.get(key)!) };
         const revision = createHash('sha256').update(JSON.stringify(values)).digest('hex');
         if (!input) { return { revision, ...values }; }
         if (input.expectedRevision !== revision) { throw new Error('Infobase preferences changed. Read preferences again.'); }
         if (input.sortMode !== undefined && !['alphabetical', 'lastOpened', 'manual'].includes(input.sortMode)) { throw new Error('Invalid infobase sort mode.'); }
         if (input.manualIds && (input.manualIds.length !== ids.size || new Set(input.manualIds).size !== ids.size || input.manualIds.some(id => !values.manualIds.includes(id)))) { throw new Error('The manual order must contain every current infobase ID once.'); }
         if (input.showHidden !== undefined) { await this.setShowHidden(input.showHidden); }
-        if (input.sortMode) { await this.setSortMode(input.sortMode); }
+        if (input.sortMode) { await this.setSortMode(input.sortMode, personal); }
         if (input.manualIds) {
-            const paths = new Map(this.infobases.map(base => [base.id, base.infobasePath]));
+            const paths = new Map(personal.map(base => [base.id, base.infobasePath]));
             await this.setStoredManualOrder(input.manualIds.map(id => paths.get(id)!));
         }
-        await this.postState(); return this.apiPreferences();
+        return this.apiPreferences();
     }
     public static readonly panelType = 'kotTestToolkit.infobaseManagerPanel';
 
+    private refreshGeneration = 0;
+    private requestingRefresh = false;
     private panel: vscode.WebviewPanel | null = null;
     private readonly disposables: vscode.Disposable[] = [];
     private panelDisposables: vscode.Disposable[] = [];
@@ -131,12 +143,16 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         this.disposables.push(
             managedInfobaseRuntimeTracker.onDidChange(() => { void this.postState(); }),
             workspaceSettings.onDidChangeConfiguration(event => {
+                if (event.affectsConfiguration(infobaseModeSetting)) {
+                    this.resetList();
+                    if (this.panel) { void this.refreshState(); }
+                }
                 if (event.affectsConfiguration('kotTestToolkit.platforms.catalog')) {
                     void this.refreshState();
                 }
             }),
             this.managedInfobaseService.onDidInvalidate(() => {
-                if (this.panel) {
+                if (this.panel && !this.requestingRefresh) {
                     void this.refreshState();
                 }
             })
@@ -185,6 +201,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         this.panelDisposables = [
             this.panel.onDidDispose(() => {
                 this.stopClientPoll();
+                this.resetList();
                 this.panelDisposables.forEach(disposable => disposable.dispose());
                 this.panelDisposables = [];
                 this.panel = null;
@@ -199,6 +216,13 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         this.updateClientPoll();
     }
 
+    private resetList(): void {
+        this.refreshGeneration++;
+        this.infobases = [];
+        this.selectedInfobasePath = null;
+        this.lastError = null;
+    }
+
     private stopClientPoll(): void { clearInterval(this.clientPoll); this.clientPoll = undefined; }
 
     private updateClientPoll(): void {
@@ -209,13 +233,16 @@ export class InfobaseManagerPanel implements vscode.Disposable {
     }
 
     private async refreshState(forceInfobaseRefresh = false): Promise<void> {
-        const [snapshot, platforms] = await Promise.all([
-            forceInfobaseRefresh
-                ? this.managedInfobaseService.refresh()
-                : this.managedInfobaseService.ensureReady(),
-            ensureOneCPlatformsCatalogInitialized()
-        ]);
-        this.infobases = await this.sortInfobasesForDisplay([...snapshot.infobases]);
+        const generation = ++this.refreshGeneration;
+        // refresh() synchronously invalidates all subscribers, including this panel.
+        this.requestingRefresh = forceInfobaseRefresh;
+        const pending = forceInfobaseRefresh ? this.managedInfobaseService.refresh('ui') : this.managedInfobaseService.ensureReady('ui');
+        this.requestingRefresh = false;
+        const [snapshot, platforms] = await Promise.all([pending, ensureOneCPlatformsCatalogInitialized()]);
+        if (generation !== this.refreshGeneration) { return; }
+        const sorted = await this.sortInfobasesForDisplay([...snapshot.infobases]);
+        if (generation !== this.refreshGeneration) { return; }
+        this.infobases = sorted;
         this.platforms = platforms;
         const visibleInfobases = this.getVisibleInfobases();
         if (this.selectedInfobasePath) {
@@ -248,12 +275,14 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         const running = managedInfobaseRuntimeTracker.runningIdentities();
         const clients = this.selectedInfobasePath && this.clients ? this.clients.service.stateFor(this.selectedInfobasePath) : null;
         return {
+            launcherAvailable: launcherAvailable(),
+            registrationKnown: launcherEnabled(),
             vanessaClients: clients ? { ...clients, error: clients.error ? formatVanessaClientError({ message: clients.error, details: clients.errorDetails }, this.clientTranslate) : null } : null,
             testClientOrder: this.context.workspaceState.get<string[]>(TEST_CLIENT_ORDER_KEY, []),
             clientFocusRequest: this.clientFocusRequest,
             infobases: this.infobases.map(infobase => {
                 const view = this.clients?.service.stateFor(infobase.infobasePath);
-                return { ...infobase,
+                return { ...infobase, personal: infobase.sources.includes('manual') || infobase.sources.includes('imported'),
                     runtimeModes: [...(managedInfobaseRuntimeTracker.runningModes?.(infobase.infobasePath) ?? []), ...(view?.runtimeClients?.length ? ['vanessa'] : [])],
                     runtimeClients: view?.runtimeClients?.map(row => row.name) ?? [],
                     clientView: view ? { ...view, error: view.error ? formatVanessaClientError({ message: view.error, details: view.errorDetails }, this.clientTranslate) : null } : undefined,
@@ -292,14 +321,9 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         return this.infobases.filter(record => !record.hidden);
     }
 
-    private async setSortMode(sortMode: InfobaseManagerSortMode): Promise<void> {
+    private async setSortMode(sortMode: InfobaseManagerSortMode, records = this.infobases): Promise<void> {
         if (sortMode === 'manual') {
-            const currentPaths = this.infobases.map(record => this.normalizePathForCompare(record.infobasePath));
-            const storedOrder = this.getStoredManualOrder().filter(item => currentPaths.includes(item));
-            const nextManualOrder = storedOrder.length > 0
-                ? [...storedOrder, ...currentPaths.filter(item => !storedOrder.includes(item))]
-                : currentPaths;
-            await this.setStoredManualOrder(nextManualOrder);
+            await this.setStoredManualOrder(this.buildReconciledManualOrder(records));
         }
 
         await this.context.workspaceState.update(INFOBASE_MANAGER_SORT_MODE_KEY, sortMode);
@@ -325,7 +349,8 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         const knownPaths = records.map(record => this.normalizePathForCompare(record.infobasePath));
         const knownPathSet = new Set(knownPaths);
         const storedPaths = this.getStoredManualOrder().filter(pathValue => knownPathSet.has(pathValue));
-        const missingPaths = knownPaths.filter(pathValue => !storedPaths.includes(pathValue));
+        const storedSet = new Set(storedPaths);
+        const missingPaths = knownPaths.filter(pathValue => !storedSet.has(pathValue));
         return [...storedPaths, ...missingPaths];
     }
 
@@ -333,11 +358,6 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         const sortMode = this.getSortMode();
         if (sortMode === 'manual') {
             const manualOrder = this.buildReconciledManualOrder(records);
-            const storedOrder = this.getStoredManualOrder();
-            if (manualOrder.length !== storedOrder.length || manualOrder.some((item, index) => item !== storedOrder[index])) {
-                await this.setStoredManualOrder(manualOrder);
-            }
-
             const rankByPath = new Map<string, number>();
             manualOrder.forEach((item, index) => rankByPath.set(item, index));
             return records.slice().sort((left, right) => {
@@ -479,7 +499,54 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             }
             return;
         }
+        if (originatingPanel !== this.panel || this.pendingAction) { return; }
         switch (message.command) {
+            case 'configureLauncher':
+                await vscode.commands.executeCommand('kotTestToolkit.openSettings', 'infobases');
+                return;
+            case 'restoreExcluded':
+                await this.executePanelAction(t('Updating infobase list…'), () => restoreExcludedInfobases(this.context, t), null);
+                return;
+            case 'clearHistory':
+                await this.executePanelAction(t('Clear history'), () => clearPreviousInfobaseData(this.context, t), null);
+                return;
+            case 'batch': {
+                const { ids, operation } = message;
+                if (originatingPanel !== this.panel || this.pendingAction || !Array.isArray(ids) || !ids.length
+                    || ids.length > this.infobases.length || (operation !== 'import' && operation !== 'unpin' && operation !== 'forget' && operation !== 'unregister' && operation !== 'delete')) { return; }
+                const selected = new Set(ids);
+                const records = this.getVisibleInfobases().filter(record => selected.has(record.id));
+                if (operation === 'import' || operation === 'unpin') {
+                    if (!records.length || !launcherEnabled()) { return; }
+                } else if (records.length !== selected.size) {
+                    return;
+                }
+                if (operation === 'delete' && records.some(record => this.clients?.service.stateFor(record.infobasePath).runtimeClients?.length)) {
+                    void kotUi.showWarningMessage(t('Disconnect running test clients before deleting infobases.'));
+                    return;
+                }
+                await this.executePanelAction(t('Updating infobase list…'), async () => {
+                    if (operation === 'import') {
+                        const added = await importLauncherRows(this.context, records);
+                        if (added > 0) {
+                            void kotUi.showInformationMessage(t('Kept in manual mode: {0}.', String(added)));
+                        }
+                        return;
+                    }
+                    if (operation === 'unpin') {
+                        const removed = await unpinLauncherRows(this.context, records);
+                        if (removed > 0) {
+                            void kotUi.showInformationMessage(t('Removed from manual mode: {0}.', String(removed)));
+                        }
+                        return;
+                    }
+                    await runInfobaseBatch(this.context, records, operation, t);
+                }, null);
+                if ((operation === 'import' || operation === 'unpin') && originatingPanel === this.panel) {
+                    await this.panel?.webview.postMessage({ command: 'clearBatchSelection' });
+                }
+                return;
+            }
             case 'refresh':
                 await this.executePanelAction(t('Refreshing infobases...'), async () => {
                     // State refresh happens in finally.
@@ -659,9 +726,27 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                     await removeInfobaseFromLauncherInteractive(selectedInfobase, this.context);
                 });
                 return;
+            case 'importPersonal':
+                if (!launcherEnabled() || !selectedInfobase.launcherRegistered) { return; }
+                await this.executePanelAction(t('Updating infobase list…'), async () => {
+                    const added = await importLauncherRows(this.context, [selectedInfobase]);
+                    if (added > 0) {
+                        void kotUi.showInformationMessage(t('Kept in manual mode: {0}.', String(added)));
+                    }
+                });
+                return;
+            case 'unpinPersonal':
+                if (!launcherEnabled() || !selectedInfobase.launcherRegistered) { return; }
+                await this.executePanelAction(t('Updating infobase list…'), async () => {
+                    const removed = await unpinLauncherRows(this.context, [selectedInfobase]);
+                    if (removed > 0) {
+                        void kotUi.showInformationMessage(t('Removed from manual mode: {0}.', String(removed)));
+                    }
+                });
+                return;
             case 'forgetManual':
                 await this.executePanelAction(t('Removing infobase from KOT list…'), async () => {
-                    await removeInfobaseFromKot(this.context, selectedInfobase.infobasePath);
+                    await removeInfobasesFromKot(this.context, [selectedInfobase]);
                     if (this.selectedInfobasePath === selectedInfobase.infobasePath) { this.selectedInfobasePath = null; }
                     void kotUi.showInformationMessage(t('Infobase removed from the KOT list.'));
                 });
@@ -728,6 +813,11 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             refresh: t('Refresh'),
             createInfobase: t('Add infobase'),
             manageEtalonBases: t('Reference infobases'),
+            clearHistory: t('Clear history'), restoreExcluded: t('Restore excluded infobases…'),
+            importPersonal: t('Keep in manual mode'), unpinPersonal: t('Remove from manual mode'), inManualMode: t('In manual mode'), configureLauncher: t('Infobase settings'), unchecked: t('Not checked'),
+            manualList: t('Manual mode'), automaticList: t('Automatic mode'),
+            editList: t('Edit list'), done: t('Done'), selectResults: t('Select all results'), invert: t('Invert selection'),
+            clearSelection: t('Clear selection'), selectedCount: t('Selected'), deleteAll: t('Delete permanently…'),
             searchPlaceholder: t('Search bases'),
             sortLabel: t('Sort'),
             sortAlphabetical: t('Alphabetical'),
@@ -737,7 +827,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             noInfobases: t('No infobases discovered yet.'),
             noInfobasesHint: t('Create a new infobase or add an existing one manually to start managing it here.'),
             noSelection: t('Select an infobase to inspect it and run operations.'),
-            noSelectionHint: t('The manager combines launcher entries, runtime infobases, snapshots and manual paths in one place.'),
+            noSelectionHint: t('Use + to add an infobase or select entries from the 1C launcher.'),
             state: t('State'),
             lastLaunch: t('Last launch'),
             lastRunLog: t('Last run log'),
@@ -779,7 +869,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             showLogs: t('Show logs'),
             addToLauncher: t('Add to launcher'),
             removeFromLauncher: t('Remove from launcher'),
-            forgetManual: t('Remove from KOT list'),
+            forgetManual: t('Remove from KOT'),
             hideInfobase: t('Hide infobase'),
             unhideInfobase: t('Unhide infobase'),
             lastError: t('Last error'),
@@ -793,6 +883,7 @@ export class InfobaseManagerPanel implements vscode.Disposable {
             snapshot: t('Snapshot'),
             runtime: t('Runtime'),
             manual: t('Manual'),
+            imported: t('Imported from 1C'),
             workspaceState: t('Workspace state'),
             lastActivity: t('Last activity'),
             noLaunchKeys: t('No launch keys'),
@@ -842,9 +933,18 @@ export class InfobaseManagerPanel implements vscode.Disposable {
         <main class="workspace manager-workspace" data-kot-split="before">
             <aside class="panel sidebar-panel">
                 <div class="sidebar-section-head">
-                    <p class="section-label">${escapeHtml(loc.infobases)}</p>
+                    <div class="infobase-list-title">
+                        <p class="section-label">${escapeHtml(loc.infobases)}</p>
+                        <span id="listMode"></span>
+                    </div>
                     <span id="infobaseCountValue" class="count-pill">0</span>
                     <div class="library-heading-actions">
+                    <button id="settingsBtn" class="toolbar-btn icon-only" type="button" title="${escapeHtml(loc.configureLauncher)}" aria-label="${escapeHtml(loc.configureLauncher)}">
+                        <span class="codicon codicon-settings-gear" aria-hidden="true"></span>
+                    </button>
+                    <button id="editListBtn" class="toolbar-btn icon-only" type="button" title="${escapeHtml(loc.editList)}" aria-label="${escapeHtml(loc.editList)}" aria-pressed="false">
+                        <span class="codicon codicon-edit" aria-hidden="true"></span>
+                    </button>
                     <button id="refreshBtn" class="toolbar-btn icon-only" type="button" title="${escapeHtml(loc.refresh)}" aria-label="${escapeHtml(loc.refresh)}">
                         <span class="codicon codicon-refresh" aria-hidden="true"></span>
                     </button>
@@ -879,12 +979,29 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                                     <span>${escapeHtml(loc.sortManual)}</span>
                                 </button>
                                 <div class="dropdown-separator menu-separator" role="separator"></div>
+                                <button class="menu-item" id="restoreExcluded" type="button">${escapeHtml(loc.restoreExcluded)}</button>
+                                <button class="menu-item" id="clearHistory" type="button">${escapeHtml(loc.clearHistory)}</button>
                                 <button class="menu-item sort-menu-item" type="button" data-toggle-show-hidden="true">
                                     <span class="codicon codicon-check sort-menu-check" aria-hidden="true"></span>
                                     <span>${escapeHtml(loc.showHidden)}</span>
                                 </button>
                             </div>
                         </div>
+                    </div>
+                    <div id="bulkTools" hidden>
+                        <div class="ib-list-tools">
+                            <label><input id="checkResults" type="checkbox"> ${escapeHtml(loc.selectResults)}</label>
+                            <span id="selectedCount" aria-live="polite"></span>
+                        </div>
+                        <div class="ib-list-tools">
+                            <button class="toolbar-btn" id="invertSelection" type="button">${escapeHtml(loc.invert)}</button>
+                            <button class="toolbar-btn" id="clearSelection" type="button">${escapeHtml(loc.clearSelection)}</button>
+                        </div>
+                        <button class="toolbar-btn" type="button" data-batch="import">${escapeHtml(loc.importPersonal)}</button>
+                        <button class="toolbar-btn" type="button" data-batch="unpin">${escapeHtml(loc.unpinPersonal)}</button>
+                        <button class="toolbar-btn" type="button" data-batch="forget">${escapeHtml(loc.forgetManual)}</button>
+                        <button class="toolbar-btn" type="button" data-batch="unregister">${escapeHtml(loc.removeFromLauncher)}</button>
+                        <button class="toolbar-btn" type="button" data-batch="delete">${escapeHtml(loc.deleteAll)}</button>
                     </div>
                 </div>
                 <div id="infobaseList" class="infobase-list"></div>
@@ -985,11 +1102,19 @@ export class InfobaseManagerPanel implements vscode.Disposable {
                                             <span class="codicon codicon-remove" aria-hidden="true"></span>
                                             <span>${escapeHtml(loc.removeFromLauncher)}</span>
                                         </button>
+                                        <button id="importPersonalAction" class="menu-item hidden" type="button" data-command="importPersonal" data-requires-selection="true">
+                                            <span class="codicon codicon-pin" aria-hidden="true"></span>
+                                            <span>${escapeHtml(loc.importPersonal)}</span>
+                                        </button>
+                                        <button id="unpinPersonalAction" class="menu-item hidden" type="button" data-command="unpinPersonal" data-requires-selection="true">
+                                            <span class="codicon codicon-pinned" aria-hidden="true"></span>
+                                            <span>${escapeHtml(loc.unpinPersonal)}</span>
+                                        </button>
                                         <button id="forgetManualAction" class="menu-item hidden" type="button" data-command="forgetManual" data-requires-selection="true">
                                             <span class="codicon codicon-close" aria-hidden="true"></span>
                                             <span>${escapeHtml(loc.forgetManual)}</span>
                                         </button>
-                                        <button id="toggleHiddenAction" class="menu-item hidden" type="button" data-command="toggleHidden" data-requires-selection="true">
+                                        <button id="toggleHiddenAction" class="menu-item" type="button" data-command="toggleHidden" data-requires-selection="true">
                                             <span class="codicon codicon-eye-closed" aria-hidden="true"></span>
                                             <span id="toggleHiddenActionLabel">${escapeHtml(loc.hideInfobase)}</span>
                                         </button>

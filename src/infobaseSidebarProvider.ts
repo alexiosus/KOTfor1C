@@ -22,6 +22,9 @@ export type InfobaseMaintenanceAction =
     | 'edit'
     | 'addToLauncher'
     | 'removeFromLauncher'
+    | 'forgetPersonal'
+    | 'importPersonal'
+    | 'unpinPersonal'
     | 'reveal'
     | 'logs'
     | 'exportDt'
@@ -54,6 +57,9 @@ export interface InfobaseSidebarOperations {
     readonly updateFromTemplate: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
     readonly edit: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
     readonly addToLauncher: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
+    readonly forgetPersonal: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
+    readonly importPersonal: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
+    readonly unpinPersonal: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
     readonly removeFromLauncher: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
     readonly reveal: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
     readonly logs: (infobase: ManagedInfobaseRecord) => Promise<unknown>;
@@ -65,6 +71,8 @@ export interface InfobaseSidebarOperations {
 }
 
 export interface InfobaseSidebarServices {
+    readonly launcherAvailable?: () => boolean;
+    readonly showLauncher?: () => boolean;
     readonly translate?: Translator;
     readonly clients?: Pick<VanessaInfobaseClients, 'stateFor' | 'onDidChange' | 'refresh' | 'operate'>;
     readonly connectVanessa?: () => Promise<void>;
@@ -89,6 +97,9 @@ const MAINTENANCE_ACTIONS = new Set<InfobaseMaintenanceAction>([
     'edit',
     'addToLauncher',
     'removeFromLauncher',
+    'forgetPersonal',
+    'importPersonal',
+    'unpinPersonal',
     'reveal',
     'logs',
     'exportDt',
@@ -179,6 +190,17 @@ export function createDeferredInfobaseSidebarOperations(
                 manager.updateInfobaseConfigurationInteractive(context, infobase, 'template'),
             edit: (infobase: ManagedInfobaseRecord) => manager.editInfobaseInteractive(context, infobase),
             addToLauncher: (infobase: ManagedInfobaseRecord) => manager.addInfobaseToLauncherInteractive(context, infobase),
+            forgetPersonal: (infobase: ManagedInfobaseRecord) => manager.removePersonalInfobaseInteractive(context, infobase),
+            importPersonal: async (infobase: ManagedInfobaseRecord) => {
+                const added = await manager.importLauncherRows(context, [infobase]);
+                if (added > 0) { void kotUi.showInformationMessage(translate('Kept in manual mode: {0}.', String(added))); }
+                return added;
+            },
+            unpinPersonal: async (infobase: ManagedInfobaseRecord) => {
+                const removed = await manager.unpinLauncherRows(context, [infobase]);
+                if (removed > 0) { void kotUi.showInformationMessage(translate('Removed from manual mode: {0}.', String(removed))); }
+                return removed;
+            },
             removeFromLauncher: (infobase: ManagedInfobaseRecord) => manager.removeInfobaseFromLauncherInteractive(infobase, context),
             reveal: (infobase: ManagedInfobaseRecord) => manager.revealInfobaseInOs(infobase),
             logs: (infobase: ManagedInfobaseRecord) => manager.showInfobaseLogsInteractive(infobase),
@@ -316,6 +338,11 @@ export class InfobaseSidebarProvider implements vscode.WebviewViewProvider, vsco
     }
 
     private handleInvalidation(): void {
+        if (this.services.showLauncher?.() === false && this.snapshot?.infobases.some(base => base.launcherRegistered)) {
+            this.model = null;
+            this.snapshot = null;
+            void this.view?.webview.postMessage({ command: 'state', items: [], launcherAvailable: this.services.launcherAvailable?.() });
+        }
         if (this.expectedRefreshInvalidation) {
             this.expectedRefreshInvalidation = false;
             return;
@@ -389,6 +416,7 @@ export class InfobaseSidebarProvider implements vscode.WebviewViewProvider, vsco
         if (action !== 'createInfobase' && !record) {
             return;
         }
+        if ((action === 'importPersonal' || action === 'unpinPersonal') && !record?.launcherRegistered) { return; }
         const passive = PASSIVE_ACTIONS.has(action);
         if (this.pendingActions.has(infobaseId) && !passive) {
             return;
@@ -447,8 +475,8 @@ export class InfobaseSidebarProvider implements vscode.WebviewViewProvider, vsco
         try {
             this.expectedRefreshInvalidation = forceRefresh;
             const snapshot = forceRefresh
-                ? await this.services.managedInfobaseService.refresh()
-                : await this.services.managedInfobaseService.ensureReady();
+                ? await this.services.managedInfobaseService.refresh('ui')
+                : await this.services.managedInfobaseService.ensureReady('ui');
             this.expectedRefreshInvalidation = false;
             if (generation !== this.loadGeneration || this.view !== view || !view.visible) {
                 return;
@@ -484,7 +512,7 @@ export class InfobaseSidebarProvider implements vscode.WebviewViewProvider, vsco
                 runtimeClients: clientView?.runtimeClients?.map(row => row.name) ?? [],
                 clients: clientView?.rows ?? [], clientBusy: !!clientView?.pendingAction || !!clientView?.connection.busy };
         });
-        await this.view?.webview.postMessage({ command: 'state', ...model, items });
+        await this.view?.webview.postMessage({ command: 'state', ...model, items, launcherAvailable: this.services.launcherAvailable?.() });
     }
 
     private updateClientPoll(): void {
@@ -522,7 +550,7 @@ export class InfobaseSidebarProvider implements vscode.WebviewViewProvider, vsco
     <title>${t('Infobases')}</title>
 </head>
 <body>
-    <main class="infobase-sidebar" data-runtime-marker="${t('Running from KOT')}" data-pending-marker="${t('Infobase operation in progress')}" data-open-enterprise="${t('Open in 1C:Enterprise')}" data-open-designer="${t('Open in Designer')}" data-maintenance="${t('Maintenance actions')}" data-open-form-explorer="${t('Open KOT Form Explorer')}" data-vanessa-clients="${t('Vanessa test clients')}" data-open-vanessa="${t('Open with Vanessa')}" data-test-clients="${t('Test clients')}" data-enterprise-mode="${t('Enterprise')}" data-designer-mode="${t('Designer')}" data-no-clients="${t('Add a test client to open this infobase in Vanessa.')}" data-default-user="${t('Default user')}" data-connect="${t('Connect')}" data-disconnect="${t('Disconnect')}" data-add-to-vanessa="${t('Add to Vanessa')}" data-copy="${t('Copy infobase')}" data-recreate="${t('Recreate infobase')}" data-update-configuration="${t('Update configuration')}" data-update-from-template="${t('Update from installed template')}" data-edit="${t('Edit infobase')}" data-add-to-launcher="${t('Add to 1C launcher')}" data-remove-from-launcher="${t('Remove from launcher')}" data-reveal="${t('Open infobase folder')}" data-logs="${t('Show infobase logs')}" data-export-dt="${t('Export DT')}" data-import-dt="${t('Import DT')}" data-restore-from-template="${t('Restore from installed template')}" data-export-cf="${t('Export .cf')}" data-general-heading="${t('Other actions')}" data-dt-heading="${t('Infobase data · DT')}" data-cf-heading="${t('Configuration · CF and files')}" data-kot-heading="${t('KOT tools')}" data-refreshing="${t('Refreshing infobases...')}" data-loading="${t('Loading infobases...')}" data-empty="${t('No managed infobases')}" data-running="${t('Running action...')}" data-error="${t('Unable to load infobases')}">
+    <main class="infobase-sidebar" data-runtime-marker="${t('Running from KOT')}" data-pending-marker="${t('Infobase operation in progress')}" data-open-enterprise="${t('Open in 1C:Enterprise')}" data-open-designer="${t('Open in Designer')}" data-maintenance="${t('Maintenance actions')}" data-open-form-explorer="${t('Open KOT Form Explorer')}" data-vanessa-clients="${t('Vanessa test clients')}" data-open-vanessa="${t('Open with Vanessa')}" data-test-clients="${t('Test clients')}" data-enterprise-mode="${t('Enterprise')}" data-designer-mode="${t('Designer')}" data-no-clients="${t('Add a test client to open this infobase in Vanessa.')}" data-default-user="${t('Default user')}" data-connect="${t('Connect')}" data-disconnect="${t('Disconnect')}" data-add-to-vanessa="${t('Add to Vanessa')}" data-copy="${t('Copy infobase')}" data-recreate="${t('Recreate infobase')}" data-update-configuration="${t('Update configuration')}" data-update-from-template="${t('Update from installed template')}" data-edit="${t('Edit infobase')}" data-forget-personal="${t('Remove from KOT')}" data-import-personal="${t('Keep in manual mode')}" data-unpin-personal="${t('Remove from manual mode')}" data-add-to-launcher="${t('Add to 1C launcher')}" data-remove-from-launcher="${t('Remove from launcher')}" data-reveal="${t('Open infobase folder')}" data-logs="${t('Show infobase logs')}" data-export-dt="${t('Export DT')}" data-import-dt="${t('Import DT')}" data-restore-from-template="${t('Restore from installed template')}" data-export-cf="${t('Export .cf')}" data-general-heading="${t('Other actions')}" data-dt-heading="${t('Infobase data · DT')}" data-cf-heading="${t('Configuration · CF and files')}" data-kot-heading="${t('KOT tools')}" data-refreshing="${t('Refreshing infobases...')}" data-loading="${t('Loading infobases...')}" data-empty="${t('No managed infobases')}" data-running="${t('Running action...')}" data-error="${t('Unable to load infobases')}">
         <div id="list" class="infobase-list" role="list" aria-label="${t('Infobases')}"></div>
         <div id="status" class="infobase-status" role="status" aria-live="polite"></div>
     </main>

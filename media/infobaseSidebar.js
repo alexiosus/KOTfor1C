@@ -9,11 +9,17 @@
     const list = document.getElementById('list');
     const persisted = vscode.getState() || {};
     let items = [];
+    let launcherAvailable = false;
     const expandedBases = new Set(Array.isArray(persisted.expandedBases) ? persisted.expandedBases : []);
     let uiState = protocol.createState({ selectedId: persisted.selectedId });
 
     function persistState() {
-        vscode.setState({ selectedId: uiState.selectedId, scrollTop: list.scrollTop, expandedBases: [...expandedBases] });
+        const personal = new Set(items.filter(item => item.personal).map(item => item.id));
+        vscode.setState({
+            selectedId: personal.has(uiState.selectedId) ? uiState.selectedId : null,
+            scrollTop: list.scrollTop,
+            expandedBases: [...expandedBases].filter(id => personal.has(id))
+        });
     }
 
     function icon(name, label) {
@@ -94,12 +100,15 @@
                 maintenanceItem(loc.copy, 'copy', 'copy', item),
                 maintenanceItem(loc.recreate, 'discard', 'recreate', item),
                 maintenanceItem(loc.edit, 'edit', 'edit', item),
-                maintenanceItem(
+                ...(!item.personal && item.launcherRegistered ? [maintenanceItem(loc.importPersonal, 'pin', 'importPersonal', item)] : []),
+                ...(item.personal && item.launcherRegistered ? [maintenanceItem(loc.unpinPersonal, 'pinned', 'unpinPersonal', item)] : []),
+                maintenanceItem(loc.forgetPersonal, 'remove', 'forgetPersonal', item),
+                ...(launcherAvailable ? [maintenanceItem(
                     item.launcherRegistered ? loc.removeFromLauncher : loc.addToLauncher,
                     item.launcherRegistered ? 'remove' : 'add',
                     item.launcherRegistered ? 'removeFromLauncher' : 'addToLauncher',
                     item
-                ),
+                )] : []),
                 maintenanceItem(loc.reveal, 'folder-opened', 'reveal', item),
                 maintenanceItem(loc.logs, 'output', 'logs', item)
             );
@@ -346,9 +355,11 @@
                 status.textContent = message.retainItems ? loc.refreshing : loc.loading;
                 break;
             case 'state':
+                if (launcherAvailable !== !!message.launcherAvailable) { lastRenderSignature = undefined; }
+                launcherAvailable = !!message.launcherAvailable;
                 items = Array.isArray(message.items) ? message.items : [];
                 uiState = protocol.withItems(uiState, items);
-                status.textContent = items.length === 0 ? loc.empty : '';
+                status.textContent = !items.length ? loc.empty : '';
                 persistState();
                 render();
                 break;

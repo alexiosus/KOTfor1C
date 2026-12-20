@@ -12,6 +12,7 @@ test('full manager binds client actions to an existing base and updates clients 
     const calls: Array<{ base: string; packet: unknown }> = []; const messages: any[] = []; let scans = 0;
     const noop = () => ({ dispose() {} });
     const dependencies: Record<string, unknown> = {
+        './infobaseMode': { launcherAvailable: () => true, launcherEnabled: () => false },
         vscode: { workspace: { onDidChangeConfiguration: noop }, commands: { executeCommand: async () => undefined } },
         './vanessaInfobaseClients': clientService,
         './vanessaControlClients': runtimeClients,
@@ -28,7 +29,7 @@ test('full manager binds client actions to an existing base and updates clients 
         handle: async (base: string, packet: unknown) => { calls.push({ base, packet }); return true; }
     });
     panel.panel = { webview: { postMessage: async (value: unknown) => messages.push(value) } };
-    panel.infobases = [{ infobasePath: 'C:\\QA', displayName: 'QA' }]; panel.selectedInfobasePath = 'C:\\QA';
+    panel.infobases = [{ infobasePath: 'C:\\QA', displayName: 'QA', sources: ['manual'] }]; panel.selectedInfobasePath = 'C:\\QA';
     await panel.handleMessage({ command: 'clientRefresh', infobasePath: 'c:\\qa' });
     assert.equal(calls[0].base, 'C:\\QA'); assert.equal(scans, 0);
     assert.equal(messages.at(-1).state.vanessaClients.base, 'C:\\QA');

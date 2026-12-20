@@ -9,7 +9,7 @@ import type { RegisterLauncherInfobaseResult } from './infobasePicker';
 
 export interface AgentInfobasePorts {
     execute(args: readonly string[], log: string, authenticate?: boolean): Promise<void>;
-    register(infobase: string, name: string): Promise<RegisterLauncherInfobaseResult>;
+    register(infobase: string, name: string, onCreate: boolean): Promise<RegisterLauncherInfobaseResult>;
     idle(): boolean;
     provenance(): Promise<unknown>;
 }
@@ -109,7 +109,7 @@ export class AgentInfobases {
     private async register(id: string, infobase: string, environmentId = id, name?: string) {
         let launcher: RegisterLauncherInfobaseResult | { status: 'failed'; error: string };
         try {
-            launcher = await this.ports.register(infobase, name ?? `KOT Agent ${path.basename(this.workspace.root)} ${environmentId.slice(0, 8)}`);
+            launcher = await this.ports.register(infobase, name ?? `KOT Agent ${path.basename(this.workspace.root)} ${environmentId.slice(0, 8)}`, environmentId === id);
         } catch (error) {
             launcher = { status: 'failed', error: error instanceof Error ? error.message : 'Launcher registration failed.' };
         }

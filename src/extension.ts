@@ -156,6 +156,7 @@ import {
 } from './scenarioCategoryCodeLens';
 import { resolveVanessaTemplateRoot } from './userStepCreator';
 import type { UserStepLibraryRoot } from './userStepCommands';
+import { infobaseModeSetting, launcherAvailable, launcherVisibleIn } from './infobaseMode';
 import { ManagedInfobaseService } from './managedInfobaseService';
 import { ScenarioRelationshipService } from './scenarioRelationshipService';
 import {
@@ -934,12 +935,19 @@ export async function activate(context: vscode.ExtensionContext) {
         },
         onDidChangeActiveProfile: activeProfileChangeEvent,
         workspaceRootPath: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null,
+        collectFor: async (surface, active) => {
+            if (!launcherVisibleIn(surface)) { return; }
+            const { collectManagedInfobases } = await import('./infobaseManager.js');
+            return collectManagedInfobases(context, active, surface);
+        },
         collect: async activeProfileInfobasePath => {
             const { collectManagedInfobases } = await import('./infobaseManager.js');
             return collectManagedInfobases(context, activeProfileInfobasePath);
         }
     });
-    context.subscriptions.push(managedInfobaseService);
+    context.subscriptions.push(managedInfobaseService, vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration(infobaseModeSetting)) { managedInfobaseService.invalidate(); }
+    }));
     const loadFormExplorerPanel = createDeferredResourceLoader(
         async () => {
             const { FormExplorerPanel } = await import('./formExplorerPanel.js');
@@ -1205,7 +1213,7 @@ export async function activate(context: vscode.ExtensionContext) {
         ),
         vscode.commands.registerCommand(
             'kotTestToolkit.openSettings',
-            () => kotWorkspacePanel.open('settings')
+            (section?: unknown) => kotWorkspacePanel.open('settings', section === 'infobases' ? section : undefined)
         )
     );
 
@@ -1629,6 +1637,8 @@ export async function activate(context: vscode.ExtensionContext) {
         refreshDefinitions: refreshStepDefinitions
     });
     const infobaseSidebarProvider = new InfobaseSidebarProvider({
+        launcherAvailable,
+        showLauncher: () => launcherVisibleIn('ui'),
         translate: uiTranslator,
         clients: vanessaInfobaseClients,
         connectVanessa: async () => { await vscode.commands.executeCommand('kotTestToolkit.vanessaControl.connect'); },

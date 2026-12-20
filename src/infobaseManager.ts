@@ -1,5 +1,7 @@
-import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
+import { launcherAvailable, launcherEnabled, launcherSettings, launcherVisibleIn, registrationConsent } from './infobaseMode';
+import { kotWorkspace, kotWindow, assertKotPath, hasKotInteraction } from './kotInteraction';
 import * as cp from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -10,7 +12,10 @@ import { getFormExplorerSnapshotPath } from './formExplorerPaths';
 import { parseFormExplorerSnapshotText } from './formExplorerTypes';
 import {
     discoverLauncherInfobases,
+    pickLauncherEntries,
+    unregisterInfobasesFromLauncher,
     registerInfobaseInLauncher,
+    prepareLauncherUpdate,
     updateInfobaseInLauncher,
     unregisterInfobaseFromLauncher
 } from './infobasePicker';
@@ -45,6 +50,7 @@ const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 const INFOBASE_MANAGER_OUTPUT_CHANNEL_NAME = 'KOT Infobase Manager';
+export const INFOBASE_MANAGER_MANUAL_ORDER_KEY = 'infobaseManager.manualOrder';
 const INFOBASE_MANAGER_METADATA_KEY = 'infobaseManager.metadataByPath';
 const INFOBASE_MANAGER_MANUAL_ENTRIES_KEY = 'infobaseManager.manualEntries';
 const RUN_VANESSA_CUSTOM_INFOBASE_KEY = 'runVanessa.customInfobaseByScenario';
@@ -52,7 +58,7 @@ const INFOBASE_MARKER_FILE_NAME = '1Cv8.1CD';
 
 export type ManagedInfobaseKind = OneCInfobaseConnection['kind'];
 export type ManagedInfobaseRole = 'startup' | 'vanessa' | 'formExplorer' | 'snapshot';
-export type ManagedInfobaseSource = 'launcher' | 'runtime' | 'manual' | 'snapshot' | 'workspaceState' | 'profile';
+export type ManagedInfobaseSource = 'launcher' | 'runtime' | 'manual' | 'imported' | 'snapshot' | 'workspaceState' | 'profile';
 export type ManagedInfobaseState = 'ready' | 'empty' | 'dirty' | 'missing';
 export type ManagedInfobaseStateHint = Exclude<ManagedInfobaseState, 'missing'>;
 export type ManagedInfobaseLogKind = 'file' | 'directory';
@@ -119,7 +125,6 @@ export interface ManagedInfobaseMetadataPatch {
     addRoles?: readonly ManagedInfobaseRole[];
     stateHint?: ManagedInfobaseStateHint | null;
     hidden?: boolean | null;
-    excludedFromKot?: boolean;
 }
 
 interface StoredManagedInfobaseMetadata {
@@ -137,13 +142,13 @@ interface StoredManagedInfobaseMetadata {
     roles?: ManagedInfobaseRole[];
     stateHint?: ManagedInfobaseStateHint;
     hidden?: boolean;
-    excludedFromKot?: boolean;
 }
 
 interface StoredManualInfobaseEntry {
     infobasePath: string;
     displayName?: string;
     addedAt?: string;
+    imported?: boolean;
 }
 
 interface SnapshotObservation {
@@ -440,7 +445,7 @@ function stripDialogSuppressionArgs(args: string[]): string[] {
 }
 
 function getStoredMetadataMap(context: vscode.ExtensionContext): Record<string, StoredManagedInfobaseMetadata> {
-    return context.workspaceState.get<Record<string, StoredManagedInfobaseMetadata>>(INFOBASE_MANAGER_METADATA_KEY, {});
+    return { ...context.workspaceState.get<Record<string, StoredManagedInfobaseMetadata>>(INFOBASE_MANAGER_METADATA_KEY, {}) };
 }
 
 async function saveStoredMetadataMap(
@@ -652,6 +657,13 @@ async function moveManagedInfobaseReferences(
         await saveStoredManualEntries(context, nextManualEntries);
     }
 
+    await restoreConnections(context, [resolvedNextPath]);
+    const order = context.workspaceState.get<string[]>(INFOBASE_MANAGER_MANUAL_ORDER_KEY, []);
+    if (order.includes(currentKey)) {
+        await context.workspaceState.update(INFOBASE_MANAGER_MANUAL_ORDER_KEY,
+            [...new Set(order.map(key => key === currentKey ? nextKey : key))]);
+    }
+
     const customInfobaseMap = getRunVanessaCustomInfobaseMap(context);
     let customInfobaseMapChanged = false;
     for (const [scenarioName, configuredPath] of Object.entries(customInfobaseMap)) {
@@ -720,39 +732,62 @@ function mergeRoles(
     return order.filter(role => roleSet.has(role));
 }
 
+const excludedKey = 'infobaseManager.excludedFromKot';
+
+// Keep only a fingerprint of each excluded connection, never a copy of the launcher list.
+function exclusionId(value: string): string {
+    return createHash('sha256').update(normalizePathForCompare(value)).digest('hex');
+}
+
+function exclusions(context: vscode.ExtensionContext): Set<string> {
+    const stored = context.workspaceState.get<string[]>(excludedKey, []);
+    return new Set(Array.isArray(stored) ? stored : []);
+}
+
+async function restoreConnections(context: vscode.ExtensionContext, paths: readonly string[]): Promise<void> {
+    const excluded = exclusions(context);
+    const before = excluded.size;
+    if (!before) { return; }
+    for (const value of paths) { excluded.delete(exclusionId(value)); }
+    if (before !== excluded.size) { await context.workspaceState.update(excludedKey, [...excluded]); }
+}
+
 export async function rememberManualInfobase(
     context: vscode.ExtensionContext,
     infobasePath: string,
     displayName?: string | null
 ): Promise<void> {
-    const trimmedPath = infobasePath.trim();
-    if (!trimmedPath) {
-        return;
+    await rememberInfobases(context, [{ infobasePath, displayName }]);
+}
+
+async function rememberInfobases(
+    context: vscode.ExtensionContext,
+    selected: readonly { infobasePath: string; displayName?: string | null }[],
+    fromLauncher = false
+): Promise<number> {
+    if (!selected.length) { return 0; }
+    const entries = new Map(getStoredManualEntries(context).map(entry => [normalizePathForCompare(entry.infobasePath), entry]));
+    const metadata = getStoredMetadataMap(context);
+    let changed = false;
+    let added = 0;
+    for (const item of selected) {
+        if (!item.infobasePath.trim()) { continue; }
+        const infobasePath = normalizeInfobaseReferenceValue(item.infobasePath);
+        const key = normalizePathForCompare(infobasePath);
+        if (metadata[key]?.hidden) {
+            metadata[key] = { ...metadata[key], hidden: false };
+            changed = true;
+        }
+        if (fromLauncher && entries.has(key)) { continue; }
+        const displayName = item.displayName ? sanitizeDisplayName(item.displayName) : entries.get(key)?.displayName;
+        if (!entries.has(key)) { added += 1; }
+        entries.set(key, { infobasePath, displayName, imported: fromLauncher || entries.get(key)?.imported,
+            addedAt: entries.get(key)?.addedAt ?? new Date().toISOString() });
     }
-
-    const normalizedPath = normalizeInfobaseReferenceValue(trimmedPath);
-    const manualEntries = getStoredManualEntries(context);
-    const normalizedKey = normalizePathForCompare(normalizedPath);
-    const existingEntryIndex = manualEntries.findIndex(entry =>
-        normalizePathForCompare(entry.infobasePath) === normalizedKey
-    );
-
-    const nextEntry: StoredManualInfobaseEntry = {
-        infobasePath: normalizedPath,
-        displayName: isTruthyText(displayName) ? sanitizeDisplayName(displayName) : undefined,
-        addedAt: new Date().toISOString()
-    };
-
-    if (existingEntryIndex >= 0) {
-        manualEntries[existingEntryIndex] = {
-            ...manualEntries[existingEntryIndex],
-            ...nextEntry
-        };
-    } else {
-        manualEntries.push(nextEntry);
-    }
-
-    await saveStoredManualEntries(context, manualEntries);
+    await saveStoredManualEntries(context, [...entries.values()]);
+    await restoreConnections(context, selected.map(item => item.infobasePath));
+    if (changed) { await saveStoredMetadataMap(context, metadata); }
+    return added;
 }
 
 async function updateManualInfobaseDisplayNameIfPresent(
@@ -787,12 +822,15 @@ export async function forgetManualInfobase(
     await saveStoredManualEntries(context, manualEntries);
 }
 
+export async function removePersonalInfobaseInteractive(context: vscode.ExtensionContext, record: ManagedInfobaseRecord): Promise<void> {
+    await runInfobaseBatch(context, [record], 'forget', await getTranslator(context.extensionUri));
+}
+
 export async function forgetManagedInfobase(
     context: vscode.ExtensionContext,
     infobasePath: string
 ): Promise<void> {
-    await purgeManagedInfobaseReferences(context, infobasePath);
-    INFOBASE_AUTH_CACHE.delete(normalizePathForCompare(infobasePath));
+    await removeInfobasesFromKot(context, [{ infobasePath }]);
 }
 
 export async function updateManagedInfobaseMetadata(
@@ -922,8 +960,6 @@ export async function updateManagedInfobaseMetadata(
             delete nextEntry.hidden;
         }
     }
-    if (patch.excludedFromKot === true) { nextEntry.excludedFromKot = true; }
-    if (patch.excludedFromKot === false) { delete nextEntry.excludedFromKot; }
 
     metadataMap[metadataKey] = nextEntry;
     await saveStoredMetadataMap(context, metadataMap);
@@ -937,27 +973,82 @@ export async function setManagedInfobaseHidden(
     await updateManagedInfobaseMetadata(context, infobasePath, { hidden });
 }
 
-export async function removeInfobaseFromKot(context: vscode.ExtensionContext, infobasePath: string): Promise<void> {
-    await updateManagedInfobaseMetadata(context, infobasePath, { excludedFromKot: true });
-    await forgetManualInfobase(context, infobasePath);
+export async function removeInfobasesFromKot(
+    context: vscode.ExtensionContext, records: readonly Pick<ManagedInfobaseRecord, 'infobasePath'>[], deleted = false
+): Promise<void> {
+    const keys = new Set(records.map(record => normalizePathForCompare(record.infobasePath)));
+    const personal = getStoredManualEntries(context);
+    const entries = personal.filter(entry => !keys.has(normalizePathForCompare(entry.infobasePath)));
+    if (!deleted && launcherEnabled()) {
+        const excluded = exclusions(context);
+        for (const key of keys) { excluded.add(exclusionId(key)); }
+        if (excluded.size) { await context.workspaceState.update(excludedKey, [...excluded]); }
+    }
+    const order = context.workspaceState.get<string[]>(INFOBASE_MANAGER_MANUAL_ORDER_KEY, []);
+    await saveStoredManualEntries(context, entries);
+    await context.workspaceState.update(INFOBASE_MANAGER_MANUAL_ORDER_KEY, order.filter(key => !keys.has(key)));
+    const metadata = getStoredMetadataMap(context);
+    for (const key of keys) {
+        INFOBASE_AUTH_CACHE.delete(key);
+        delete metadata[key];
+    }
+    await saveStoredMetadataMap(context, metadata);
+    if (deleted) {
+        await saveRunVanessaCustomInfobaseMap(context, Object.fromEntries(Object.entries(getRunVanessaCustomInfobaseMap(context))
+            .filter(([, value]) => !keys.has(normalizePathForCompare(value)))));
+    }
+}
+
+export async function clearPreviousInfobaseData(context: vscode.ExtensionContext, t: Translator): Promise<void> {
+    const clear = t('Clear history');
+    if (await vscode.window.showWarningMessage(t('Clear old infobase data for this workspace?'), {
+        modal: true, detail: t('Clear history and launch keys outside the personal list. Keep exclusions, personal entries, project profiles and files.')
+    }, clear) !== clear) { return; }
+    const keep = new Set(getStoredManualEntries(context).map(entry => normalizePathForCompare(entry.infobasePath)));
+    const metadata = Object.entries(getStoredMetadataMap(context)).filter(([key]) => keep.has(key));
+    await saveStoredMetadataMap(context, Object.fromEntries(metadata));
+    const order = context.workspaceState.get<string[]>(INFOBASE_MANAGER_MANUAL_ORDER_KEY, []);
+    await context.workspaceState.update(INFOBASE_MANAGER_MANUAL_ORDER_KEY, order.filter(key => keep.has(key)));
+    INFOBASE_AUTH_CACHE.clear();
+}
+
+export async function restoreExcludedInfobases(context: vscode.ExtensionContext, t: Translator): Promise<void> {
+    if (hasKotInteraction() || !launcherEnabled()) { return; }
+    const excluded = exclusions(context);
+    if (!excluded.size) { void vscode.window.showInformationMessage(t('No excluded launcher entries.')); return; }
+    const entries = await pickLauncherEntries(t, { personal: new Set(), restore: value => excluded.has(exclusionId(value)) });
+    await restoreConnections(context, entries.map(entry => entry.infobasePath));
 }
 
 export async function createOrAddInfobaseInteractive(context: vscode.ExtensionContext): Promise<string | undefined> {
     const t = await getTranslator(context.extensionUri);
-    const choices = [{ label: t('Create infobase'), create: true }, { label: t('Add existing infobase'), create: false }];
+    const choices = [
+        { label: t('Create infobase'), action: 'create' },
+        { label: t('Add file infobase'), action: 'file' },
+        { label: t('Add server infobase'), action: 'server' }
+    ];
+    if (!hasKotInteraction() && launcherAvailable()) {
+        choices.push({ label: t('Choose from the 1C launcher list…'), action: 'import' });
+    }
     const choice = await kotUi.showQuickPick(choices, { title: t('Add infobase') });
+    if (choice?.action === 'import') {
+        const personal = new Set(getStoredManualEntries(context).map(entry => normalizePathForCompare(entry.infobasePath)));
+        const entries = await pickLauncherEntries(t, { personal });
+        await rememberInfobases(context, entries.map(entry => ({ infobasePath: entry.infobasePath, displayName: entry.name })), true);
+        return entries[0]?.infobasePath;
+    }
     if (!choice) { return; }
-    if (choice.create) {
+    if (choice.action === 'create') {
         const target = await createInfobaseInteractive(context);
-        if (target) { await updateManagedInfobaseMetadata(context, target, { hidden: false, excludedFromKot: false }); }
+        if (target) { await updateManagedInfobaseMetadata(context, target, { hidden: false }); }
         return target ?? undefined;
     }
-    return addExistingInfobaseInteractive(context);
+    return addExistingInfobaseInteractive(context, choice.action === 'server');
 }
 
-export async function addExistingInfobaseInteractive(context: vscode.ExtensionContext): Promise<string | undefined> {
+export async function addExistingInfobaseInteractive(context: vscode.ExtensionContext, server?: boolean): Promise<string | undefined> {
     const t = await getTranslator(context.extensionUri);
-    const type = await kotUi.showQuickPick([{ label: t('File infobase'), server: false }, { label: t('Server infobase'), server: true }],
+    const type = server !== undefined ? { server } : await kotUi.showQuickPick([{ label: t('File infobase'), server: false }, { label: t('Server infobase'), server: true }],
         { title: t('Add existing infobase') });
     if (!type) { return; }
     let target: string | undefined;
@@ -974,7 +1065,7 @@ export async function addExistingInfobaseInteractive(context: vscode.ExtensionCo
     }
     if (target) {
         await rememberManualInfobase(context, target, null);
-        await updateManagedInfobaseMetadata(context, target, { hidden: false, excludedFromKot: false });
+        await updateManagedInfobaseMetadata(context, target, { hidden: false });
     }
     return target;
 }
@@ -1065,7 +1156,7 @@ function sortManagedInfobaseRoles(roles: Iterable<ManagedInfobaseRole>): Managed
 }
 
 function sortManagedInfobaseSources(sources: Iterable<ManagedInfobaseSource>): ManagedInfobaseSource[] {
-    const order: ManagedInfobaseSource[] = ['launcher', 'runtime', 'manual', 'snapshot', 'workspaceState', 'profile'];
+    const order: ManagedInfobaseSource[] = ['launcher', 'runtime', 'manual', 'imported', 'snapshot', 'workspaceState', 'profile'];
     const sourceSet = new Set<ManagedInfobaseSource>(sources);
     return order.filter(source => sourceSet.has(source));
 }
@@ -1084,6 +1175,7 @@ function shouldHideManagedInfobaseByDefault(
 
     return !sources.has('launcher')
         && !sources.has('manual')
+        && !sources.has('imported')
         && !sources.has('snapshot');
 }
 
@@ -1171,13 +1263,39 @@ async function buildManagedInfobaseLogTargets(
     return result;
 }
 
+export async function importLauncherRows(context: vscode.ExtensionContext, records: readonly ManagedInfobaseRecord[]): Promise<number> {
+    if (!launcherAvailable() || hasKotInteraction()) { return 0; }
+    return rememberInfobases(context, records.filter(record => record.launcherRegistered), true);
+}
+
+export async function unpinLauncherRows(context: vscode.ExtensionContext, records: readonly ManagedInfobaseRecord[]): Promise<number> {
+    if (!launcherEnabled() || hasKotInteraction()) { return 0; }
+    const keys = new Set(records.filter(record => record.launcherRegistered).map(record => normalizePathForCompare(record.infobasePath)));
+    if (!keys.size) { return 0; }
+    const personal = getStoredManualEntries(context);
+    const next = personal.filter(entry => !keys.has(normalizePathForCompare(entry.infobasePath)));
+    const removed = personal.length - next.length;
+    if (removed > 0) { await saveStoredManualEntries(context, next); }
+    return removed;
+}
+
 export async function collectManagedInfobases(
     context: vscode.ExtensionContext,
-    activeProfileInfobasePath?: string | null
+    activeProfileInfobasePath?: string | null,
+    source?: 'ui' | 'picker' | 'agent'
 ): Promise<ManagedInfobaseRecord[]> {
     const metadataMap = getStoredMetadataMap(context);
     const manualEntries = getStoredManualEntries(context);
-    const launcherEntries = await discoverLauncherInfobases();
+    const include = source !== undefined && launcherVisibleIn(source);
+    const excluded = exclusions(context);
+    const launcherEntries = include ? (await discoverLauncherInfobases()).filter(entry =>
+        !excluded.size || !excluded.has(exclusionId(entry.infobasePath))) : [];
+    const personal = new Set(manualEntries.map(entry => normalizePathForCompare(entry.infobasePath)));
+    const members = new Set(personal);
+    if (include) {
+        for (const entry of launcherEntries) { members.add(normalizePathForCompare(entry.infobasePath)); }
+    }
+    if (!members.size) { return []; }
     const snapshotObservations = await collectSnapshotObservations();
     const records = new Map<string, MutableManagedInfobaseRecord>();
 
@@ -1206,6 +1324,8 @@ export async function collectManagedInfobases(
 
         const normalizedReference = normalizeInfobaseReferenceValue(trimmedPath);
         const recordKey = normalizePathForCompare(normalizedReference);
+        // Other sources may annotate a listed base but cannot put it back after removal.
+        if (!members.has(recordKey)) { return; }
         let record = records.get(recordKey);
         if (!record) {
             record = {
@@ -1305,6 +1425,13 @@ export async function collectManagedInfobases(
         }
     };
 
+    for (const manualEntry of manualEntries) {
+        observeInfobase(manualEntry.infobasePath, {
+            displayNameHint: manualEntry.displayName || getInfobaseDisplayNameFallback(manualEntry.infobasePath),
+            addSources: [manualEntry.imported ? 'imported' : 'manual']
+        });
+    }
+
     if (isTruthyText(activeProfileInfobasePath)) {
         observeInfobase(activeProfileInfobasePath, {
             displayNameHint: getInfobaseDisplayNameFallback(activeProfileInfobasePath),
@@ -1341,31 +1468,14 @@ export async function collectManagedInfobases(
 
     const vanessaRuntimeDirectory = getVanessaRuntimeDirectory();
     if (vanessaRuntimeDirectory) {
-        const runtimeInfobasesDirectory = path.join(vanessaRuntimeDirectory, 'infobases');
-        try {
-            const entries = await fs.promises.readdir(runtimeInfobasesDirectory, { withFileTypes: true });
-            for (const entry of entries) {
-                if (!entry.isDirectory()) {
-                    continue;
-                }
-
-                const infobasePath = path.join(runtimeInfobasesDirectory, entry.name);
-                observeInfobase(infobasePath, {
-                    displayNameHint: entry.name,
-                    addSources: ['runtime'],
-                    addRoles: ['vanessa']
-                });
+        const folder = normalizePathForCompare(path.join(vanessaRuntimeDirectory, 'infobases'));
+        for (const record of records.values()) {
+            const file = getFileInfobaseDirectory(record.infobasePath);
+            if (file && normalizePathForCompare(path.dirname(file)) === folder) {
+                record.sources.add('runtime');
+                record.roles.add('vanessa');
             }
-        } catch {
-            // Ignore missing runtime infobases directory.
         }
-    }
-
-    for (const manualEntry of manualEntries) {
-        observeInfobase(manualEntry.infobasePath, {
-            displayNameHint: manualEntry.displayName || getInfobaseDisplayNameFallback(manualEntry.infobasePath),
-            addSources: ['manual']
-        });
     }
 
     for (const configuredInfobasePath of Object.values(getRunVanessaCustomInfobaseMap(context))) {
@@ -1418,7 +1528,7 @@ export async function collectManagedInfobases(
 
     const finalizedRecords: ManagedInfobaseRecord[] = [];
     for (const record of records.values()) {
-        if (metadataMap[normalizePathForCompare(record.infobasePath)]?.excludedFromKot) { continue; }
+        if (include && !launcherVisibleIn(source)) { return collectManagedInfobases(context, activeProfileInfobasePath, source); }
         const fileInfobasePath = getFileInfobaseDirectory(record.infobasePath);
         const exists = fileInfobasePath
             ? await directoryExists(fileInfobasePath)
@@ -1437,8 +1547,8 @@ export async function collectManagedInfobases(
             state = (await getDirectoryEntryCount(fileInfobasePath!)) === 0 ? 'empty' : 'dirty';
         }
 
-        const displayName = record.launcherName
-            || getExistingDisplayNameHint(record.displayNameHints)
+        const localName = !personal.has(record.id) && metadataMap[record.id]?.displayName;
+        const displayName = (localName && sanitizeDisplayName(localName)) || getExistingDisplayNameHint(record.displayNameHints)
             || record.locationLabel
             || record.infobasePath;
         const roles = sortManagedInfobaseRoles(record.roles);
@@ -1504,6 +1614,7 @@ export async function collectManagedInfobases(
         return left.infobasePath.localeCompare(right.infobasePath, undefined, { sensitivity: 'base' });
     });
 
+    if (include && !launcherVisibleIn(source)) { return collectManagedInfobases(context, activeProfileInfobasePath, source); }
     return finalizedRecords;
 }
 
@@ -1585,12 +1696,12 @@ export async function promptNewInfobaseTarget(
         const validationError = validateNewInfobasePath(t, selectedInfobasePath);
         if (!validationError) {
             const launcherName = await kotUi.showInputBox({
-                title: options?.launcherNameTitle || t('Enter name for new infobase in 1C launcher'),
+                title: launcherAvailable() && launcherSettings().registration === 'always' ? options?.launcherNameTitle || t('Enter name for new infobase in 1C launcher') : t('Enter infobase name in KOT'),
                 value: sanitizeDisplayName(options?.defaultName || path.basename(selectedInfobasePath) || 'KOT Infobase'),
                 ignoreFocusOut: true,
                 validateInput: value => value.trim()
                     ? null
-                    : t('Infobase launcher name cannot be empty.')
+                    : t('Infobase name cannot be empty.')
             });
             if (launcherName === undefined) {
                 return null;
@@ -2008,22 +2119,14 @@ async function assertInfobaseNotBusy(
         return;
     }
 
-    const probePath = `${markerPath}.kot-busy-check`;
-    let movedMarker = false;
+    const probePath = markerPath + '.kot-busy-check-' + Date.now();
     try {
         await fs.promises.rename(markerPath, probePath);
-        movedMarker = true;
     } catch {
         throw new Error(t('Infobase appears to be in use and cannot be modified right now: {0}', fileInfobasePath));
-    } finally {
-        if (movedMarker) {
-            try {
-                await fs.promises.rename(probePath, markerPath);
-            } catch {
-                // Best-effort rollback.
-            }
-        }
     }
+    // A failed rollback must stop the operation before any destructive step.
+    await fs.promises.rename(probePath, markerPath);
 }
 
 function assertFileInfobaseRecord(
@@ -2092,12 +2195,14 @@ export async function createInfobaseWithLauncherRegistration(
                 output,
                 t
             );
-            progress.report({ message: t('Registering infobase in 1C launcher...') });
-            await registerInfobaseInLauncher(infobasePath, launcherRegistrationName);
+            await rememberManualInfobase(context, infobasePath, launcherRegistrationName);
+            if (await registrationConsent(t, launcherRegistrationName)) {
+                progress.report({ message: t('Registering infobase in 1C launcher...') });
+                await registerInfobaseInLauncher(infobasePath, launcherRegistrationName, 'confirmed');
+            }
         }
     );
 
-    await rememberManualInfobase(context, infobasePath, launcherRegistrationName);
     await updateManagedInfobaseMetadata(context, infobasePath, {
         displayName: launcherRegistrationName,
         addRoles: options?.addRoles || [],
@@ -2189,12 +2294,14 @@ export async function copyInfobaseInteractive(
             await ensureDirectory(path.dirname(copyTarget.infobasePath));
             await copyDirectoryContents(fileInfobasePath, copyTarget.infobasePath);
 
-            progress.report({ message: t('Registering copied infobase in 1C launcher...') });
-            await registerInfobaseInLauncher(copyTarget.infobasePath, copyTarget.launcherRegistrationName);
+            await rememberManualInfobase(context, copyTarget.infobasePath, copyTarget.launcherRegistrationName);
+            if (await registrationConsent(t, copyTarget.launcherRegistrationName)) {
+                progress.report({ message: t('Registering copied infobase in 1C launcher...') });
+                await registerInfobaseInLauncher(copyTarget.infobasePath, copyTarget.launcherRegistrationName, 'confirmed');
+            }
         }
     );
 
-    await rememberManualInfobase(context, copyTarget.infobasePath, copyTarget.launcherRegistrationName);
     await updateManagedInfobaseMetadata(context, copyTarget.infobasePath, {
         displayName: copyTarget.launcherRegistrationName,
         startupParametersMode: infobase.startupParametersMode,
@@ -2207,7 +2314,9 @@ export async function copyInfobaseInteractive(
 
 export async function exportInfobaseToDtInteractive(
     context: vscode.ExtensionContext,
-    infobasePath: string
+    infobasePath: string,
+    deleting: readonly string[] = [],
+    backups: ReadonlySet<string> = new Set()
 ): Promise<string | null> {
     const t = await getTranslator(context.extensionUri);
     assertNonWebInfobaseReference(t, infobasePath, t('Export DT'));
@@ -2234,6 +2343,13 @@ export async function exportInfobaseToDtInteractive(
     }
 
     const targetDtPath = path.resolve(selectedTarget.fsPath);
+    if (deleting.length) {
+        const parent = await fs.promises.realpath(path.dirname(targetDtPath));
+        if (deleting.some(directory => containsPath(directory, parent)) || backups.has(normalizePathForCompare(targetDtPath))
+            || await pathExists(targetDtPath)) {
+            throw new Error(t('Choose a new DT file outside all folders being deleted.'));
+        }
+    }
     const logsDirectory = path.join(workspaceRootPath, '.vscode', 'kot-runtime', 'infobase-manager', 'logs');
     await ensureDirectory(logsDirectory);
     const logPath = path.join(
@@ -2270,6 +2386,7 @@ export async function exportInfobaseToDtInteractive(
         }
     );
 
+    if (deleting.length && !(await fs.promises.stat(targetDtPath)).size) { throw new Error(t('DT backup is empty.')); }
     return targetDtPath;
 }
 
@@ -2420,7 +2537,7 @@ export async function recreateInfobaseInteractive(
                 t
             );
 
-            if (infobase.launcherName) {
+            if (launcherEnabled() && infobase.launcherName) {
                 progress.report({ message: t('Refreshing infobase registration in 1C launcher...') });
                 await registerInfobaseInLauncher(fileInfobasePath, infobase.launcherName);
             }
@@ -2692,7 +2809,7 @@ export async function renameInfobaseInteractive(
     const t = await getTranslator(context.extensionUri);
     const nextDisplayName = await kotUi.showInputBox({
         title: t('Rename infobase'),
-        value: infobase.launcherName || infobase.displayName || getInfobaseDisplayNameFallback(infobase.infobasePath) || 'KOT Infobase',
+        value: infobase.displayName || infobase.launcherName || getInfobaseDisplayNameFallback(infobase.infobasePath) || 'KOT Infobase',
         ignoreFocusOut: true,
         validateInput: value => value.trim()
             ? null
@@ -2707,17 +2824,16 @@ export async function renameInfobaseInteractive(
         return null;
     }
 
-    if (normalizedDisplayName === (infobase.launcherName || infobase.displayName)) {
+    if (normalizedDisplayName === infobase.displayName
+        && (!infobase.launcherRegistered || normalizedDisplayName === infobase.launcherName)) {
         return normalizedDisplayName;
     }
 
-    if (infobase.launcherRegistered) {
-        const updateResult = await updateInfobaseInLauncher(infobase.infobasePath, {
-            preferredName: normalizedDisplayName
+    if (launcherAvailable()) {
+        await updateInfobaseInLauncher(infobase.infobasePath, {
+            preferredName: normalizedDisplayName,
+            confirmedOnce: true, translate: t
         });
-        if (updateResult.status === 'notFound') {
-            await registerInfobaseInLauncher(infobase.infobasePath, normalizedDisplayName);
-        }
     }
 
     await updateManualInfobaseDisplayNameIfPresent(context, infobase.infobasePath, normalizedDisplayName);
@@ -2797,6 +2913,18 @@ export async function configureInfobaseStartupParametersInteractive(
     return normalizedStartupParameters;
 }
 
+async function prepareFolderChange(
+    context: vscode.ExtensionContext, current: string, target: string, t: Translator
+) {
+    const key = normalizePathForCompare(target);
+    if (getStoredManualEntries(context).some(entry => normalizePathForCompare(entry.infobasePath) === key)) {
+        throw new Error(t('The target folder is already in KOT. Choose another folder or use the existing entry.'));
+    }
+    if (!launcherAvailable()) { return; }
+    // A path change must keep the name in each launcher list, including local aliases.
+    return prepareLauncherUpdate(current, { nextInfobasePath: target, confirmedOnce: true, translate: t });
+}
+
 export async function moveInfobaseInteractive(
     context: vscode.ExtensionContext,
     infobase: ManagedInfobaseRecord
@@ -2855,19 +2983,26 @@ export async function moveInfobaseInteractive(
             cancellable: false
         },
         async progress => {
+            const applyLauncher = await prepareFolderChange(context, fileInfobasePath, nextInfobasePath, t);
             progress.report({ message: t('Moving infobase files...') });
             await ensureDirectory(path.dirname(nextInfobasePath));
             await moveDirectoryWithFallback(fileInfobasePath, nextInfobasePath);
 
             progress.report({ message: t('Updating infobase references...') });
-            if (infobase.launcherRegistered || infobase.launcherName) {
-                const launcherUpdate = await updateInfobaseInLauncher(fileInfobasePath, {
-                    nextInfobasePath,
-                    preferredName: infobase.launcherName || infobase.displayName
-                });
-                if (launcherUpdate.status === 'notFound' && infobase.launcherName) {
-                    await registerInfobaseInLauncher(nextInfobasePath, infobase.launcherName);
+            try {
+                await applyLauncher?.();
+            } catch (error) {
+                try {
+                    if (fs.existsSync(fileInfobasePath)) { throw new Error(t('Target directory already exists: {0}', fileInfobasePath)); }
+                    await moveDirectoryWithFallback(nextInfobasePath, fileInfobasePath);
+                } catch (rollbackError) {
+                    // If the directory cannot be moved back, keep it reachable even for launcher-only bases.
+                    await moveManagedInfobaseReferences(context, fileInfobasePath, nextInfobasePath);
+                    await rememberManualInfobase(context, nextInfobasePath, infobase.displayName);
+                    throw new Error(t('Launcher update and folder rollback failed. Check the infobase at {0} and the launcher backups. {1}',
+                        nextInfobasePath, String(error) + ' / ' + String(rollbackError)));
                 }
+                throw error;
             }
         }
     );
@@ -2910,15 +3045,8 @@ export async function reassignInfobasePathInteractive(
         throw new Error(validationError);
     }
 
-    if (infobase.launcherRegistered || infobase.launcherName) {
-        const launcherUpdate = await updateInfobaseInLauncher(fileInfobasePath, {
-            nextInfobasePath,
-            preferredName: infobase.launcherName || infobase.displayName
-        });
-        if (launcherUpdate.status === 'notFound' && infobase.launcherName) {
-            await registerInfobaseInLauncher(nextInfobasePath, infobase.launcherName);
-        }
-    }
+    const applyLauncher = await prepareFolderChange(context, fileInfobasePath, nextInfobasePath, t);
+    await applyLauncher?.();
 
     await moveManagedInfobaseReferences(context, fileInfobasePath, nextInfobasePath);
     await updateManagedInfobaseMetadata(context, nextInfobasePath, {
@@ -2932,77 +3060,161 @@ export async function reassignInfobasePathInteractive(
     return nextInfobasePath;
 }
 
-export async function deleteInfobaseInteractive(
-    context: vscode.ExtensionContext,
-    infobase: ManagedInfobaseRecord
-): Promise<void> {
+export type InfobaseBatchOperation = 'forget' | 'unregister' | 'delete';
+
+function containsPath(parent: string, child: string): boolean {
+    const relative = path.relative(parent, child);
+    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+}
+
+function hasNestedTargets(paths: readonly string[]): boolean {
+    const targets = new Set(paths.map(normalizePathForCompare));
+    if (targets.size !== paths.length) { return true; }
+    return paths.some(file => {
+        let parent = path.dirname(file);
+        while (parent !== file) {
+            if (targets.has(normalizePathForCompare(parent))) { return true; }
+            file = parent;
+            parent = path.dirname(file);
+        }
+        return false;
+    });
+}
+
+async function verifyDeletionTarget(record: ManagedInfobaseRecord, t: Translator): Promise<string> {
+    const directory = assertFileInfobaseRecord(t, record, t('Delete infobase'));
+    const resolved = path.resolve(directory);
+    const marker = path.join(resolved, INFOBASE_MARKER_FILE_NAME);
+    const roots = vscode.workspace.workspaceFolders ?? [];
+    if (!record.exists || !record.markerExists || !path.isAbsolute(directory) || resolved === path.parse(resolved).root
+        || record.roles.includes('startup') || roots.some(root => containsPath(resolved, root.uri.fsPath))
+        || managedInfobaseRuntimeTracker.runningIdentities().has(record.id)
+        || (await fs.promises.lstat(resolved)).isSymbolicLink()
+        || normalizePathForCompare(await fs.promises.realpath(resolved)) !== normalizePathForCompare(resolved)
+        || !(await fs.promises.lstat(marker)).isFile()) {
+        throw new Error(t('Unsafe or busy infobase folder: {0}', directory));
+    }
+    await assertInfobaseNotBusy(resolved, t);
+    return resolved;
+}
+
+export async function deleteInfobaseInteractive(context: vscode.ExtensionContext, infobase: ManagedInfobaseRecord): Promise<void> {
     const t = await getTranslator(context.extensionUri);
-    const fileInfobasePath = assertFileInfobaseRecord(t, infobase, t('Delete infobase'));
-    const confirmation = await kotUi.showWarningMessage(
-        t('Delete infobase "{0}" completely (files and launcher registration)?', infobase.displayName),
-        { modal: true },
-        t('Delete infobase')
-    );
-    if (confirmation !== t('Delete infobase')) {
+    assertFileInfobaseRecord(t, infobase, t('Delete infobase'));
+    if (!infobase.exists) {
+        const forget = t('Remove missing infobase');
+        const integrated = launcherEnabled();
+        const question = integrated ? t('Remove missing infobase "{0}" from KOT and the launcher?', infobase.displayName)
+            : t('Remove missing infobase "{0}" from KOT?', infobase.displayName);
+        if (await kotUi.showWarningMessage(question, { modal: true }, forget) !== forget) { return; }
+        if (integrated) { await unregisterInfobaseFromLauncher(infobase.infobasePath); }
+        await purgeManagedInfobaseReferences(context, infobase.infobasePath);
+        return;
+    }
+    await runInfobaseBatch(context, [infobase], 'delete', t);
+}
+
+export async function runInfobaseBatch(
+    context: vscode.ExtensionContext, records: readonly ManagedInfobaseRecord[], operation: InfobaseBatchOperation, t: Translator
+): Promise<readonly string[] | undefined> {
+    if (!records.length) { return; }
+    const paths = records.map(record => record.infobasePath);
+    const count = String(records.length);
+    const integrated = launcherEnabled();
+    async function confirm(title: string, action: string): Promise<boolean> {
+        const preview = records.slice(0, 6).map(record => record.displayName + ' — ' + record.locationLabel);
+        const more = t('Review all {0} entries', count);
+        const extra = records.length > preview.length ? [more] : [];
+        if (extra.length) { preview.push('…'); }
+        for (;;) {
+            const answer = await kotUi.showWarningMessage(title, { modal: true, detail: preview.join('\n') }, action, ...extra);
+            if (answer !== more) { return answer === action && integrated === launcherEnabled(); }
+            await kotUi.showQuickPick(records.map(record => ({ label: record.displayName, description: record.locationLabel })),
+                { title: more, matchOnDescription: true, ignoreFocusOut: true });
+        }
+    }
+    if (operation !== 'delete') {
+        if (operation === 'unregister' && !launcherAvailable()) { throw new Error(t('1C launcher integration is disabled.')); }
+        const action = operation === 'forget' ? t('Remove from KOT') : t('Remove from launcher');
+        const title = operation === 'forget' ? t('Remove {0} entries only from KOT? Files and launcher entries will remain.', count)
+            : t('Remove {0} launcher entries? KOT will back up the list and keep these infobases in KOT.', count);
+        if (!await confirm(title, action)) { return; }
+        if (operation === 'forget') {
+            await removeInfobasesFromKot(context, records);
+        } else {
+            if ((await unregisterInfobasesFromLauncher(paths, true)).status === 'removed') {
+                await rememberInfobases(context, records, true);
+                return paths;
+            }
+            void kotUi.showInformationMessage(t('No matching launcher registrations found.'));
+        }
         return;
     }
 
-    let backupDtPath: string | null = null;
-    if (infobase.exists && infobase.markerExists) {
-        const backupMode = await kotUi.showQuickPick(
-            [
-                {
-                    label: t('Delete without DT backup'),
-                    detail: t('Remove the infobase files immediately.'),
-                    modeKey: 'skip' as const
-                },
-                {
-                    label: t('Export DT backup before delete'),
-                    detail: t('Create a DT backup first, then delete the infobase.'),
-                    modeKey: 'backup' as const
+    if (records.some(record => record.infobaseKind !== 'file' || !record.markerExists || !record.exists || record.roles.includes('startup'))
+        || hasNestedTargets(paths)) {
+        throw new Error(t('Select existing, separate file infobase folders only.'));
+    }
+    const proceed = t('Continue to deletion');
+    const title = integrated ? t('Delete {0} folders with all their files and remove launcher registrations?', count)
+        : t('Delete {0} folders with all their files? The launcher will stay unchanged unless you allow access.', count);
+    if (!await confirm(title, proceed)) { return; }
+    let allowOnce = false;
+    if (!integrated && launcherAvailable() && !hasKotInteraction()) {
+        const option = await vscode.window.showQuickPick([
+            { label: t('Leave launcher unchanged'), allow: false },
+            { label: t('Allow one-time removal from the 1C launcher'), allow: true }
+        ], { title: t('Launcher access for this deletion only'), ignoreFocusOut: true });
+        if (!option) { return; }
+        allowOnce = option.allow;
+    }
+    const choice = await kotUi.showQuickPick([
+        { label: t('Export DT backup before delete'), backup: true },
+        { label: t('Delete without DT backup'), backup: false }
+    ], { title: t('Back up the selected infobases?'), ignoreFocusOut: true });
+    if (!choice) { return; }
+    const typed = await kotUi.showInputBox({ title: t('Type {0} to confirm permanent deletion', count), ignoreFocusOut: true });
+    if (typed !== count || integrated !== launcherEnabled()) { return; }
+    const removed: ManagedInfobaseRecord[] = [];
+    const skipped: string[] = [];
+    const backups = new Set<string>();
+    await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Deleting infobases…'), cancellable: true },
+        async (progress, token) => {
+            for (const record of records) {
+                if (token.isCancellationRequested || integrated !== launcherEnabled()) { break; }
+                progress.report({ message: record.displayName, increment: 100 / records.length });
+                try {
+                    const directory = await verifyDeletionTarget(record, t);
+                    if (choice.backup) {
+                        const backup = await exportInfobaseToDtInteractive(context, directory, paths, backups);
+                        if (!backup) { break; }
+                        backups.add(normalizePathForCompare(backup));
+                        await verifyDeletionTarget(record, t);
+                    }
+                    if (token.isCancellationRequested || integrated !== launcherEnabled()) { break; }
+                    await fs.promises.rm(directory, { recursive: true });
+                    removed.push(record);
+                } catch (error) {
+                    skipped.push(record.displayName + ' — ' + (error instanceof Error ? error.message : String(error)));
                 }
-            ],
-            {
-                title: t('Backup infobase "{0}" before delete?', infobase.displayName),
-                ignoreFocusOut: true
             }
-        );
-        if (!backupMode) {
-            return;
-        }
-        if (backupMode.modeKey === 'backup') {
-            backupDtPath = await exportInfobaseToDtInteractive(context, fileInfobasePath);
-            if (!backupDtPath) {
-                return;
+        });
+    let unregistered: string[] = [];
+    try {
+        if (removed.length) { await removeInfobasesFromKot(context, removed, true); }
+        if (removed.length && ((integrated && launcherEnabled()) || allowOnce)) {
+            const deletedPaths = removed.map(record => record.infobasePath);
+            if ((await unregisterInfobasesFromLauncher(deletedPaths, allowOnce)).status === 'removed') {
+                unregistered = deletedPaths;
             }
         }
+    } catch (error) {
+        skipped.unshift(t('Files were deleted, but list cleanup failed: {0}', error instanceof Error ? error.message : String(error)));
     }
-
-    if (infobase.exists) {
-        await assertInfobaseNotBusy(fileInfobasePath, t);
-    }
-
-    await kotUi.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title: t('Deleting infobase...'),
-            cancellable: false
-        },
-        async progress => {
-            progress.report({ message: t('Removing infobase from 1C launcher...') });
-            await unregisterInfobaseFromLauncher(infobase.infobasePath);
-
-            if (infobase.exists) {
-                progress.report({ message: t('Deleting infobase files...') });
-                await fs.promises.rm(fileInfobasePath, { recursive: true, force: true });
-            }
-        }
-    );
-
-    await purgeManagedInfobaseReferences(context, fileInfobasePath);
-    if (backupDtPath) {
-        kotUi.showInformationMessage(t('DT backup created before delete: {0}', backupDtPath));
-    }
+    const result = t('Deleted: {0}. Skipped: {1}.', String(removed.length), String(records.length - removed.length));
+    if (skipped.length) { await kotUi.showWarningMessage(result, { modal: true, detail: skipped.slice(0, 6).join('\n') }); }
+    else { void kotUi.showInformationMessage(result); }
+    return unregistered;
 }
 
 export async function editInfobaseInteractive(
@@ -3017,7 +3229,7 @@ export async function editInfobaseInteractive(
     }> = [
             {
                 label: t('Rename infobase'),
-                detail: t('Change the display name and update launcher registration if present.'),
+                detail: launcherAvailable() ? t('Change the display name and update launcher registration if present.') : t('Enter infobase name in KOT'),
                 actionKey: 'rename' as const
             },
             {
@@ -3030,7 +3242,7 @@ export async function editInfobaseInteractive(
         selectionItems.push(
             {
                 label: t('Move or rename infobase folder'),
-                detail: t('Move the file infobase directory and update launcher/manual references.'),
+                detail: launcherAvailable() ? t('Move the file infobase directory and update launcher/manual references.') : t('Move or rename infobase folder'),
                 actionKey: 'move'
             },
             {
@@ -3040,7 +3252,7 @@ export async function editInfobaseInteractive(
             },
             {
                 label: t('Delete infobase'),
-                detail: t('Delete files and remove the infobase from 1C launcher.'),
+                detail: t('Permanently delete the infobase folder and its contents.'),
                 actionKey: 'delete'
             }
         );
@@ -3080,9 +3292,10 @@ export async function addInfobaseToLauncherInteractive(
     infobase: ManagedInfobaseRecord
 ): Promise<void> {
     const t = await getTranslator(context.extensionUri);
+    if (!launcherAvailable()) { throw new Error(t('1C launcher integration is disabled.')); }
     const launcherName = await kotUi.showInputBox({
         title: t('Enter infobase name for 1C launcher'),
-        value: infobase.launcherName || infobase.displayName || getInfobaseDisplayNameFallback(infobase.infobasePath) || 'KOT Infobase',
+        value: infobase.displayName || infobase.launcherName || getInfobaseDisplayNameFallback(infobase.infobasePath) || 'KOT Infobase',
         ignoreFocusOut: true,
         validateInput: value => value.trim()
             ? null
@@ -3092,31 +3305,30 @@ export async function addInfobaseToLauncherInteractive(
         return;
     }
 
-    await registerInfobaseInLauncher(infobase.infobasePath, launcherName.trim());
-    await rememberManualInfobase(context, infobase.infobasePath, launcherName.trim());
-    await updateManagedInfobaseMetadata(context, infobase.infobasePath, {
-        displayName: launcherName.trim()
-    });
+    const add = t('Add to launcher');
+    if (await kotUi.showWarningMessage(t('Register "{0}" in the 1C launcher too?', launcherName.trim()),
+        { modal: true, detail: infobase.locationLabel }, add) !== add) { return; }
+    await registerInfobaseInLauncher(infobase.infobasePath, launcherName.trim(), 'confirmed');
 }
 
 export async function removeInfobaseFromLauncherInteractive(
     infobase: ManagedInfobaseRecord,
     context: vscode.ExtensionContext
-): Promise<void> {
+): Promise<boolean> {
     const t = await getTranslator(context.extensionUri);
+    if (!launcherAvailable()) { throw new Error(t('1C launcher integration is disabled.')); }
     const confirmation = await kotUi.showWarningMessage(
         t('Remove "{0}" from 1C launcher?', infobase.displayName),
         { modal: true },
         t('Remove from launcher')
     );
-    if (confirmation !== t('Remove from launcher')) {
-        return;
+    if (confirmation !== t('Remove from launcher')) { return false; }
+    if ((await unregisterInfobasesFromLauncher([infobase.infobasePath], true)).status !== 'removed') {
+        void kotUi.showInformationMessage(t('No matching launcher registrations found.'));
+        return false;
     }
-
-    await unregisterInfobaseFromLauncher(infobase.infobasePath);
-    await updateManagedInfobaseMetadata(context, infobase.infobasePath, {
-        displayName: infobase.displayName
-    });
+    await rememberInfobases(context, [infobase], true);
+    return true;
 }
 
 async function resolveManagedInfobaseLaunchPlatform(
@@ -3335,7 +3547,7 @@ export async function pickManagedInfobasePath(
             : ['file', 'server', 'web']
     );
     const allowsFileInfobases = allowedKinds.has('file');
-    const records = (await collectManagedInfobases(context))
+    const records = (await collectManagedInfobases(context, null, 'picker'))
         .filter(record => allowedKinds.has(record.infobaseKind))
         .filter(record => !record.hidden);
 
@@ -3361,7 +3573,8 @@ export async function pickManagedInfobasePath(
     if (allowCreateNew && allowsFileInfobases) {
         quickPickItems.push({
             label: t('Create new infobase'),
-            detail: t('Choose a folder, create a new file infobase, and register it in the 1C launcher.'),
+            detail: launcherAvailable() && launcherSettings().registration === 'always' ? t('Choose a folder, create a new file infobase, and register it in the 1C launcher.')
+                : t('Choose a folder for the new file infobase.'),
             actionKey: 'create'
         });
     }

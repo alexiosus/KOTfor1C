@@ -43,6 +43,7 @@ function preparationFixture(t: TestContext, selections: string[]) {
     }).outputText, {
         module, exports: module.exports, Buffer, console, process, setTimeout, clearTimeout, setInterval, clearInterval,
         require: (name: string) => {
+            if (name === './infobaseMode') { return { launcherEnabled: () => true }; }
             if (name === './kotInteraction') { return nativeInteraction; }
             if (name === 'vscode') { return vscode; }
             if (['fs', 'path', 'os'].includes(name)) { return require(name); }

@@ -812,6 +812,36 @@
             "description": "%config.platforms.promptForLaunches.description%",
             "order": 2
           },
+          "kotTestToolkit.infobaseManager.launcherAccess": {
+            "type": "string",
+            "default": "manual",
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.launcherAccess.markdownDescription%",
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "kotTestToolkit.infobaseManager.registration": {
+            "type": "string",
+            "default": "ask",
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.registration.markdownDescription%",
+            "enum": [
+              "never",
+              "ask",
+              "always"
+            ]
+          },
+          "kotTestToolkit.infobaseManager.allowAgentLauncher": {
+            "type": "boolean",
+            "default": false,
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.allowAgentLauncher.markdownDescription%"
+          },
           "kotTestToolkit.infobaseManager.templateDirectories": {
             "type": "array",
             "items": {

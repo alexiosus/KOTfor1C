@@ -9,10 +9,11 @@ import { normalizeInfobaseConnectionIdentity } from '../src/oneCInfobaseConnecti
 
 test('full infobase manager receives live process activity and shares the template operation', async () => {
     const tracker = new InfobaseRuntimeTracker(); const messages: any[] = []; const updates: any[] = []; const restores: any[] = [];
-    const record = { infobasePath: 'C:\\QA', displayName: 'QA', hidden: false };
+    const record = { infobasePath: 'C:\\QA', displayName: 'QA', sources: ['manual'], hidden: false };
     const service = { onDidInvalidate: () => ({ dispose() {} }), refresh: async () => ({ infobases: [record] }), ensureReady: async () => ({ infobases: [record] }) };
     const ts = require('typescript') as typeof import('typescript'); const module = { exports: {} as any };
     const dependencies: Record<string, unknown> = {
+        './infobaseMode': { launcherAvailable: () => true, launcherEnabled: () => false },
         vscode: { workspace: { onDidChangeConfiguration: () => ({ dispose() {} }) }, window: { showErrorMessage: (error: string) => assert.fail(error) } },
         './infobaseRuntimeTracker': { managedInfobaseRuntimeTracker: tracker }, './oneCInfobaseConnection': { normalizeInfobaseConnectionIdentity },
         './localization': { getTranslator: async () => (message: string) => message },

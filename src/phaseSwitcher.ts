@@ -1,3 +1,4 @@
+import { launcherEnabled, registrationConsent } from './infobaseMode';
 import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
 import { getDriveLaunchModes } from './driveLaunchVariables';
 import { projectFormat } from './projectFormat';
@@ -11926,7 +11927,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         quickPickItems.push(
             {
                 label: this.t('Choose existing infobase'),
-                detail: this.t('Pick an existing infobase from 1C launcher entries or enter a file infobase path manually.'),
+                detail: this.t('Select a KOT infobase or enter a file infobase path manually.'),
                 source: 'existing'
             },
             {
@@ -11989,7 +11990,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 return null;
             }
             recreateExistingInfobase = recreateSelection;
-            if (recreateExistingInfobase) {
+            if (recreateExistingInfobase && launcherEnabled()) {
                 const { resolveLauncherInfobaseNameByPath } = await loadInfobasePicker();
                 const existingLauncherName = await resolveLauncherInfobaseNameByPath(targetInfobasePath);
                 if (existingLauncherName) {
@@ -12140,7 +12141,13 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                         makeLogPath('01-create-infobase'),
                         outputChannel
                     );
-                    if ((plan.createNewInfobase || plan.recreateExistingInfobase) && plan.launcherRegistrationName) {
+                    if (plan.createNewInfobase) {
+                        const { rememberManualInfobase } = await loadInfobaseManager();
+                        await rememberManualInfobase(this._context, plan.targetInfobasePath, plan.launcherRegistrationName);
+                    }
+                    if (plan.launcherRegistrationName && (plan.createNewInfobase
+                        ? await registrationConsent(this.t.bind(this), plan.launcherRegistrationName)
+                        : plan.recreateExistingInfobase && launcherEnabled())) {
                         await this.tryRegisterVanessaInfobaseInLauncher(
                             plan.targetInfobasePath,
                             plan.launcherRegistrationName,
@@ -12285,7 +12292,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     ): Promise<void> {
         try {
             const { registerInfobaseInLauncher } = await loadInfobasePicker();
-            const registrationResult = await registerInfobaseInLauncher(infobasePath, launcherRegistrationName);
+            const registrationResult = await registerInfobaseInLauncher(infobasePath, launcherRegistrationName, 'confirmed');
             if (registrationResult.status === 'added') {
                 this.outputInfo(
                     outputChannel,

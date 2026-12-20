@@ -166,9 +166,11 @@
 | Vanessa: Выполнить один шаг | `kotTestToolkit.vanessaControl.oneStep` |
 | Vanessa: Запустить с этого шага | `kotTestToolkit.vanessaControl.runFromLine` |
 | Vanessa: Выполнить сценарий с начала | `kotTestToolkit.vanessaControl.runScenario` |
+| Применить настройки собранного теста в Vanessa… | `kotTestToolkit.vanessaControl.applyCompiledSettings` |
 | Vanessa: Выполнить один шаг | `kotTestToolkit.editorMenu.vanessaControl.oneStep` |
 | Vanessa: Запустить с этого шага | `kotTestToolkit.editorMenu.vanessaControl.runFromLine` |
 | Vanessa: Выполнить сценарий с начала | `kotTestToolkit.editorMenu.vanessaControl.runScenario` |
+| Применить настройки собранного теста в Vanessa… | `kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings` |
 | Переключить точку останова KOT | `kotTestToolkit.vanessaControl.toggleBreakpoint` |
 | Переключить точку останова KOT | `kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint` |
 | Точки останова Vanessa | `kotTestToolkit.vanessaControl.listBreakpoints` |
