@@ -283,7 +283,7 @@ test('Test Manager uses the leading file icon as the open action without occupyi
     assert.match(openButtonSource, /aria-label="\$\{escapedIconTitle\}"/u);
     assert.match(openButtonSource, /codicon \$\{fileIcon\} open-scenario-icon-idle/u);
     assert.match(script, /const fileIcon = testInfo\.kind === 'process' \? 'codicon-list-ordered' : 'codicon-code'/u);
-    assert.match(script, /runButtonHtml: hasCompiledResources \? '' : runButtonHtml/u);
+    assert.match(script, /runButtonHtml: hasCompiledFeatureResources \? '' : runButtonHtml/u);
     assert.match(script, /renderCompiledScenarioResources\(scenarioKey, runInfo, runButtonHtml\)/u);
     assert.match(openButtonSource, /'codicon-go-to-file' : 'codicon-edit-code'/u);
 

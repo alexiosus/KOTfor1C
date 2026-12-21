@@ -197,6 +197,9 @@ test('scenario resource row clicks toggle containers and open files without stea
     assert.equal(protocol.scenarioResourceRowAction('directory', false), 'toggle');
     assert.equal(protocol.scenarioResourceRowAction('feature', false), 'open');
     assert.equal(protocol.scenarioResourceRowAction('file', false), 'open');
+    assert.equal(protocol.scenarioResourceRowAction('vanessaSettings', false), 'toggle');
+    assert.equal(protocol.scenarioResourceRowAction('vanessaJson', false), 'open');
+    assert.equal(protocol.scenarioResourceRowAction('vanessaJson', true), 'none');
     assert.equal(protocol.scenarioResourceRowAction('attachments', true), 'none');
     assert.equal(protocol.scenarioResourceRowAction('file', true), 'none');
 });

@@ -71,6 +71,9 @@ const protocol = require(path.join(process.cwd(), 'media', 'phaseSwitcherProtoco
         badgeText: string;
     };
     compiledResourceSignature(runArtifacts: unknown): string;
+    projectVanessaSettingsGroup(scenarioKey: string, info: unknown, label: string): null | {
+        id: string; kind: string; children: Array<{ id: string; name: string; variant: string; jsonPath: string; itemId: string }>;
+    };
     changedCompiledResourceKeys(previousArtifacts: unknown, nextArtifacts: unknown): readonly string[];
     isCurrentScenarioFileResponse(expectedRequestId: unknown, responseRequestId: unknown): boolean;
     createPhaseContextMenuActions(
@@ -425,6 +428,27 @@ test('compiled resource signature ignores live status but changes with the resou
         protocol.compiledResourceSignature(rebuilt)
     );
     assert.equal(protocol.compiledResourceSignature(null), '');
+});
+
+test('Vanessa settings group projects only existing JSON variants and preserves the test identity', () => {
+    const key = 'file:///test/a/meta.yaml';
+    const original = 'C:\\build\\Smoke.json';
+    const combined = '/build/Smoke.combined.json';
+    const group = protocol.projectVanessaSettingsGroup(key, { jsonPath: original, combinedJsonPath: combined }, 'Vanessa settings')!;
+    assert.equal(group.kind, 'vanessaSettings');
+    assert.deepEqual(group.children.map(child => [child.name, child.variant, child.jsonPath, child.itemId]), [
+        ['Smoke.json', 'original', original, key], ['Smoke.combined.json', 'combined', combined, key]
+    ]);
+    assert.notEqual(group.children[0].id, group.children[1].id);
+    assert.deepEqual(protocol.projectVanessaSettingsGroup(key, { jsonPath: original }, 'Settings')?.children.map(child => child.variant), ['original']);
+    assert.deepEqual(protocol.projectVanessaSettingsGroup(key, { combinedJsonPath: combined }, 'Settings')?.children.map(child => child.variant), ['combined']);
+    assert.equal(protocol.projectVanessaSettingsGroup(key, {}, 'Settings'), null);
+    const before = { [key]: { jsonPath: original } };
+    const after = { [key]: { jsonPath: original, combinedJsonPath: combined } };
+    assert.notEqual(protocol.compiledResourceSignature(before), protocol.compiledResourceSignature(after));
+    assert.deepEqual(protocol.changedCompiledResourceKeys(before, after), [key]);
+    assert.deepEqual(protocol.changedCompiledResourceKeys(after, before), [key]);
+    assert.deepEqual(protocol.changedCompiledResourceKeys(after, { [key]: { ...after[key], runStatus: 'running' } }), []);
 });
 
 test('resource cache invalidation targets only scenarios whose compiled locations changed', () => {

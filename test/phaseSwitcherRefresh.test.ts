@@ -366,12 +366,54 @@ test('the compiled editor finds the matching combined JSON and rejects stale or 
     const captured = await provider.readCompiledVanessaSettings(uri);
     assert.equal(captured.settings.parameters, '{"stoponerror":true}');
     assert.equal(captured.isCurrent(), true);
+    const original = await provider.readBuiltVanessaSettings('Own', artifact, 'original', jsonPath);
+    assert.equal(original.settings.parameters, '{"old":true}');
+    assert.notEqual(original.settings.configurationKey, captured.settings.configurationKey);
+    assert.equal(original.isCurrent(), true);
+    await assert.rejects(provider.readBuiltVanessaSettings('Own', artifact, 'combined', jsonPath), /artifact or Vanessa settings changed/u);
+    await assert.rejects(provider.readBuiltVanessaSettings('Own', { ...artifact, combinedJsonPath: undefined }, 'combined'), /no Vanessa launch JSON/u);
+    const jsonOnly = { ...artifact, scenarioKey: 'json-only', featurePath: undefined };
+    provider._scenarioBuildArtifacts.set('json-only', jsonOnly);
+    const settingsOnly = await provider.readBuiltVanessaSettings('Own', jsonOnly, 'original', jsonPath);
+    assert.equal(settingsOnly.filePath, jsonPath);
+    assert.equal(settingsOnly.isCurrent(), true);
+    await assert.rejects(provider.readBuiltVanessaSettings('Own', jsonOnly), /Build a feature/u);
+    provider._scenarioBuildArtifacts.delete('json-only');
     fs.writeFileSync(combinedJsonPath, '{"stoponerror":false}');
     assert.equal(captured.isCurrent(), false);
+    assert.equal(original.isCurrent(), true, 'changes to the combined JSON do not invalidate an explicitly selected original');
+    fs.writeFileSync(jsonPath, '{"old":false}');
+    assert.equal(original.isCurrent(), false);
     provider._scenarioBuildArtifacts.set('other', { ...artifact, scenarioKey: 'other', combinedJsonPath: undefined });
     assert.equal(await provider.readCompiledVanessaSettings(uri), undefined);
     await assert.rejects(provider.readCompiledVanessaSettings(uri, true), /Multiple tests share/u);
     assert.equal(await provider.readCompiledVanessaSettings({ ...uri, fsPath: path.join(root, 'standalone.feature') }), undefined);
+});
+
+test('opening JSON from the settings tree opens the displayed variant and rejects an obsolete row', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-settings-tree-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const jsonPath = path.join(root, 'test.json');
+    const combinedJsonPath = path.join(root, 'test.combined.json');
+    fs.writeFileSync(jsonPath, '{}'); fs.writeFileSync(combinedJsonPath, '{}');
+    const opened: string[] = [];
+    const Provider = loadPhaseSwitcherProvider({ fsPath: root }, { vscode: {
+        EventEmitter: class {}, Uri: { file: (file: string) => ({ fsPath: file }) },
+        workspace: { openTextDocument: async (uri: { fsPath: string }) => uri },
+        window: { showTextDocument: async (document: { fsPath: string }) => { opened.push(document.fsPath); } }
+    } });
+    const provider = Object.create(Provider.prototype) as Record<string, any>;
+    Object.assign(provider, { t: (text: string) => text, pruneScenarioBuildArtifactsByCache() {},
+        getScenarioBuildArtifact: (_name: string, key: string) => {
+            assert.equal(key, 'file:///chosen/meta.yaml');
+            return { jsonPath, combinedJsonPath };
+        }
+    });
+    await provider.openScenarioJsonArtifactInEditor('Test', 'original', 'file:///chosen/meta.yaml', jsonPath);
+    await provider.openScenarioJsonArtifactInEditor('Test', 'combined', 'file:///chosen/meta.yaml', combinedJsonPath);
+    assert.deepEqual(opened, [jsonPath, combinedJsonPath]);
+    await assert.rejects(provider.openScenarioJsonArtifactInEditor('Test', 'combined', 'file:///chosen/meta.yaml', jsonPath), /artifact or Vanessa settings changed/u);
+    assert.deepEqual(opened, [jsonPath, combinedJsonPath]);
 });
 
 test('Test Manager uses MCP by default while an explicit process setting keeps the compatibility launch', async () => {

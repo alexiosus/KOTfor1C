@@ -76,6 +76,73 @@ test('nested feature scenarios and compiled files expose their own context actio
     assert.deepEqual(messages, ['openScenarioFile', 'revealScenarioFile'].map(command => ({ command, itemId: 'feature', relativePath: 'Fixtures/Data.xlsx' })));
 });
 
+test('a Vanessa JSON row opens and applies its own variant using the exact test identity', () => {
+    const scenarioKey = 'file:///a/meta.yaml';
+    const settingsPath = 'C:\\build\\Smoke.combined.json';
+    const node = { dataset: { itemId: scenarioKey, kind: 'vanessaJson', resourceId: 'combined' } };
+    const messages: unknown[] = [];
+    const actions: Array<{ onClick(): void }> = [];
+    const row = { closest: () => node, getBoundingClientRect: () => ({ left: 0, bottom: 42 }), querySelector: () => ({ disabled: false }) };
+    const start = phaseSwitcherWebviewSource.indexOf('    function postVanessaSettingsAction(');
+    const end = phaseSwitcherWebviewSource.indexOf('    function compiledFeatureMenu(', start);
+    const sandbox = {
+        window: {}, vscode: { postMessage: (value: unknown) => messages.push(JSON.parse(JSON.stringify(value))) },
+        showContextMenuAt: (_x: number, _y: number, items: typeof actions) => actions.splice(0, actions.length, ...items),
+        scenarioFileNodesById: new Map([['combined', { kind: 'vanessaJson', itemId: scenarioKey, variant: 'combined', jsonPath: settingsPath }]]),
+        getTestInfoByKey: (key: string) => { assert.equal(key, scenarioKey); return { scenarioKey, name: 'Smoke', yamlFileUriString: scenarioKey }; },
+        scenarioProtocol: protocol
+    };
+    const showMenu = vm.runInNewContext(`${phaseSwitcherWebviewSource.slice(start, end)}\nhandleScenarioResourceContext`, sandbox);
+    showMenu({ currentTarget: row, preventDefault() {}, stopPropagation() {}, clientX: 20, clientY: 40 });
+    actions.forEach(action => action.onClick());
+    assert.deepEqual(messages, ['openScenarioJsonArtifactInEditor', 'applyBuiltVanessaSettings'].map(command => ({
+        command, key: scenarioKey, name: 'Smoke', uri: scenarioKey, variant: 'combined', expectedJsonPath: settingsPath
+    })));
+});
+
+test('expanded Vanessa settings group renders JSON file rows and their apply buttons without requesting attachments', () => {
+    const start = phaseSwitcherWebviewSource.indexOf('    function renderScenarioFileNode(');
+    const end = phaseSwitcherWebviewSource.indexOf('    function renderCompiledScenarioResources(', start);
+    const scenarioFilesProtocol = require(path.join(process.cwd(), 'media', 'scenarioFilesProtocol.js'));
+    const group = require(path.join(process.cwd(), 'media', 'phaseSwitcherProtocol.js')).projectVanessaSettingsGroup('file:///a/meta.yaml', {
+        jsonPath: '/build/original.json', combinedJsonPath: '/build/original.combined.json'
+    }, 'Vanessa settings');
+    const render = vm.runInNewContext(`${phaseSwitcherWebviewSource.slice(start, end)}\nrenderScenarioFileNode`, {
+        window: {}, scenarioFilesProtocol, scenarioResourceId: (node: { id: string }) => node.id,
+        scenarioFileNodesById: new Map(), expandedScenarioFileDirectories: new Set([group.id]),
+        scenarioFileChildrenByParent: new Map(), pendingScenarioResourceAnimations: new Set(), isBuildInProgress: false,
+        escapeHtmlAttr: String, escapeHtmlText: String,
+        requestScenarioFileChildren: () => assert.fail('Settings group children are already available')
+    });
+    const html = render(group);
+    assert.match(html, /original\.json/u);
+    assert.match(html, /original\.combined\.json/u);
+    assert.equal(html.match(/class="scenario-json-apply-btn kot-icon-button"[^>]*><span class="codicon codicon-export"/gu)?.length, 2);
+    assert.doesNotMatch(html, /scenario-resource-drop-target|draggable="true"|scenario-resource-reveal-btn/u);
+});
+
+test('a JSON-only build has expandable settings and keeps the test run button on the main row', () => {
+    const start = phaseSwitcherWebviewSource.indexOf('    function buildScenarioViewState(');
+    const end = phaseSwitcherWebviewSource.indexOf('    function createElementFromHtml(', start);
+    const scenarioProtocol = require(path.join(process.cwd(), 'media', 'phaseSwitcherProtocol.js'));
+    const scenarioKey = 'file:///a/meta.yaml';
+    const runArtifacts = { [scenarioKey]: { jsonPath: '/build/test.json', compiledFeatureUri: '', scenarioFilesRootUri: '' } };
+    const viewState = vm.runInNewContext(`${phaseSwitcherWebviewSource.slice(start, end)}\nbuildScenarioViewState`, {
+        window: {}, scenarioProtocol, relationshipState: scenarioProtocol.parseRelationshipState({}), runArtifacts,
+        expandedScenarioResources: new Set([scenarioKey]), escapeHtmlAttr: String, escapeHtmlText: String,
+        isBuildInProgress: false, isDemoMode: false, renderCompiledScenarioResources: () => 'settings tree'
+    });
+    const info = { scenarioKey, name: 'Test', yamlFileUriString: scenarioKey };
+    const state = viewState(info);
+    assert.equal(state.hasCompiledResources, true);
+    assert.equal(state.hasCompiledFeatureResources, false);
+    assert.equal(state.resourceTreeHtml, 'settings tree');
+    assert.match(state.runButtonHtml, /run-scenario-btn/u);
+    runArtifacts[scenarioKey].compiledFeatureUri = 'file:///build/test.feature';
+    runArtifacts[scenarioKey].scenarioFilesRootUri = 'file:///build/test/Files';
+    assert.equal(viewState(info).runButtonHtml, '');
+});
+
 const protocol = require(path.join(process.cwd(), 'media', 'phaseSwitcherProtocol.js')) as {
     getScenarioKey(testInfo: unknown): string;
     createScenarioCommand(

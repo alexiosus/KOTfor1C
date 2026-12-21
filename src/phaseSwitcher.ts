@@ -223,6 +223,8 @@ interface ScenarioBuildArtifact {
     builtAt: number;
 }
 
+type VanessaJsonVariant = 'original' | 'combined';
+
 interface ScenarioRunState {
     featurePath?: string;
     compiledFeatureUri?: string;
@@ -7685,6 +7687,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 openScenarioTitle: this.t('Open scenario'),
                 files: this.t('Files'),
                 compiledFiles: this.t('Compiled files'),
+                vanessaSettings: this.t('Vanessa settings'),
                 openExternally: this.t('Open externally'),
                 showInFileManager: this.t('Show in Finder / Explorer'),
                 resourceActionFailed: this.t('The resource action could not be completed.'),
@@ -7871,13 +7874,16 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     }
                     return;
                 case 'applyBuiltVanessaSettings': {
+                    if (message.variant !== undefined && message.variant !== 'original' && message.variant !== 'combined') { return; }
+                    if (this._isBuildInProgress) { throw new Error(this.t('Please wait for the current build to finish.')); }
                     const scenario = await this.resolveScenarioRuntimeOperationTarget(runtimeTargetFromMessage());
                     if (scenario) {
                         const root = vscode.workspace.getWorkspaceFolder(scenario.yamlFileUri)?.uri;
                         if (root) { await this.restoreScenarioBuildArtifactsFromDiskIfNeeded(root); }
                         const artifact = this.getScenarioBuildArtifact(scenario.name, getScenarioRuntimeKey(scenario));
                         if (!artifact) { throw new Error(this.t('The test has no Vanessa launch JSON. Build it or choose launch settings first.')); }
-                        const { settings, isCurrent, filePath } = await this.readBuiltVanessaSettings(scenario.name, artifact);
+                        const { settings, isCurrent, filePath } = await this.readBuiltVanessaSettings(scenario.name, artifact,
+                            message.variant, typeof message.expectedJsonPath === 'string' ? message.expectedJsonPath : undefined);
                         await this._applyBuiltVanessaSettings?.(settings, isCurrent, filePath);
                     }
                     return;
@@ -7923,7 +7929,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                             await this.openScenarioJsonArtifactInEditor(
                                 scenarioInfo.name,
                                 message.variant,
-                                getScenarioRuntimeKey(scenarioInfo)
+                                getScenarioRuntimeKey(scenarioInfo),
+                                typeof message.expectedJsonPath === 'string' ? message.expectedJsonPath : undefined
                             );
                         }
                     }
@@ -13784,24 +13791,26 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
     private async openScenarioJsonArtifactInEditor(
         scenarioName: string,
-        variant: 'original' | 'combined',
-        scenarioKey?: ScenarioRuntimeKey
+        variant: VanessaJsonVariant,
+        scenarioKey?: ScenarioRuntimeKey,
+        expectedJsonPath?: string
     ): Promise<void> {
         this.pruneScenarioBuildArtifactsByCache();
 
         const artifact = this.getScenarioBuildArtifact(scenarioName, scenarioKey);
-        if (!artifact?.jsonPath) {
+        if (!artifact || (!artifact.jsonPath && !artifact.combinedJsonPath)) {
             kotUi.showWarningMessage(
                 this.t('JSON artifact is not available for scenario "{0}". Build tests first.', scenarioName)
             );
             return;
         }
 
-        let jsonPath = variant === 'combined'
-            ? artifact.combinedJsonPath?.trim()
-            : artifact.jsonPath.trim();
+        let jsonPath = this.builtVanessaSettingsPath(artifact, variant)?.trim();
+        if (expectedJsonPath !== undefined && jsonPath !== expectedJsonPath) {
+            throw new Error(this.t('The test artifact or Vanessa settings changed.'));
+        }
 
-        if (variant === 'combined' && !jsonPath) {
+        if (variant === 'combined' && !jsonPath && artifact.jsonPath) {
             const workspaceRootPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
             jsonPath = await this.createCombinedScenarioJsonArtifact(
                 scenarioName,
@@ -13814,7 +13823,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
 
         if (!jsonPath) {
             kotUi.showWarningMessage(
-                this.t('Combined JSON artifact is not available for scenario "{0}". Rebuild tests first.', scenarioName)
+                variant === 'original' ? this.t('JSON artifact is not available for scenario "{0}". Build tests first.', scenarioName)
+                    : this.t('Combined JSON artifact is not available for scenario "{0}". Rebuild tests first.', scenarioName)
             );
             return;
         }
@@ -13979,16 +13989,25 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async readBuiltVanessaSettings(scenarioName: string, artifact: ScenarioBuildArtifact) {
-        if (!artifact.featurePath) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
-        const filePath = artifact.featurePath;
-        const settingsPath = artifact.combinedJsonPath || artifact.jsonPath;
+    private builtVanessaSettingsPath(artifact: ScenarioBuildArtifact, variant?: VanessaJsonVariant): string | undefined {
+        if (variant === 'original') { return artifact.jsonPath; }
+        if (variant === 'combined') { return artifact.combinedJsonPath; }
+        return artifact.combinedJsonPath || artifact.jsonPath;
+    }
+
+    private async readBuiltVanessaSettings(scenarioName: string, artifact: ScenarioBuildArtifact, variant?: VanessaJsonVariant, expectedJsonPath?: string) {
+        const featurePath = artifact.featurePath;
+        if (!featurePath && !variant) { throw new Error(this.t('Build a feature before using managed Vanessa execution.')); }
+        const settingsPath = this.builtVanessaSettingsPath(artifact, variant);
+        if (expectedJsonPath !== undefined && settingsPath !== expectedJsonPath) { throw new Error(this.t('The test artifact or Vanessa settings changed.')); }
         if (!settingsPath) { throw new Error(this.t('The test has no Vanessa launch JSON. Build it or choose launch settings first.')); }
+        // Applying a specific JSON also works for builds that produced settings without a feature.
+        const filePath = featurePath || settingsPath;
         const [sourceText, settingsText] = await Promise.all([fs.promises.readFile(filePath, 'utf8'), fs.promises.readFile(settingsPath, 'utf8')]);
         const isCurrent = () => {
             try {
                 const current = this.getScenarioBuildArtifact(scenarioName, artifact.scenarioKey);
-                return current?.featurePath === filePath && (current.combinedJsonPath || current.jsonPath) === settingsPath
+                return !this._isBuildInProgress && !!current && current.featurePath === featurePath && this.builtVanessaSettingsPath(current, variant) === settingsPath
                     && fs.readFileSync(filePath, 'utf8') === sourceText && fs.readFileSync(settingsPath, 'utf8') === settingsText;
             } catch { return false; }
         };

@@ -127,10 +127,10 @@
         if (originatedFromButton) {
             return 'none';
         }
-        if (kind === 'attachments' || kind === 'directory') {
+        if (kind === 'attachments' || kind === 'directory' || kind === 'vanessaSettings') {
             return 'toggle';
         }
-        if (kind === 'feature' || kind === 'file' || kind === 'featureScenario') {
+        if (kind === 'feature' || kind === 'file' || kind === 'featureScenario' || kind === 'vanessaJson') {
             return 'open';
         }
         return 'none';

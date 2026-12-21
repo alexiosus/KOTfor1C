@@ -381,19 +381,8 @@
         return Object.keys(runArtifacts)
             .sort()
             .map(scenarioKey => {
-                const value = runArtifacts[scenarioKey];
-                if (!value || typeof value !== 'object') {
-                    return '';
-                }
-                const featureUri = typeof value.compiledFeatureUri === 'string'
-                    ? value.compiledFeatureUri.trim()
-                    : '';
-                const filesRootUri = typeof value.scenarioFilesRootUri === 'string'
-                    ? value.scenarioFilesRootUri.trim()
-                    : '';
-                return featureUri || filesRootUri
-                    ? `${scenarioKey}\u0000${featureUri}\u0000${filesRootUri}`
-                    : '';
+                const location = compiledResourceLocation(runArtifacts[scenarioKey]);
+                return location ? `${scenarioKey}\u0000${location}` : '';
             })
             .filter(Boolean)
             .join('\u0001');
@@ -403,13 +392,21 @@
         if (!value || typeof value !== 'object') {
             return '';
         }
-        const featureUri = typeof value.compiledFeatureUri === 'string'
-            ? value.compiledFeatureUri.trim()
-            : '';
-        const filesRootUri = typeof value.scenarioFilesRootUri === 'string'
-            ? value.scenarioFilesRootUri.trim()
-            : '';
-        return featureUri || filesRootUri ? `${featureUri}\u0000${filesRootUri}` : '';
+        const paths = [value.compiledFeatureUri, value.scenarioFilesRootUri, value.jsonPath, value.combinedJsonPath]
+            .map(path => typeof path === 'string' ? path.trim() : '');
+        return paths.some(Boolean) ? paths.join('\u0000') : '';
+    }
+
+    function projectVanessaSettingsGroup(scenarioKey, runInfo, label) {
+        const id = `scenario-vanessa-settings:${encodeURIComponent(scenarioKey)}`;
+        const children = [['original', runInfo?.jsonPath], ['combined', runInfo?.combinedJsonPath]]
+            .filter(([, jsonPath]) => typeof jsonPath === 'string' && jsonPath.trim())
+            .map(([variant, jsonPath]) => {
+                const name = jsonPath.split(/[\\/]/u).at(-1);
+                return { id: `${id}:${variant}`, kind: 'vanessaJson', itemId: scenarioKey, resource: variant,
+                    name, label: name, jsonPath, variant, depth: 2 };
+            });
+        return children.length ? { id, kind: 'vanessaSettings', itemId: scenarioKey, label, name: label, depth: 1, children } : null;
     }
 
     function changedCompiledResourceKeys(previousArtifacts, nextArtifacts) {
@@ -487,6 +484,7 @@
         matchesStatusFilter,
         visibleScenarioAggregate,
         formatRunProgress,
+        projectVanessaSettingsGroup,
         compiledResourceSignature,
         changedCompiledResourceKeys,
         isCurrentScenarioFileResponse
