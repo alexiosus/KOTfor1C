@@ -118,14 +118,15 @@ export function extractFeaturePathFromRunLogLine(line: string): string | undefin
     return featurePath.length > 0 ? featurePath : undefined;
 }
 
+const STEP_KEYWORD_PATTERN = '(?:Given|When|Then|And|But|ElseIf|Else|If|Try|Except|К\\s+тому\\s+же|Допустим|ИначеЕсли|Исключение|Попытка|Тогда|Когда|Затем|Пусть|Также|Иначе|Если|Дано|Но|То|И|А)';
+
 export function extractRunLogStep(line: string): VanessaRunLogStep | undefined {
-    const stepKeyword = '(?:Given|When|Then|And|But|Но|Тогда|Когда|Если|И|К\\s+тому\\s+же|Затем|Пусть|То|А|Также|Иначе|Допустим|Дано)';
     const patterns = [
         new RegExp(`\\((\\d+)\\)\\s*\\.?\\s*(?:Шаг|Step)\\s*:\\s*(.*?)\\s*$`, 'i'),
         /^\s*(?:НомерСтрокиФичи|FeatureLineNumber)\s*:\s*(\d+)\s*$/i,
-        new RegExp(`\\((\\d+)\\)\\s*(${stepKeyword}\\b.*?)\\s*$`, 'i'),
+        new RegExp(`\\((\\d+)\\)\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i'),
         /^\s*(\d+)\s*[\)\.]\s*(?:Шаг|Step)\s*:\s*(.*?)\s*$/i,
-        new RegExp(`^\\s*(\\d+)\\s*[\\)\\.]\\s*(${stepKeyword}\\b.*?)\\s*$`, 'i')
+        new RegExp(`^\\s*(\\d+)\\s*[\\)\\.]\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i')
     ];
     const match = patterns.map(pattern => line.match(pattern)).find(Boolean);
     if (!match?.[1]) {
@@ -156,7 +157,7 @@ function normalizeStepText(value: string): string {
 }
 
 function extractFeatureStepText(line: string): string | undefined {
-    const match = line.match(/^\s*((?:Given|When|Then|And|But|Но|Тогда|Когда|Если|И|К\s+тому\s+же|Затем|Пусть|То|А|Также|Иначе|Допустим|Дано)\b.*?)\s*$/i);
+    const match = line.match(new RegExp(`^\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i'));
     return match?.[1]?.trim() || undefined;
 }
 

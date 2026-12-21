@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { collectTreeWithConcurrencyLimit } from './boundedConcurrency';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 const LEGACY_SCENARIO_ARTIFACT_MANIFEST_FILE = '.kot-build-manifest.json';
 
@@ -47,7 +48,7 @@ export async function collectScenarioArtifactPaths(rootPath: string): Promise<Sc
                 if (!entry.isFile()) {
                     continue;
                 }
-                if (entry.name === LEGACY_SCENARIO_ARTIFACT_MANIFEST_FILE) {
+                if (entry.name === LEGACY_SCENARIO_ARTIFACT_MANIFEST_FILE || isVanessaRunFeatureCopy(entry.name)) {
                     continue;
                 }
                 const extension = path.extname(entry.name).toLowerCase();

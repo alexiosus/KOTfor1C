@@ -19,6 +19,8 @@ import { buildVanessaMxlStep, readMxlOpeningResult } from './mxlOpening';
 import { mapVanessaStepResults, observedExportCall, type VanessaExecutionLine, type VanessaResultSourceMap, type VanessaResultStepSource } from './vanessaControlStepResults';
 import { VanessaControlBusyError } from './vanessaControlLease';
 import { resolveVanessaStepLine } from './vanessaControlFeature';
+import { planTrimmedRunFromLine, type TrimmedRunFromLine } from './vanessaControlTrimmedFeature';
+import { adjacentVanessaRunFeaturePath, isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import { compareVanessaVersions, normalizeVanessaVersion } from './vanessaVersion';
 
 export interface VanessaControlExecution {
@@ -73,7 +75,15 @@ class VanessaCommandRejectedError extends Error {}
 class VanessaConfirmedRunFailureError extends VanessaCommandRejectedError {}
 class VanessaLaunchCancelled extends Error {}
 type RuntimeState = Extract<VanessaControlReply, { kind: 'state' }>;
-type ExecutionSource = { generation: number; filePath: string; text: string; resultMap?: VanessaResultSourceMap };
+type RuntimeFeatureProjection = {
+    readonly filePath: string;
+    readonly text: string;
+    readonly lineNumber: number;
+    readonly toOriginalLine: (runtimeLineNumber: number) => number | undefined;
+    readonly toRuntimeLine: (originalLineNumber: number) => number | undefined;
+    readonly runtimeSteps?: readonly VanessaResultStepSource[];
+};
+type ExecutionSource = { generation: number; filePath: string; text: string; resultMap?: VanessaResultSourceMap; runtime?: RuntimeFeatureProjection };
 type TemporarySettingChange = { key: string; path: string; current: string };
 type ToolReply = Awaited<ReturnType<VanessaControlTransport['callTool']>>;
 const compatibleSyntaxChecks = [
@@ -139,8 +149,9 @@ export class VanessaControlSession {
     private readonly breakpointSync = new VanessaBreakpointReconciler();
     private readonly runningLines = new Set<number>();
     private failureValue?: VanessaControlFailure;
-    private resumeSource?: { generation: number; filePath: string; lineNumber: number; hash: string };
+    private resumeSource?: { generation: number; filePath: string; lineNumber: number; hash: string; runtime?: RuntimeFeatureProjection };
     private executionSource?: ExecutionSource;
+    private readonly trimmedFiles = new Set<string>();
     private latestRunId?: string;
     private runtimeVersion?: string;
     get vanessaVersion(): string | undefined { return this.runtimeVersion?.trim().replace(/^ver\s+/iu, ''); }
@@ -163,6 +174,63 @@ export class VanessaControlSession {
     }
     private observedScenarioName?: string;
     private breakpointSource?: { generation: number; filePath: string; text: string };
+    private isLocalEndpoint(): boolean {
+        try {
+            return !!this.value.endpoint && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(this.value.endpoint).hostname);
+        } catch { return false; }
+    }
+    /** True when runFromLine will execute a trimmed local temporary copy instead of loading the full feature. */
+    willTrimRunFromLine(sourceText: string | undefined, lineNumber: number): boolean {
+        return sourceText !== undefined && this.isLocalEndpoint() && !!planTrimmedRunFromLine(sourceText, lineNumber);
+    }
+    /** Map a trimmed run-from-step log path and line back to the full feature open in VS Code. */
+    resolveRunLogLocation(expectedFeaturePath: string, loggedFeaturePath: string | undefined, lineNumber?: number):
+        { readonly featurePath: string; readonly lineNumber?: number } | undefined {
+        const source = this.executionSource;
+        const runtime = source?.runtime;
+        if (!source || !runtime || source.generation !== this.value.generation || !sameVanessaFeaturePath(expectedFeaturePath, source.filePath)) {
+            return undefined;
+        }
+        if (loggedFeaturePath && !sameVanessaFeaturePath(loggedFeaturePath, runtime.filePath)) {
+            return undefined;
+        }
+        return {
+            featurePath: source.filePath,
+            ...(lineNumber !== undefined ? { lineNumber: runtime.toOriginalLine(lineNumber) } : {})
+        };
+    }
+    private async removeTrimmedFeature(filePath: string): Promise<void> {
+        if (!this.trimmedFiles.has(filePath)) { return; }
+        try {
+            await fs.rm(filePath, { force: true });
+            this.trimmedFiles.delete(filePath);
+        } catch { /* Retry a locked file when the next run starts or the session detaches. */ }
+    }
+    private async cleanupTrimmedFeatures(preserve?: string): Promise<void> {
+        await Promise.all([...this.trimmedFiles].filter(filePath => filePath !== preserve)
+            .map(filePath => this.removeTrimmedFeature(filePath)));
+    }
+    private async materializeTrimmedFeature(originalFilePath: string, trimmed: TrimmedRunFromLine, generation: number): Promise<string | undefined> {
+        if (!path.isAbsolute(originalFilePath)) { return undefined; }
+        const filePath = adjacentVanessaRunFeaturePath(originalFilePath);
+        let handle: Awaited<ReturnType<typeof fs.open>>;
+        try { handle = await fs.open(filePath, 'wx', 0o600); }
+        catch { return undefined; }
+        this.trimmedFiles.add(filePath);
+        try {
+            await handle.writeFile(trimmed.text, 'utf8');
+            await handle.close();
+        } catch {
+            await handle.close().catch(() => undefined);
+            await this.removeTrimmedFeature(filePath);
+            return undefined;
+        }
+        if (generation !== this.value.generation) {
+            await this.removeTrimmedFeature(filePath);
+            this.checkGeneration(generation);
+        }
+        return filePath;
+    }
     /** Details are local to explicit editor control, excluded from public Test Manager state/logs. */
     get failure(): VanessaControlFailure | undefined { return this.failureValue; }
     executionMatchesSource(filePath: string, text: string): boolean {
@@ -174,7 +242,26 @@ export class VanessaControlSession {
     logExportCall(filePath: string, lineNumber: number, name?: string, previousChild?: VanessaResultStepSource, previousCallerLine?: number) {
         const source = this.executionSource; const execution = this.value.execution;
         if (!source?.resultMap || !execution || source.generation !== this.value.generation || !sameVanessaFeaturePath(filePath, source.filePath)) { return undefined; }
-        return observedExportCall(source.resultMap.steps, firstExecutionLine(execution), lineNumber, { name }, previousChild, previousCallerLine);
+        return this.resolveExecutionExportCall(source, execution, lineNumber, { name }, previousChild, previousCallerLine);
+    }
+    private resolveExecutionExportCall(source: ExecutionSource, execution: VanessaControlExecution, lineNumber: number, current: unknown,
+        previousChild?: VanessaResultStepSource, previousCallerLine?: number) {
+        const steps = source.resultMap?.steps;
+        if (!steps) { return undefined; }
+        const runtime = source.runtime;
+        if (!runtime?.runtimeSteps) {
+            return observedExportCall(steps, firstExecutionLine(execution), lineNumber, current, previousChild, previousCallerLine, source.filePath);
+        }
+        const priorIndex = previousChild ? steps.indexOf(previousChild) : -1;
+        const call = observedExportCall(runtime.runtimeSteps, runtime.lineNumber, lineNumber, current,
+            priorIndex < 0 ? undefined : runtime.runtimeSteps[priorIndex],
+            previousCallerLine === undefined ? undefined : runtime.toRuntimeLine(previousCallerLine), runtime.filePath);
+        if (!call) { return undefined; }
+        return {
+            ...call,
+            lineNumber: call.lineNumber === undefined ? undefined : runtime.toOriginalLine(call.lineNumber),
+            child: call.child ? steps[runtime.runtimeSteps.indexOf(call.child)] : undefined
+        };
     }
     async logExportSourcesCurrent(): Promise<boolean> {
         const source = this.executionSource;
@@ -255,7 +342,10 @@ export class VanessaControlSession {
         this.latestRunId = undefined; this.externalRun = undefined;
         this.runtimeVersion = undefined;
         this.set({ generation: this.value.generation + 1, status: 'detached' });
-        await old?.dispose().catch(() => undefined);
+        await Promise.all([
+            old?.dispose().catch(() => undefined),
+            this.cleanupTrimmedFeatures()
+        ]);
     }
 
     async openMxlFile(filePath: string, resultPath: string): Promise<void> {
@@ -582,10 +672,18 @@ export class VanessaControlSession {
                     const execution = this.value.execution;
                     let confirmed = execution;
                     let stoppedInVanessa = false;
+                    const runtime = this.executionSource?.runtime;
                     const expanded = this.executionSource?.resultMap?.steps;
-                    const call = observedRun && execution && expanded && rawObserved.lineNumber
-                        ? observedExportCall(expanded, firstExecutionLine(execution), rawObserved.lineNumber, structured?.currentStep) : undefined;
-                    const observed = call ? { ...rawObserved, lineNumber: call.lineNumber } : rawObserved;
+                    const matchesRuntime = !!(observedRun && execution && rawObserved.featurePath &&
+                        sameVanessaFeaturePath(runtime?.filePath ?? execution.filePath, rawObserved.featurePath));
+                    const call = matchesRuntime && this.executionSource && rawObserved.lineNumber
+                        ? this.resolveExecutionExportCall(this.executionSource, execution, rawObserved.lineNumber, structured?.currentStep) : undefined;
+                    const stepFile = (structured?.currentStep as { stepFile?: unknown } | undefined)?.stepFile;
+                    const foreignStep = typeof stepFile === 'string' && stepFile.trim().length > 0 &&
+                        !sameVanessaFeaturePath(runtime?.filePath ?? execution?.filePath ?? '', stepFile);
+                    const mappedLine = call ? call.lineNumber : matchesRuntime && runtime && rawObserved.lineNumber !== undefined
+                        ? (foreignStep ? undefined : runtime.toOriginalLine(rawObserved.lineNumber)) : rawObserved.lineNumber;
+                    const observed = matchesRuntime ? { ...rawObserved, featurePath: execution.filePath, lineNumber: mappedLine } : rawObserved;
                     if (observedRun && observedRun === this.runRequest && execution && observed.featurePath &&
                         sameVanessaFeaturePath(execution.filePath, observed.featurePath) && observed.lineNumber &&
                         (execution.mode === 'oneStep' || !runId || runId !== observedRun.beforeRunId) &&
@@ -677,7 +775,7 @@ export class VanessaControlSession {
 
     private async observeExternalRun(observed: RuntimeState, generation: number, runId: string | undefined,
         previousRunId: string | undefined, currentStep: unknown): Promise<void> {
-        if (!this.value.capabilities?.editorContent.supported) { return; }
+        if (!this.value.capabilities?.editorContent.supported || observed.featurePath && isVanessaRunFeatureCopy(observed.featurePath)) { return; }
         const running = observed.state === 'running';
         const newRun = !!runId && previousRunId !== undefined && runId !== previousRunId;
         let run = this.externalRun;
@@ -796,6 +894,9 @@ export class VanessaControlSession {
         this.require(mode === 'resume' ? 'runCurrent' : mode);
         const selectedScenario = mode === 'runScenario';
         const exactLines = this.supportsExactRunLines;
+        const plannedTrim = mode === 'runFromLine' && sourceText !== undefined && this.isLocalEndpoint()
+            ? planTrimmedRunFromLine(sourceText, lineNumber) : undefined;
+        const resumedRuntime = mode === 'resume' ? this.resumeSource?.runtime : undefined;
         if (selectedScenario) {
             if (sourceText === undefined) { throw new Error('Open a saved feature.'); }
             this.require('loadFeature');
@@ -804,16 +905,6 @@ export class VanessaControlSession {
         if (sourceText !== undefined) { this.require('editorContent'); this.require('openFeature'); }
         if (sourceText !== undefined && mode === 'runFromLine') { this.require('selectStep'); this.require('runCurrent'); }
         if (sourceText !== undefined && mode === 'runFeature') { this.require('runAll'); }
-        const withBreakpoints = (selectedScenario || mode === 'runFromLine' || mode === 'runFeature') &&
-            !!this.value.breakpoints?.lines.length && sameVanessaFeaturePath(filePath, this.value.breakpoints.filePath);
-        // The legacy combined reload can lose its completion callback. Load only the requested file before running the tree.
-        const loadBeforeRun = !withBreakpoints && (selectedScenario || mode === 'runFeature' && sourceText !== undefined &&
-            this.value.capabilities?.loadFeature.supported && !this.value.capabilities.runAsync.supported);
-        if (withBreakpoints) {
-            for (const capability of ['loadFeature', 'openFeature', 'editor', 'selectStep'] as const) { this.require(capability); }
-            if (!selectedScenario) { this.require('runCurrent'); }
-        }
-        if (withBreakpoints && mode === 'runFeature') { this.require('runAll'); }
         await this.mutate(async generation => {
             const request: RunRequest = { generation, controller: new AbortController(), stopRequested: false, confirmedStop: false };
             const syntaxChanges: TemporarySettingChange[] = [];
@@ -840,104 +931,183 @@ export class VanessaControlSession {
             this.externalRun = undefined;
             this.failureValue = undefined;
             this.resumeSource = undefined;
-            this.executionSource = sourceText === undefined ? undefined : { generation, filePath, text: sourceText };
+            let runtime: RuntimeFeatureProjection | undefined = resumedRuntime;
+            this.executionSource = sourceText === undefined ? undefined : { generation, filePath, text: sourceText, ...(runtime ? { runtime } : {}) };
             const tool = mode === 'oneStep' ? 'execute_feature_step' : 'run_scenario';
             this.runRequest = request;
             try {
                 this.set({ ...this.value, status: 'running', error: undefined,
                     execution: Object.freeze({ filePath, lineNumber, mode, status: 'running', ...(previousSteps?.length ? { steps: previousSteps } : {}) }) });
                 assertLaunch();
-                if (sourceText !== undefined && mode !== 'oneStep' && this.resultSourceResolver) {
-                    const resultMap = await this.resultSourceResolver(filePath, sourceText, request.controller.signal).catch(() => undefined);
+                await this.cleanupTrimmedFeatures(runtime?.filePath);
+                assertSource();
+                if (plannedTrim && sourceText !== undefined) {
+                    const runtimeFilePath = await this.materializeTrimmedFeature(filePath, plannedTrim, generation);
                     assertSource();
-                    this.executionSource = { generation, filePath, text: sourceText, resultMap };
+                    if (runtimeFilePath) {
+                        runtime = {
+                            filePath: runtimeFilePath,
+                            text: plannedTrim.text,
+                            lineNumber: plannedTrim.startLineNumber,
+                            toOriginalLine: plannedTrim.toOriginalLine,
+                            toRuntimeLine: plannedTrim.toRuntimeLine
+                        };
+                        this.executionSource = { generation, filePath, text: sourceText, runtime };
+                    } else {
+                        // The editor command may have skipped loading the full feature to probe breakpoints.
+                        const caps = this.value.capabilities;
+                        if (caps?.breakpoints.supported && caps.loadFeature.supported && caps.editor.supported && caps.runCurrent.supported) {
+                            await this.synchronizeBreakpointsInSession(generation, filePath, undefined, () => {
+                                assertSource(); return true;
+                            }, sourceText);
+                        }
+                    }
+                }
+                const knownBreakpoints = this.value.breakpoints && sameVanessaFeaturePath(filePath, this.value.breakpoints.filePath)
+                    ? this.value.breakpoints.lines : this.breakpointSync.ownedLines({ generation, filePath });
+                const runtimeDesiredPoints = runtime && mode === 'runFromLine'
+                    ? knownBreakpoints.map(line => runtime!.toRuntimeLine(line)).filter((line): line is number => line !== undefined) : [];
+                const withBreakpoints = (selectedScenario || mode === 'runFromLine' || mode === 'runFeature') && (runtime
+                    ? runtimeDesiredPoints.length > 0
+                    : !!this.value.breakpoints?.lines.length && sameVanessaFeaturePath(filePath, this.value.breakpoints.filePath));
+                // The legacy combined reload can lose its completion callback. Load only the requested file before running the tree.
+                const loadBeforeRun = !withBreakpoints && (selectedScenario || mode === 'runFeature' && sourceText !== undefined &&
+                    this.value.capabilities?.loadFeature.supported && !this.value.capabilities.runAsync.supported);
+                if (withBreakpoints) {
+                    for (const capability of ['loadFeature', 'openFeature', 'editor', 'selectStep'] as const) { this.require(capability); }
+                    if (!selectedScenario) { this.require('runCurrent'); }
+                }
+                if (withBreakpoints && mode === 'runFeature') { this.require('runAll'); }
+                if (sourceText !== undefined && mode !== 'oneStep' && this.resultSourceResolver) {
+                    const rawResultMap = await this.resultSourceResolver(filePath, runtime ? runtime.text : sourceText, request.controller.signal).catch(() => undefined);
+                    assertSource();
+                    let resultMap = rawResultMap;
+                    if (runtime && rawResultMap) {
+                        // Keep the original and temporary maps aligned for consecutive export steps.
+                        const runtimeSteps: VanessaResultStepSource[] = [];
+                        const originalSteps: VanessaResultStepSource[] = [];
+                        for (const step of rawResultMap.steps) {
+                            const mapped = runtime.toOriginalLine(step.lineNumber);
+                            if (mapped === undefined) { continue; }
+                            runtimeSteps.push(step);
+                            originalSteps.push({ ...step, lineNumber: mapped });
+                        }
+                        resultMap = { steps: originalSteps, isCurrent: rawResultMap.isCurrent };
+                        runtime = { ...runtime, runtimeSteps };
+                    }
+                    this.executionSource = { generation, filePath, text: sourceText, resultMap, ...(runtime ? { runtime } : {}) };
                 }
                 const before = this.value.capabilities?.results.supported ? await this.readResults(generation) : undefined;
                 request.beforeRunId = before?.runId;
                 assertSource();
                 const source = sourceText === undefined ? undefined : { filePath, text: sourceText };
+                const targetFilePath = runtime?.filePath ?? filePath;
+                const targetLineNumber = runtime?.lineNumber ?? lineNumber;
+                const targetSource = runtime ? { filePath: runtime.filePath, text: runtime.text } : source;
+                const toOriginal = (line: number | undefined) => line === undefined ? undefined : runtime ? runtime.toOriginalLine(line) : line;
                 const expectedLine = exactLines && mode === 'oneStep' && source
                     ? resolveVanessaStepLine({ ...source, uri: 'file:///runtime.feature', line: lineNumber - 1, version: 0, dirty: false },
                         lineNumber - 1, 'runFromLine') + 1 : lineNumber;
-                let stepFilePath = filePath;
-                if (source && !withBreakpoints) {
+                let stepFilePath = targetFilePath;
+                if (targetSource && !withBreakpoints) {
                     const loadForRun = selectedScenario || mode === 'runFeature' || mode === 'runFromLine';
                     if (loadForRun && (exactLines || loadBeforeRun)) {
                         const editor = await this.readEditor(generation);
-                        if (editor && (editor.dirty && sameVanessaFeaturePath(filePath, editor.featurePath) ||
-                            editor.dirtyTabs?.some(tab => sameVanessaFeaturePath(filePath, tab)))) { throw new VanessaEditorSourceMismatchError(); }
+                        if (editor && (editor.dirty && (sameVanessaFeaturePath(filePath, editor.featurePath) || sameVanessaFeaturePath(targetFilePath, editor.featurePath)) ||
+                            editor.dirtyTabs?.some(tab => sameVanessaFeaturePath(filePath, tab) || sameVanessaFeaturePath(targetFilePath, tab)))) { throw new VanessaEditorSourceMismatchError(); }
                         assertSource();
                     }
                     if (loadBeforeRun) {
                         assertSource();
-                        await this.invokeChecked('load_features', { path: filePath }, generation);
+                        await this.invokeChecked('load_features', { path: targetFilePath }, generation);
                     }
                     assertLaunch();
-                    if (loadForRun && !(exactLines && loadBeforeRun)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
+                    if (loadForRun && !(exactLines && loadBeforeRun)) { await this.invokeChecked('open_feature_file', { filePath: targetFilePath }, generation); }
                     assertLaunch();
                     let editor;
-                    try { editor = await this.readEditor(generation, source, !loadForRun); }
+                    try { editor = await this.readEditor(generation, targetSource, !loadForRun); }
                     catch (error) {
                         if (!(error instanceof VanessaEditorSourceMismatchError) || mode === 'resume') { throw error; }
-                        editor = await this.reloadSavedFeature(generation, source, isCurrent);
+                        editor = await this.reloadSavedFeature(generation, targetSource, isCurrent);
                     }
-                    if (!editor || !sameVanessaFeaturePath(filePath, editor.featurePath)) {
+                    if (!editor || !sameVanessaFeaturePath(targetFilePath, editor.featurePath)) {
                         if (mode === 'resume') { throw new VanessaEditorSourceMismatchError(); }
-                        await this.invokeChecked('open_feature_file', { filePath }, generation);
-                        editor = await this.readEditor(generation, source);
+                        await this.invokeChecked('open_feature_file', { filePath: targetFilePath }, generation);
+                        editor = await this.readEditor(generation, targetSource);
                     }
-                    if (!editor || !sameVanessaFeaturePath(filePath, editor.featurePath)) { throw new VanessaEditorSourceMismatchError(); }
+                    if (!editor || !sameVanessaFeaturePath(targetFilePath, editor.featurePath)) { throw new VanessaEditorSourceMismatchError(); }
                     if (loadForRun && editor.scenarioCount === 0) {
-                        await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source);
+                        await this.prepareFeatureTree(targetFilePath, generation, syntaxChanges, assertSaved, targetSource);
                     }
                     // Vanessa identifies tabs by the literal path. Its own normalized
                     // Windows spelling can differ from VS Code's (for example c: / C:).
                     if (mode === 'oneStep') { stepFilePath = editor.featurePath; }
-                    if (mode === 'resume' && editor.lineNumber !== lineNumber) { throw new Error('Vanessa moved away from the confirmed breakpoint. Select a step explicitly.'); }
+                    if (mode === 'resume' && editor.lineNumber !== targetLineNumber) { throw new Error('Vanessa moved away from the confirmed breakpoint. Select a step explicitly.'); }
                     assertLaunch();
                     if (mode === 'runFromLine') {
-                        await this.selectPreparedStep(filePath, lineNumber, generation, syntaxChanges, assertSaved, source);
+                        await this.selectPreparedStep(targetFilePath, targetLineNumber, generation, syntaxChanges, assertSaved, targetSource);
                         assertLaunch();
-                        const selected = await this.readEditor(generation, source);
-                        if (!selected || selected.dirty || !sameVanessaFeaturePath(filePath, selected.featurePath) || selected.lineNumber !== lineNumber) {
+                        const selected = await this.readEditor(generation, targetSource);
+                        if (!selected || selected.dirty || !sameVanessaFeaturePath(targetFilePath, selected.featurePath) || selected.lineNumber !== targetLineNumber) {
                             throw new Error('Vanessa did not select the requested feature step.');
                         }
                     }
                 }
-                if (mode === 'resume' && !source) { throw new Error('Continue requires the current saved feature content.'); }
+                if (mode === 'resume' && !targetSource) { throw new Error('Continue requires the current saved feature content.'); }
                 let points: readonly number[] = [];
                 let ownedPoints: readonly number[] = [];
                 let selectedRunLine: number | undefined;
+                const runtimeBreakpoints = runtime ? new VanessaBreakpointReconciler() : undefined;
                 const restoreRunPoints = async () => {
                     if (!withBreakpoints) { return; }
+                    if (runtime && runtimeBreakpoints) {
+                        points = await runtimeBreakpoints.reconcile({ generation, filePath: targetFilePath }, runtimeDesiredPoints,
+                            this.breakpointPorts(generation, undefined, targetSource));
+                        return;
+                    }
                     points = await this.breakpointSync.restore({ generation, filePath }, points, ownedPoints, this.breakpointPorts(generation, undefined, source));
                     this.publishBreakpoints(filePath, points, generation);
                 };
                 if (mode === 'resume') {
-                    points = await this.breakpointSync.reconcile({ generation, filePath }, undefined, this.breakpointPorts(generation, isCurrent, source));
-                    this.publishBreakpoints(filePath, points, generation);
+                    if (runtime && runtimeBreakpoints) {
+                        points = await runtimeBreakpoints.reconcile({ generation, filePath: targetFilePath }, undefined,
+                            this.breakpointPorts(generation, isCurrent, targetSource));
+                    } else {
+                        points = await this.breakpointSync.reconcile({ generation, filePath }, undefined, this.breakpointPorts(generation, isCurrent, source));
+                        this.publishBreakpoints(filePath, points, generation);
+                    }
                 }
                 if (withBreakpoints) {
-                    const ports = this.breakpointPorts(generation, isCurrent, source);
-                    const active = await ports.editor();
-                    if (!active || !sameVanessaFeaturePath(filePath, active.featurePath)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
-                    const target = { generation, filePath };
-                    points = await this.breakpointSync.reconcile(target, undefined, ports);
-                    ownedPoints = this.breakpointSync.ownedLines(target);
-                    assertSource();
-                    try {
-                        await this.invokeChecked('load_features', { path: filePath }, generation);
-                        await this.invokeChecked('open_feature_file', { filePath }, generation);
-                        const loaded = await this.readEditor(generation, source);
-                        if (loaded?.scenarioCount === 0) { await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source); }
-                        if (mode === 'runFromLine') { await this.selectPreparedStep(filePath, lineNumber, generation, syntaxChanges, assertSaved, source); }
-                    } finally {
-                        // Reload clears foreign points too. Restore the captured same-file state even
-                        // if the local source tab switched meanwhile; the final guard still blocks execution.
+                    const ports = this.breakpointPorts(generation, isCurrent, targetSource);
+                    if (runtime) {
+                        assertSource();
+                        await this.invokeChecked('load_features', { path: targetFilePath }, generation);
+                        await this.invokeChecked('open_feature_file', { filePath: targetFilePath }, generation);
+                        const loaded = await this.readEditor(generation, targetSource);
+                        if (loaded?.scenarioCount === 0) { await this.prepareFeatureTree(targetFilePath, generation, syntaxChanges, assertSaved, targetSource); }
+                        await this.selectPreparedStep(targetFilePath, targetLineNumber, generation, syntaxChanges, assertSaved, targetSource);
                         await restoreRunPoints();
+                    } else {
+                        const active = await ports.editor();
+                        if (!active || !sameVanessaFeaturePath(filePath, active.featurePath)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
+                        const target = { generation, filePath };
+                        points = await this.breakpointSync.reconcile(target, undefined, ports);
+                        ownedPoints = this.breakpointSync.ownedLines(target);
+                        assertSource();
+                        try {
+                            await this.invokeChecked('load_features', { path: filePath }, generation);
+                            await this.invokeChecked('open_feature_file', { filePath }, generation);
+                            const loaded = await this.readEditor(generation, source);
+                            if (loaded?.scenarioCount === 0) { await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source); }
+                            if (mode === 'runFromLine') { await this.selectPreparedStep(filePath, lineNumber, generation, syntaxChanges, assertSaved, source); }
+                        } finally {
+                            // Reload clears foreign points too. Restore the captured same-file state even
+                            // if the local source tab switched meanwhile; the final guard still blocks execution.
+                            await restoreRunPoints();
+                        }
                     }
                     const selected = await ports.editor();
-                    if (!selected || selected.dirty || !sameVanessaFeaturePath(filePath, selected.featurePath) || mode === 'runFromLine' && selected.lineNumber !== lineNumber) {
+                    if (!selected || selected.dirty || !sameVanessaFeaturePath(targetFilePath, selected.featurePath) || mode === 'runFromLine' && selected.lineNumber !== targetLineNumber) {
                         throw new Error('Vanessa did not select the requested feature step.');
                     }
                 }
@@ -965,10 +1135,10 @@ export class VanessaControlSession {
                 const args = selectedScenario ? { mode: 'selected' }
                     : mode === 'resume' ? { mode: 'fromCurrentStep' }
                     : withBreakpoints || loadBeforeRun ? { mode: mode === 'runFeature' ? 'all' : 'fromCurrentStep' }
-                        : source && mode === 'runFromLine' && exactLines ? { mode: 'fromCurrentStep' }
-                        : source && (mode === 'runFeature' || mode === 'runFromLine') ? { filePath, ...(mode === 'runFromLine' ? { lineNumber } : {}), mode: mode === 'runFeature' ? 'reloadAndRun' : 'reloadAndRunFromLine' }
-                        : mode === 'runFeature' ? { filePath, mode: 'reloadAndRun' }
-                            : { filePath: mode === 'oneStep' ? stepFilePath : filePath, lineNumber,
+                        : targetSource && mode === 'runFromLine' && exactLines ? { mode: 'fromCurrentStep' }
+                        : targetSource && (mode === 'runFeature' || mode === 'runFromLine') ? { filePath: targetFilePath, ...(mode === 'runFromLine' ? { lineNumber: targetLineNumber } : {}), mode: mode === 'runFeature' ? 'reloadAndRun' : 'reloadAndRunFromLine' }
+                        : mode === 'runFeature' ? { filePath: targetFilePath, mode: 'reloadAndRun' }
+                            : { filePath: mode === 'oneStep' ? stepFilePath : targetFilePath, lineNumber: targetLineNumber,
                                 ...(mode === 'oneStep' && exactLines ? { details: true, reload: false } : {}),
                                 ...(mode === 'runFromLine' ? { mode: 'reloadAndRunFromLine' } : {}) };
                 // .45's one-step tool loads the feature internally, which can erase its
@@ -994,13 +1164,13 @@ export class VanessaControlSession {
                             await assertSaved();
                             assertLaunch();
                         }, async () => {
-                            if (source && this.value.capabilities?.runtimeSyntax.supported &&
+                            if (targetSource && this.value.capabilities?.runtimeSyntax.supported &&
                                 (args.mode === 'selected' || args.mode === 'all' || args.mode === 'fromCurrentStep')) {
-                                await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source);
+                                await this.prepareFeatureTree(targetFilePath, generation, syntaxChanges, assertSaved, targetSource);
                                 await restoreRunPoints();
-                                const retryLine = selectedRunLine ?? (mode === 'runFromLine' ? lineNumber : undefined);
+                                const retryLine = selectedRunLine ?? (mode === 'runFromLine' ? targetLineNumber : undefined);
                                 if (retryLine !== undefined) {
-                                    await this.selectPreparedStep(filePath, retryLine, generation, syntaxChanges, assertSaved, source, restoreRunPoints);
+                                    await this.selectPreparedStep(targetFilePath, retryLine, generation, syntaxChanges, assertSaved, targetSource, restoreRunPoints);
                                 }
                             }
                             await assertSaved();
@@ -1043,8 +1213,9 @@ export class VanessaControlSession {
                 catch (error) { this.checkGeneration(generation); stateError = error; }
                 if (request.confirmedStop) { return; }
                 const observed = this.value.observed;
-                const matches = observed?.featurePath && sameVanessaFeaturePath(filePath, observed.featurePath) &&
-                    (mode !== 'oneStep' || observed.lineNumber === (executedLine ?? lineNumber));
+                const matches = observed?.featurePath && sameVanessaFeaturePath(targetFilePath, observed.featurePath) &&
+                    (mode !== 'oneStep' || observed.lineNumber === (executedLine ?? targetLineNumber));
+                const observedLine = observed?.lineNumber !== undefined ? toOriginal(observed.lineNumber) : undefined;
                 // Some VA versions return ACTION_FAILED on the outstanding run instead of a Broken step.
                 const observedOwnRun = matches && request.observedRunId && request.observedRunId === this.latestRunId;
                 if ((request.stopRequested || observedOwnRun) && !request.confirmedFailure && !stateError && observed?.state === 'idle' &&
@@ -1063,7 +1234,7 @@ export class VanessaControlSession {
                 if (after && matches && after.parsed.kind === 'runtimeResult' && after.parsed.status !== 'passed' &&
                     (after.hash !== before?.hash || ['failed', 'pending'].includes(observed.stepStatus ?? ''))) {
                     status = 'failed';
-                    if (after.parsed.message) { this.failureValue = Object.freeze({ generation, filePath, lineNumber: observed.lineNumber ?? lineNumber, message: safeFailureText(after.parsed.message), ...after.presentation }); }
+                    if (after.parsed.message) { this.failureValue = Object.freeze({ generation, filePath, lineNumber: observedLine ?? lineNumber, message: safeFailureText(after.parsed.message), ...after.presentation }); }
                 }
                 if (before && after && after.hash !== before.hash && after.parsed.kind === 'failureResult' && sameVanessaFeaturePath(filePath, after.parsed.featurePath) &&
                     (mode !== 'oneStep' || lineNumber === after.parsed.lineNumber)) {
@@ -1075,19 +1246,21 @@ export class VanessaControlSession {
                     const message = (parsed.kind === 'runFailure' ? parsed.message : undefined)
                         ?? after?.message ?? (parsed.kind !== 'stepResult' && parsed.kind !== 'runResult' && parsed.kind !== 'runFailure' ? commandFailureText(result) : undefined)
                         ?? 'Vanessa reported a failed step without an error description.';
-                    const failedLine = parsed.kind === 'runFailure' ? parsed.lineNumber ?? lineNumber : matches ? observed.lineNumber ?? lineNumber : lineNumber;
+                    const failedLine = parsed.kind === 'runFailure' ? toOriginal(parsed.lineNumber) ?? lineNumber : matches ? observedLine ?? lineNumber : lineNumber;
                     this.failureValue = Object.freeze({ generation, filePath, lineNumber: failedLine, message: safeFailureText(message), ...(parsed.kind !== 'runFailure' ? after?.presentation : {}) });
                 }
                 if (stateError && status !== 'failed') { throw stateError; }
                 let stopLine: number | undefined;
+                let runtimeStopLine: number | undefined;
                 if (status === 'unknown' && !result.isError && points.length && this.runningLines.size) {
                     await this.refreshState();
                     const observed = this.value.observed;
                     const editor = await this.breakpointPorts(generation).editor();
-                    if (observed?.state === 'idle' && observed.featurePath && sameVanessaFeaturePath(filePath, observed.featurePath) &&
+                    if (observed?.state === 'idle' && observed.featurePath && sameVanessaFeaturePath(targetFilePath, observed.featurePath) &&
                         observed.lineNumber && !observed.stepStatus && points.includes(observed.lineNumber) && editor && !editor.dirty &&
-                        sameVanessaFeaturePath(filePath, editor.featurePath) && editor.lineNumber === observed.lineNumber) {
-                        status = 'stopped'; stopLine = observed.lineNumber;
+                        sameVanessaFeaturePath(targetFilePath, editor.featurePath) && editor.lineNumber === observed.lineNumber) {
+                        const mappedStop = toOriginal(observed.lineNumber);
+                        if (mappedStop !== undefined) { status = 'stopped'; stopLine = mappedStop; runtimeStopLine = observed.lineNumber; }
                     }
                 }
                 let nextLineNumber: number | undefined;
@@ -1107,7 +1280,11 @@ export class VanessaControlSession {
                     ...(status === 'passed' && executedLine ? { currentLineNumber: executedLine } : {}),
                     ...(stopLine ? { currentLineNumber: stopLine, stopReason: 'breakpoint' as const } : {}) }) });
                 if (stopLine && sourceText !== undefined) {
-                    this.resumeSource = { generation, filePath, lineNumber: stopLine, hash: createHash('sha256').update(sourceText).digest('hex') };
+                    this.resumeSource = {
+                        generation, filePath, lineNumber: stopLine,
+                        hash: createHash('sha256').update(sourceText).digest('hex'),
+                        ...(runtime && runtimeStopLine ? { runtime: { ...runtime, lineNumber: runtimeStopLine } } : {})
+                    };
                 }
                 if (stateError || result.isError) {
                     if (status === 'failed') { throw new VanessaConfirmedRunFailureError(this.failureValue?.message ?? 'The failed execution was confirmed, but a Vanessa MCP request failed.'); }
@@ -1128,11 +1305,19 @@ export class VanessaControlSession {
                         if (this.runRequest === request && stopped !== execution) { this.set({ ...this.value, execution: stopped }); }
                     }
                 } finally {
+                    // If the run was dispatched but the result is unknown, Vanessa can still be using the copy.
+                    const unconfirmedRuntime = request.executing &&
+                        (this.value.execution?.status === 'running' || this.value.execution?.status === 'unknown') ? runtime?.filePath : undefined;
                     try {
                         request.executing = false;
                         await this.restoreTemporaryFeatureSettings(generation, syntaxChanges);
                     } finally {
-                        if (this.runRequest === request) { this.runRequest = undefined; }
+                        if (this.runRequest === request) {
+                            this.runRequest = undefined;
+                            if (generation === this.value.generation) {
+                                await this.cleanupTrimmedFeatures(this.resumeSource?.runtime?.filePath ?? unconfirmedRuntime);
+                            }
+                        }
                     }
                 }
             }
@@ -1181,27 +1366,44 @@ export class VanessaControlSession {
     }
 
     /** Undefined desired lines reads only. Selection changes share the mutation lock with runs. */
-    async synchronizeBreakpoints(filePath: string, desired?: readonly number[], isCurrent?: () => boolean, sourceText?: string): Promise<readonly number[]> {
+    async synchronizeBreakpoints(filePath: string, desired?: readonly number[], isCurrent?: () => boolean, sourceText?: string,
+        openIfAbsent = true): Promise<readonly number[]> {
         this.validateStep(filePath, 1); this.require('breakpoints'); this.require('editor'); this.require('openFeature');
         if (sourceText !== undefined) { this.require('editorContent'); }
         let confirmed: readonly number[] = [];
         await this.mutate(async generation => {
-            const ports = this.breakpointPorts(generation, isCurrent, sourceText === undefined ? undefined : { filePath, text: sourceText });
-            ports.assertCurrent();
-            let active;
-            try { active = await ports.editor(); }
-            catch (error) {
-                if (!(error instanceof VanessaEditorSourceMismatchError) || sourceText === undefined) { throw error; }
-                active = await this.reloadSavedFeature(generation, { filePath, text: sourceText }, isCurrent);
-            }
-            ports.assertCurrent();
-            if (!active || !sameVanessaFeaturePath(filePath, active.featurePath)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
-            ports.assertCurrent();
-            const target = { generation, filePath };
-            confirmed = await this.breakpointSync.reconcile(target, desired, ports);
-            this.breakpointSource = sourceText === undefined ? undefined : { generation, filePath, text: sourceText };
-            this.publishBreakpoints(filePath, confirmed, generation);
+            confirmed = await this.synchronizeBreakpointsInSession(generation, filePath, desired, isCurrent, sourceText, openIfAbsent);
         }, false);
+        return confirmed;
+    }
+
+    private async synchronizeBreakpointsInSession(generation: number, filePath: string, desired?: readonly number[],
+        isCurrent?: () => boolean, sourceText?: string, openIfAbsent = true): Promise<readonly number[]> {
+        const ports = this.breakpointPorts(generation, isCurrent, sourceText === undefined ? undefined : { filePath, text: sourceText });
+        ports.assertCurrent();
+        if (!openIfAbsent && desired === undefined) {
+            const currentTab = await this.readEditor(generation);
+            ports.assertCurrent();
+            if (currentTab?.dirtyTabs?.some(tab => sameVanessaFeaturePath(filePath, tab))) { throw new VanessaEditorSourceMismatchError(); }
+            if (!currentTab || !sameVanessaFeaturePath(filePath, currentTab.featurePath)) {
+                // Avoid opening a large feature just to probe breakpoints before a trimmed runFromLine.
+                return this.value.breakpoints && sameVanessaFeaturePath(filePath, this.value.breakpoints.filePath)
+                    ? this.value.breakpoints.lines
+                    : this.breakpointSync.ownedLines({ generation, filePath });
+            }
+        }
+        let active;
+        try { active = await ports.editor(); }
+        catch (error) {
+            if (!(error instanceof VanessaEditorSourceMismatchError) || sourceText === undefined) { throw error; }
+            active = await this.reloadSavedFeature(generation, { filePath, text: sourceText }, isCurrent);
+        }
+        ports.assertCurrent();
+        if (!active || !sameVanessaFeaturePath(filePath, active.featurePath)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
+        ports.assertCurrent();
+        const confirmed = await this.breakpointSync.reconcile({ generation, filePath }, desired, ports);
+        this.breakpointSource = sourceText === undefined ? undefined : { generation, filePath, text: sourceText };
+        this.publishBreakpoints(filePath, confirmed, generation);
         return confirmed;
     }
 
@@ -1344,18 +1546,40 @@ export class VanessaControlSession {
                 ...(failedSteps.length === 1 ? { stepDescription: safeFailureText(failedSteps[0][1]) } : {}) };
             const expanded = source?.resultMap && await source.resultMap.isCurrent() ? source.resultMap.steps : undefined;
             this.checkGeneration(generation);
-            const firstLine = execution ? firstExecutionLine(execution) : 1;
-            const steps = source && execution ? mapVanessaStepResults(result, source.text,
-                firstLine, this.observedScenarioName, expanded, source.filePath, partialRunId)
-                .filter(step => execution.mode !== 'oneStep' || step.lineNumber === execution.lineNumber) : [];
-            if (expanded && parsed.kind === 'failureResult') {
-                const call = observedExportCall(expanded, firstLine, parsed.lineNumber, structured?.failedStep);
-                if (call?.lineNumber && steps.some(step => step.lineNumber === call.lineNumber && step.status === 'failed')) {
-                    parsed = { ...parsed, lineNumber: call.lineNumber };
+            const runtime = source?.runtime;
+            const resultsFilePath = runtime?.filePath ?? source?.filePath;
+            const resultsText = runtime?.text ?? source?.text;
+            const firstLine = execution ? (runtime ? runtime.lineNumber : firstExecutionLine(execution)) : 1;
+            const runtimeExpanded = expanded && runtime
+                ? (runtime.runtimeSteps ?? expanded.flatMap(step => {
+                    const mapped = runtime.toRuntimeLine(step.lineNumber);
+                    return mapped ? [{ ...step, lineNumber: mapped }] : [];
+                }))
+                : expanded;
+            const rawSteps = source && resultsText !== undefined && execution ? mapVanessaStepResults(result, resultsText,
+                firstLine, this.observedScenarioName, runtimeExpanded, resultsFilePath, partialRunId) : [];
+            const steps = (runtime ? rawSteps.flatMap(step => {
+                const mapped = runtime.toOriginalLine(step.lineNumber);
+                return mapped ? [{ ...step, lineNumber: mapped }] : [];
+            }) : rawSteps).filter(step => execution!.mode !== 'oneStep' || step.lineNumber === execution!.lineNumber);
+            if (parsed.kind === 'failureResult') {
+                const call = runtimeExpanded ? observedExportCall(runtimeExpanded, firstLine, parsed.lineNumber, structured?.failedStep,
+                    undefined, undefined, resultsFilePath) : undefined;
+                const callLine = call?.lineNumber === undefined ? undefined : runtime ? runtime.toOriginalLine(call.lineNumber) : call.lineNumber;
+                if (callLine && steps.some(step => step.lineNumber === callLine && step.status === 'failed')) {
+                    parsed = { ...parsed, featurePath: source?.filePath ?? parsed.featurePath, lineNumber: callLine };
+                } else if (runtime && source && sameVanessaFeaturePath(runtime.filePath, parsed.featurePath)) {
+                    const mapped = runtime.toOriginalLine(parsed.lineNumber);
+                    if (mapped !== undefined) {
+                        parsed = { ...parsed, featurePath: source.filePath, lineNumber: mapped };
+                    }
                 }
             }
+            const rawFeaturePath = typeof structured?.featurePath === 'string' ? structured.featurePath : undefined;
+            const featurePath = rawFeaturePath && runtime && source && sameVanessaFeaturePath(runtime.filePath, rawFeaturePath)
+                ? source.filePath : rawFeaturePath;
             return { hash: createHash('sha256').update(JSON.stringify(result)).digest('hex'), parsed, message, presentation, steps,
-                featurePath: typeof structured?.featurePath === 'string' ? structured.featurePath : undefined,
+                featurePath,
                 runId: typeof structured?.runId === 'string' ? structured.runId : undefined };
         } catch {
             this.checkGeneration(generation);

@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { normalizeBuildParameterKey, type CompilerBuildParameter } from './compilerBuildParameters';
 import { normalizeCompilerProcessFeatureLanguage } from './compilerProcessFeatureLanguage';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 export interface CompilerBuildJob {
     index: number;
@@ -119,7 +120,7 @@ export async function mergeCompilerBuildOutputs(jobs: readonly CompilerBuildJob[
                 const source = path.join(directory, entry.name);
                 const file = path.join(target, entry.name);
                 if (entry.isDirectory()) { await copy(source, file, attachments || ['files', 'файлы'].includes(entry.name.normalize('NFC').toLowerCase())); }
-                else if (entry.isFile()) {
+                else if (entry.isFile() && !isVanessaRunFeatureCopy(entry.name)) {
                     if (!attachments && /\.json$/iu.test(entry.name)) {
                         const text = await fs.readFile(source, 'utf8');
                         try { await fs.writeFile(file, JSON.stringify(retargetJson(JSON.parse(text), job.outputPath, destination), null, 2)); }

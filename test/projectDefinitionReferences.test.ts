@@ -16,6 +16,7 @@ import { resolveProjectInvocation } from '../src/projectDefinitionMatcher';
 import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
 import { buildScenarioCatalog } from '../src/scenarioCatalog';
 import * as compilerSyntax from '../src/scenarioCompilerSyntax';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 import { findExportScenarioBuildCallers } from '../src/scenarioBuildDependencies';
 
 class Position {
@@ -131,6 +132,7 @@ function loadReferencesModule(nativeSources: ReadonlyMap<string, string> = new M
                 } };
             }
             if (specifier === './scenarioCompilerSyntax') { return compilerSyntax; }
+            if (specifier === './vanessaRunFeatureCopy') { return vanessaRunFeatureCopy; }
             if (specifier === 'vscode') {
                 return vscode;
             }
@@ -282,6 +284,18 @@ function createService(
 }
 
 const noCancellation = { isCancellationRequested: false };
+
+test('reference scans ignore Vanessa run copies on disk and in open documents', async () => {
+    const exported = definition('export:open', 'exportScenario', 'Open window', localFileUri('/library/export.feature'));
+    const original = '/scenario/main.feature';
+    const copy = '/scenario/.main.kot-run-12345678-1234-1234-1234-123456789abc.feature';
+    const contents = 'Feature: Main\nScenario: Main\n    And Open window\n';
+    const files = new VirtualFileSystem({ [original]: { text: contents }, [copy]: { text: contents } });
+    const openDocument = { uri: uri(localFileUri(copy)), fileName: copy, version: 1, isUntitled: false, getText: () => contents };
+    const service = createService([exported], files, [{ path: '/scenario', extensions: ['.feature'] }], [openDocument]);
+    const references = await service.findReferences(exported.id, undefined, { includeDeclaration: false }, noCancellation);
+    assert.deepEqual(Array.from(references, item => item.uri.toString()), [localFileUri(original)]);
+});
 
 test('main scenario references include source calls and compiler expansions and refresh after a rename', async t => {
     const metadata = localFileUri('/scenario/called/meta.yaml');

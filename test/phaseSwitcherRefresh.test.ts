@@ -1,4 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 import { withKotInteraction } from '../src/kotInteraction';
 import { localFileUri } from './helpers/filePaths';
 import assert from 'node:assert/strict';
@@ -224,6 +225,7 @@ function loadPhaseSwitcherProvider(workspaceUri: object, dependencies: Record<st
         exports: moduleObject.exports,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === './vanessaRunFeatureCopy') { return vanessaRunFeatureCopy; }
             if (Object.hasOwn(dependencies, specifier)) { return dependencies[specifier]; }
             if (specifier === 'vscode') {
                 return vscode;
@@ -1052,4 +1054,62 @@ test('MCP tracking follows the connected manager log instead of a different arti
     assert.equal(seen[0][2], '/connected-manager.log'); await finish(true);
     seen.length = 0; await provider.trackVanessaFeatureRun(path.resolve("/workspace/own.feature"))(true);
     assert.equal(seen.length, 0, 'an unverified artifact JSON must not substitute for the current manager log');
+});
+
+test('live run-log tracking maps trimmed runFromLine temp feature paths and lines back to the original feature', () => {
+    const Provider = loadPhaseSwitcherProvider({ fsPath: path.resolve("/workspace") }, { './vanessaRunLog': runLog });
+    const provider = Object.create(Provider.prototype) as Record<string, any>;
+    const originalFile = path.resolve("/workspace/large.feature");
+    const tempFile = path.resolve("/tmp/kot-vanessa-run-from-line-1/run-1.feature");
+    const lines = [
+        '# language: en',
+        'Feature: Large',
+        'Scenario: Main',
+        ...Array.from({ length: 15 }, (_, i) => `    And Before ${i + 1}`),
+        '    And Start step',
+        '    And Second step'
+    ];
+    const recorded: unknown[][] = [];
+    Object.assign(provider, {
+        _scenarioBuildArtifacts: new Map(),
+        _standaloneFeatureArtifacts: new Map(),
+        _mcpFeatureRuns: new Set(['mcp:large']),
+        _activeTrackedRunKeyByScenario: new Map(),
+        _runningFeatureStepHighlights: new Map(),
+        normalizeFilePathForComparison: (file: string) => file.toLowerCase(),
+        areFeaturePathsEquivalentForTracking: (a: string, b: string) => a.toLowerCase() === b.toLowerCase(),
+        getScenarioBuildArtifact: () => undefined,
+        getFeatureProgressInfo: (file: string) => file.toLowerCase() === originalFile.toLowerCase() ? { lines, lineCount: lines.length } : undefined,
+        isTrackedRunSelectedForScenario: () => false,
+        recordRunningFeatureStep: (...args: unknown[]) => { recorded.push(args); return true; }
+    });
+    const tracker: Record<string, any> = {
+        scenarioKey: 'mcp:large',
+        scenarioName: 'Main',
+        featurePathFromLog: originalFile,
+        currentFeaturePathFromLog: undefined,
+        currentScenarioNameFromLog: undefined,
+        featureLineVisitCounts: new Map<string, number>(),
+        session: {
+            logExportCall: () => undefined,
+            resolveRunLogLocation: (expected: string, logged?: string, line?: number) => {
+                if (expected.toLowerCase() !== originalFile.toLowerCase()) { return undefined; }
+                if (logged && logged.toLowerCase() !== tempFile.toLowerCase()) { return undefined; }
+                const map: Record<number, number> = { 4: 19, 5: 20 };
+                return { featurePath: originalFile, ...(line !== undefined ? { lineNumber: map[line] } : {}) };
+            }
+        }
+    };
+    provider.applyFeatureStepSyncLogLine(tracker, `Feature: ${tempFile}`);
+    provider.applyFeatureStepSyncLogLine(tracker, 'Scenario: Main');
+    assert.equal(tracker.featurePathFromLog, originalFile, 'scenario header preserves original feature path');
+    assert.equal(provider.applyFeatureStepSyncLogLine(tracker, '12/21/2026 15:00:00 (4) Step: And Start step'), true);
+    assert.equal(provider.applyFeatureStepSyncLogLine(tracker, '12/21/2026 15:00:01 (5) Step: And Second step'), true);
+    // Unrelated parallel feature log must still be ignored.
+    provider.applyFeatureStepSyncLogLine(tracker, 'Feature: C:\\other\\unrelated.feature');
+    assert.equal(provider.applyFeatureStepSyncLogLine(tracker, '12/21/2026 15:00:02 (4) Step: And Start step'), undefined);
+    assert.deepEqual(recorded.map(entry => [entry[2], entry[3]]), [
+        [originalFile, 19],
+        [originalFile, 20]
+    ]);
 });

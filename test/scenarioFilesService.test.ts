@@ -283,7 +283,8 @@ test('attachment search lists safe files recursively and reuses the root cache',
         'invoice.xlsx': 'invoice',
         'Fixtures/Данные.MXL': 'data',
         '.DS_Store': 'metadata',
-        '.pending.kot-upload': 'upload'
+        '.pending.kot-upload': 'upload',
+        '.main.kot-run-12345678-1234-1234-1234-123456789abc.feature': 'temporary feature'
     });
     const first = await fixture.service.listAttachmentPaths(fixture.item);
     assert.deepEqual(first, ['Fixtures/Данные.MXL', 'invoice.xlsx']);

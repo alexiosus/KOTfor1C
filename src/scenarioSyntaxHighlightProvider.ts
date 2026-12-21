@@ -38,8 +38,8 @@ const tagRegex = /@[^\s@|#]+/g;
 const placeholderRegex = /<[^<>\s]+>/g;
 const bracketParameterRegex = /\[[^\[\]\r\n]+\]/g;
 const runtimeVariableRegex = /(?<![\\$])(?:\$\$[^$\r\n]+\$\$|\$[^$\r\n]+\$)(?!\$)/gu;
-const doubleQuotedArgumentRegex = /"(?:[^"\\]|\\.)*"/g;
-const singleQuotedArgumentRegex = /'(?:[^'\\]|\\.)*'/g;
+const doubleQuotedArgumentRegex = /"(?:[^"\\\r\n]|\\.)*"/g;
+const singleQuotedArgumentRegex = /(?<![\p{L}\p{N}_])'(?:[^'\\\r\n]|\\.|(?<=[\p{L}\p{N}_])'(?=[\p{L}\p{N}_]))*'(?![\p{L}\p{N}_])/gu;
 const docStringDelimiterRegex = /^(\s*)("""|```)(.*)$/;
 
 interface LineSpan {

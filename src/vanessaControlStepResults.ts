@@ -13,7 +13,7 @@ export interface VanessaResultSourceMap {
     readonly steps: readonly VanessaResultStepSource[];
     isCurrent(): Promise<boolean>;
 }
-const normalize = (text: string) => text.trim().replace(/^(?:\*\s*)?(?:К тому же|Допустим|Given|When|Then|And|But|Дано|Затем|Пусть|Когда|Тогда|Если|То|И|Но|А|Также|Иначе)\s+/iu, '').toLocaleLowerCase();
+const normalize = (text: string) => text.trim().replace(/^(?:\*\s*)?(?:К тому же|Допустим|ИначеЕсли|ElseIf|Given|When|Then|And|But|Else|If|Дано|Затем|Пусть|Когда|Тогда|Если|То|И|Но|А|Также|Иначе)\s+/iu, '').toLocaleLowerCase();
 const stepKey = (line: number, text: string) => line + ':' + normalize(text);
 function matchesFile(uri: string, file: string): boolean {
     if (uri === file) { return true; }
@@ -38,14 +38,15 @@ function indexesAt(steps: readonly VanessaResultStepSource[], line: number) {
 
 /** A state poll reports one library child, never proof that the entire call passed. */
 export function observedExportCall(steps: readonly VanessaResultStepSource[], firstLine: number, line: number, current: unknown,
-    previousChild?: VanessaResultStepSource, previousCallerLine?: number) {
+    previousChild?: VanessaResultStepSource, previousCallerLine?: number, featurePath?: string) {
     const row = current as { name?: unknown; stepFile?: unknown } | undefined;
     if (typeof row?.name !== 'string') { return undefined; }
     const text = normalize(row.name);
+    const stepFile = typeof row.stepFile === 'string' && row.stepFile ? row.stepFile : undefined;
     const matches = indexesAt(steps, line).filter(index => {
         const step = steps[index];
         return step.lineNumber >= firstLine && normalize(step.text) === text &&
-            (!step.origin || !row.stepFile || typeof row.stepFile !== 'string' || matchesFile(step.origin.uri, row.stepFile));
+            (!stepFile || (step.origin ? matchesFile(step.origin.uri, stepFile) : !featurePath || sameVanessaFeaturePath(featurePath, stepFile)));
     });
     if (!matches.some(index => steps[index].origin)) { return undefined; }
     // Consecutive log entries can distinguish a common child (e.g. Delay) shared by several calls.

@@ -388,14 +388,19 @@ test('discovery adds authored definitions without requiring runtime library root
     fileSystem.setFile('/workspace/tests/notes.feature', exportFeature('Authored export'));
     fileSystem.setFile('/workspace/tests/Steps.bsl', userStep('Custom test step'));
     fileSystem.setFile('/workspace/tests/generated/copy.feature', exportFeature('Generated export'));
+    const copyPath = '/workspace/tests/.notes.kot-run-12345678-1234-1234-1234-123456789abc.feature';
+    fileSystem.setFile(copyPath, exportFeature('Temporary export'));
     const service = createService(fileSystem, { watches: watchers });
     service.startProfile({ ...configuration('active'), libraryRootPaths: [], discoveryRootPaths: ['/workspace/tests'],
         discoveryExcludedPaths: ['/workspace/tests/generated'] });
     await service.waitForIdle();
     assert.deepEqual(service.getSnapshot()!.definitions.map(item => item.template).sort(), ['Authored export', 'Custom test step']);
     watchers.callbacks.get('/workspace/tests')!.create('/workspace/tests/generated/copy.feature');
+    watchers.callbacks.get('/workspace/tests')!.create(copyPath);
+    watchers.callbacks.get('/workspace/tests')!.change(copyPath);
     await service.waitForIdle();
     assert.equal(service.getSnapshot()!.definitions.length, 2);
+    assert.ok(!fileSystem.fileReads.includes(copyPath));
     service.dispose();
 });
 

@@ -23,6 +23,7 @@ import * as projectLibraryStore from '../src/projectLibraryStore';
 import * as projectLibraryMetadata from '../src/projectLibraryMetadata';
 import * as projectEntityDisplayOrder from '../src/projectEntityDisplayOrder';
 import * as projectGroupDisplayOrder from '../src/projectGroupDisplayOrder';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 
 const featureUri = (file: string) => pathToFileURL(process.platform === "win32" ? path.resolve(file).toLocaleLowerCase() : path.resolve(file));
 
@@ -39,11 +40,23 @@ function loadService(): typeof CatalogService {
     }) as (requireModule: (specifier: string) => unknown, module: unknown, exports: unknown) => void;
     execute(specifier => specifier === './kotInteraction' ? nativeInteraction : specifier === './projectFormat' ? projectFormatModule : specifier === './projectLegacyMetadata' ? projectLegacyModule : specifier === './projectSetupGate' ? projectSetupGate : specifier === './standaloneFeatureModel' ? standaloneFeatureModel
         : specifier === './projectEntityDisplayOrder' ? projectEntityDisplayOrder : specifier === './projectLibraryStore' ? projectLibraryStore
-        : specifier === './projectLibraryMetadata' ? projectLibraryMetadata : specifier === './projectGroupDisplayOrder' ? projectGroupDisplayOrder : require(specifier), module, module.exports);
+        : specifier === './projectLibraryMetadata' ? projectLibraryMetadata : specifier === './projectGroupDisplayOrder' ? projectGroupDisplayOrder
+        : specifier === './vanessaRunFeatureCopy' ? vanessaRunFeatureCopy : require(specifier), module, module.exports);
     return module.exports.StandaloneFeatureService;
 }
 
 const StandaloneFeatureService = loadService();
+
+test('standalone discovery ignores adjacent Vanessa run copies', async t => {
+    const h = await harness(t);
+    const file = await h.write('authored.feature');
+    const copy = vanessaRunFeatureCopy.adjacentVanessaRunFeaturePath(file);
+    await fs.copyFile(file, copy);
+    const service = h.createService();
+    const snapshot = await service.ensureReady();
+    assert.deepEqual(snapshot.features.map(item => item.id), [featureUri(file).href]);
+    assert.equal(h.fileWatches.has(copy), false);
+});
 
 test('standalone discovery still publishes features and their groups with duplicate scenario metadata on disk', async t => {
     const h = await harness(t);

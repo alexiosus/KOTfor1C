@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as annotations from '../src/gherkinAnnotations';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 
 function catalogHarness() {
     const file = path.join(process.cwd(), 'src/projectFeatureTags.ts');
@@ -12,7 +13,7 @@ function catalogHarness() {
     if (fs.existsSync(file)) {
         vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-        }).outputText, { module: moduleObject, exports: moduleObject.exports, require: () => annotations });
+        }).outputText, { module: moduleObject, exports: moduleObject.exports, require: (name: string) => name === './vanessaRunFeatureCopy' ? vanessaRunFeatureCopy : annotations });
     }
     const texts = new Map([
         ['file:///a.feature', '@Smoke\nFeature: A\n@team.sales\nScenario: One\n    @screenshot\n    Given ready\n'],
@@ -51,6 +52,16 @@ test('project tag cache follows changed and deleted files after catalog invalida
     h.catalog.invalidate();
     assert.deepEqual(Array.from(await h.catalog.getTags()), ['@Updated']);
     assert.equal(h.reads, 3);
+});
+
+test('project tag catalog excludes tags from adjacent runtime copies', async () => {
+    const h = catalogHarness();
+    const copy = 'file:///.a.kot-run-12345678-1234-1234-1234-123456789abc.feature';
+    h.texts.set(copy, '@Runtime\nFeature: A\n');
+    h.setSources(['file:///a.feature', copy]);
+    h.setOpen([{ uri: copy, text: '@UnsavedRuntime\nFeature: A\n' }]);
+    assert.deepEqual(Array.from(await h.catalog.getTags()), ['@Smoke', '@team.sales']);
+    assert.equal(h.reads, 1);
 });
 
 test('project tag collection ignores payloads, metadata, comments and step tags while preserving user punctuation', () => {

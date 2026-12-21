@@ -87,7 +87,7 @@
       "patterns": [
         {
           "name": "string.quoted.double.feature",
-          "begin": "\"",
+          "begin": "\"(?=(?:[^\"\\\\\\r\\n]|\\\\.)*\")",
           "end": "\"",
           "patterns": [
             { "name": "constant.character.escape.feature", "match": "\\\\." }
@@ -95,8 +95,8 @@
         },
         {
           "name": "string.quoted.single.feature",
-          "begin": "'",
-          "end": "'",
+          "begin": "(?<![\\p{L}\\p{N}_])'(?=(?:[^'\\\\\\r\\n]|\\\\.|(?<=[\\p{L}\\p{N}_])'(?=[\\p{L}\\p{N}_]))*'(?![\\p{L}\\p{N}_]))",
+          "end": "'(?![\\p{L}\\p{N}_])",
           "patterns": [
             { "name": "constant.character.escape.feature", "match": "\\\\." }
           ]

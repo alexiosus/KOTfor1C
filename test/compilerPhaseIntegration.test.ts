@@ -1,4 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -76,6 +77,7 @@ function fixture(dependencies: Record<string, unknown> = {}) {
                     compilerManifestStore.captureCompilerBuildInputs({ ...request, configuration: JSON.parse(JSON.stringify(request.configuration)) }) }
                 : name === './compilerBuildRuntime' ? compilerRuntime
             : name === './workspaceArtifactPath' ? artifactPaths
+            : name === './vanessaRunFeatureCopy' ? vanessaRunFeatureCopy
             : name === './vanessaControlSourceMapping' ? controlSourceMapping
             : name === './scenarioRuntimeIdentity' ? runtimeIdentity
             : name === './deferredLoader' ? { createDeferredLoader: (factory: any) => factory } : {})

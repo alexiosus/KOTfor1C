@@ -1,4 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,7 @@ function loadProvider(visibleTextEditors: unknown[] = []): { prototype: object }
         exports: moduleObject.exports,
         require: (specifier: string) => {
             if (specifier === './kotInteraction') { return nativeInteraction; }
+            if (specifier === './vanessaRunFeatureCopy') { return vanessaRunFeatureCopy; }
             if (specifier === 'vscode') {
                 return {
                     EventEmitter: class {},

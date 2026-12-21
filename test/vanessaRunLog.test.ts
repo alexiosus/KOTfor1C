@@ -229,3 +229,34 @@ test('live-step parser ignores exported-scenario coordinates and counts repeated
         iteration: 2
     });
 });
+
+test('run-log compatibility accepts English and Russian conditional and control-flow steps', () => {
+    const cases: Array<[string, string]> = [
+        [
+            '12/21/2026 4:25:00 PM (12). Step: If number of "List" table lines is "больше" "0" Then',
+            '    If number of "List" table lines is "больше" "0" Then'
+        ],
+        [
+            '12/21/2026 4:25:01 PM (15). Шаг: Если количество строк таблицы "Список" "больше" "0" Тогда',
+            '    Если количество строк таблицы "Список" "больше" "0" Тогда'
+        ],
+        [
+            '12/21/2026 4:25:02 PM (18). Step: ElseIf flag Then',
+            '    ElseIf flag Then'
+        ],
+        [
+            '12/21/2026 4:25:03 PM (20). Step: Try',
+            '    Try'
+        ],
+        [
+            '12/21/2026 4:25:04 PM (22). Шаг: И я нажимаю кнопку "ОК"',
+            '    И я нажимаю кнопку "ОК"'
+        ]
+    ];
+    for (const [logLine, featureLine] of cases) {
+        assert.equal(isRunLogStepCompatibleWithFeatureLine(logLine, featureLine), true, featureLine);
+    }
+    assert.equal(extractFeatureLineNumberFromRunLogLine('(12) If number of "List" table lines is "больше" "0" Then'), 12);
+    assert.equal(extractFeatureLineNumberFromRunLogLine('(15) Если условие Тогда'), 15);
+    assert.equal(extractFeatureLineNumberFromRunLogLine('(22) И я нажимаю кнопку "ОК"'), 22);
+});

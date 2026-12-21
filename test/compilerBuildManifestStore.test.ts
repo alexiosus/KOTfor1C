@@ -58,6 +58,7 @@ test('publishing binds final postprocessed bytes and worker identity, and persis
     const f = await fixture(t); await f.artifact('part-1/'); await f.artifact('part-2/');
     const before = await captureCompilerBuildInputs(f.request);
     await f.write('output/part-2/same.feature', '# language: en\nFeature: A\nScenario: B\n And Delay 2\n');
+    await f.write('output/part-2/.same.kot-run-12345678-1234-1234-1234-123456789abc.feature', 'Feature: Temporary\n');
     const workers = [{ worker: 1, prefix: 'part-1' }, { worker: 2, prefix: 'part-2' }];
     const published = await publishCompilerBuildManifest(f.output, { before: before.inputs, after: before.inputs, workers, successful: true });
     assert.ok(published); assert.equal(published.artifacts.length, 2);

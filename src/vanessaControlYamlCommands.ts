@@ -134,7 +134,8 @@ export function createVanessaYamlControl(context: vscode.ExtensionContext, sessi
                     title: vscode.l10n.t(mode === 'oneStep' ? 'Vanessa: execute one step' : 'Vanessa: run from this step') }, async () => {
                     if (mode === 'runFromLine' && session.snapshot.capabilities?.breakpoints.supported && session.snapshot.capabilities.loadFeature.supported &&
                         session.snapshot.capabilities.editor.supported && session.snapshot.capabilities.runCurrent.supported) {
-                        await acquire(() => session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText));
+                        await acquire(() => session.synchronizeBreakpoints(target.filePath, undefined, isCurrent, target.featureText,
+                            !session.willTrimRunFromLine?.(target.featureText, target.location.lineNumber)));
                     }
                     await acquire(async () => {
                         const finish = mode === 'runFromLine' ? trackRun?.(target.filePath) : undefined;

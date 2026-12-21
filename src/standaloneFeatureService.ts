@@ -20,6 +20,7 @@ import {
 } from './projectLibraryStore';
 import { resolveProjectEntityIdentity, resolveProjectLibraryRoot } from './projectLibraryMetadata';
 import { ProjectGroupDisplayOrder } from './projectGroupDisplayOrder';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 interface DisposableLike { dispose(): void; }
 
@@ -497,7 +498,7 @@ export class StandaloneFeatureService implements vscode.Disposable {
                 }
                 continue;
             }
-            if (!entry.isFile() || path.extname(entry.name).toLocaleLowerCase() !== '.feature') { continue; }
+            if (!entry.isFile() || path.extname(entry.name).toLocaleLowerCase() !== '.feature' || isVanessaRunFeatureCopy(entry.name)) { continue; }
             try {
                 if (entry.name === 'scen.feature') {
                     const adjacentMetadata = await fs.readFile(path.join(directory, 'meta.yaml'), 'utf8').catch(() => '');
@@ -531,7 +532,7 @@ export class StandaloneFeatureService implements vscode.Disposable {
             for (const root of roots) {
                 if (!this.watches.has(root)) {
                     this.watches.set(root, this.dependencies.watchRoot(root, filePath => {
-                        if (filePath?.endsWith('.tmp')) { return; }
+                        if (filePath && (filePath.endsWith('.tmp') || isVanessaRunFeatureCopy(filePath))) { return; }
                         if (filePath && (filePath.endsWith('.kot.yml') || (filePath.split(path.sep).includes('.kot') && /\.ya?ml$/iu.test(filePath)))) {
                             this.metadataChanged();
                         } else { this.invalidate(); }

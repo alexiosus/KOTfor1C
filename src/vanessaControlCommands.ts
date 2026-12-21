@@ -141,7 +141,8 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                     const capabilities = session.snapshot.capabilities;
                     if (mode !== 'oneStep' && capabilities?.breakpoints.supported && capabilities.loadFeature.supported &&
                         capabilities.editor.supported && (mode === 'runScenario' ? capabilities.runScenario.supported : capabilities.runCurrent.supported)) {
-                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, isCurrent, source?.text));
+                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, isCurrent, source?.text,
+                            mode !== 'runFromLine' || !session.willTrimRunFromLine?.(source?.text, line)));
                     }
                     let previousMessage: string | undefined;
                     subscription = session.onDidChange(snapshot => {

@@ -103,6 +103,7 @@ import type { ScenarioIdentityChangeResult } from './scenarioPropertyIdentity';
 import { deleteScenarioDefinition, type DefinitionDeletionReferenceServices } from './projectDefinitionDeletion';
 import { createDeferredLoader } from './deferredLoader';
 import { collectScenarioArtifactPaths, resolveWorkspaceOwnedPath } from './workspaceArtifactPath';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import {
     areScenarioNamesEqual,
     extractFailedStepDetails,
@@ -1653,7 +1654,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private shouldTrackUriForScenarioChange(uri: vscode.Uri): boolean {
-        if (uri.scheme !== 'file') {
+        if (uri.scheme !== 'file' || isVanessaRunFeatureCopy(uri.fsPath)) {
             return false;
         }
         const scanDir = this.getScanDirAbsolutePath();
@@ -1673,7 +1674,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     }
 
     private async handleScenarioSourceSaved(document: vscode.TextDocument): Promise<void> {
-        if (document.uri.scheme !== 'file') { return; }
+        if (document.uri.scheme !== 'file' || isVanessaRunFeatureCopy(document.uri.fsPath)) { return; }
         const shouldTrackCache = this.shouldTrackUriForCache(document.uri);
         const shouldTrackScenarioChange = this.shouldTrackUriForScenarioChange(document.uri);
         const references = this._definitionReferenceServices;
@@ -2561,6 +2562,8 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         expectedScenarioName?: string;
     } | null {
         const parsed = this.parseTrackingSessionFromLogFile(runLogPath, content);
+        if (parsed?.featurePathFromLog && isVanessaRunFeatureCopy(parsed.featurePathFromLog) ||
+            parsed?.session.featurePath && isVanessaRunFeatureCopy(parsed.session.featurePath)) { return null; }
         const standalone = parsed && this._standaloneFeatureArtifacts?.get(parsed.session.sessionKey);
         if (standalone) {
             return {
@@ -3410,7 +3413,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         if (scenarioNameFromLine) {
             tracker.currentScenarioNameFromLog = scenarioNameFromLine;
             if (standalone || areScenarioNamesEqual(scenarioNameFromLine, tracker.scenarioName)) {
-                tracker.featurePathFromLog = tracker.currentFeaturePathFromLog || tracker.featurePathFromLog;
+                const mappedPath = tracker.featurePathFromLog
+                    ? tracker.session?.resolveRunLogLocation?.(tracker.featurePathFromLog, tracker.currentFeaturePathFromLog)?.featurePath
+                    : undefined;
+                tracker.featurePathFromLog = mappedPath || tracker.currentFeaturePathFromLog || tracker.featurePathFromLog;
             }
         }
 
@@ -3442,8 +3448,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         // Guard against mixed live logs from parallel runs:
         // when scenario marker is absent, do not apply step lines that belong
         // to a different feature path than the one expected for this scenario.
+        const runtimeLocation = tracker.session?.resolveRunLogLocation?.(expectedFeaturePath, tracker.currentFeaturePathFromLog, step.lineNumber);
         if ((standalone || !tracker.currentScenarioNameFromLog) && tracker.currentFeaturePathFromLog) {
-            const isSameFeature = this.areFeaturePathsEquivalentForTracking(
+            const isSameFeature = Boolean(runtimeLocation) || this.areFeaturePathsEquivalentForTracking(
                 expectedFeaturePath,
                 tracker.currentFeaturePathFromLog
             );
@@ -3459,7 +3466,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         const visit = tracker.exportVisit;
         const call = tracker.session?.logExportCall(expectedFeaturePath, step.lineNumber, step.stepText, visit?.child, previousCallerLine);
         tracker.exportVisit = call?.child ? { child: call.child, lastChild: call.lastChild } : undefined;
-        const featureLineNumber = call ? call.lineNumber : step.lineNumber;
+        const featureLineNumber = call ? call.lineNumber : (runtimeLocation ? runtimeLocation.lineNumber : step.lineNumber);
         if (!featureLineNumber || !call && !this.isRunLogStepCompatibleWithFeature(expectedFeaturePath, featureLineNumber, line)) { return; }
         if (!call && step.stepText) { tracker.previousCallerLine = featureLineNumber; }
         // The next caller step after all children marks a return. Keep this live
@@ -10597,6 +10604,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         enabledKeyByName?: Readonly<Record<string, ScenarioRuntimeKey>>,
         discoveredJsonFiles?: vscode.Uri[]
     ): Promise<ReadonlySet<ScenarioRuntimeKey>> {
+        featureFiles = featureFiles.filter(uri => !isVanessaRunFeatureCopy(uri.fsPath));
         const previousArtifacts = this._scenarioBuildArtifacts;
         const staleScenarioKeysBeforeBuild = new Set<ScenarioRuntimeKey>(this._staleBuiltScenarioNames);
         this.pruneScenarioBuildArtifactsByCache();

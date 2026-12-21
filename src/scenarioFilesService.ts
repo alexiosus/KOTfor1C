@@ -10,6 +10,7 @@ import {
     scenarioFilesAvailable
 } from './scenarioFilesModel';
 import type { StepLibraryItem } from './stepLibraryModel';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 export interface ScenarioFilesDisposable {
     dispose(): void;
@@ -849,7 +850,8 @@ export class ScenarioFilesService implements ScenarioFilesDisposable {
     }
 
     private isHiddenResourceArtifact(name: string): boolean {
-        return name.endsWith('.kot-upload')
+        return isVanessaRunFeatureCopy(name)
+            || name.endsWith('.kot-upload')
             || name.endsWith('.kot-backup')
             || OPERATING_SYSTEM_METADATA_NAMES.has(name.toLocaleLowerCase());
     }

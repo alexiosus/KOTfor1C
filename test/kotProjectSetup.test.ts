@@ -22,6 +22,7 @@ test('setup discovery reads pairs once, separates export libraries and excludes 
     await f.put('tests/native/scen.feature', '#language: en\nAnd Delay 1\n');
     await f.put('tests/plain.json', '{"ЯзыкГенератораGherkin":"en"}');
     await f.put('tests/plain.feature', '#language: en\nFeature: Smoke\nScenario: One\n    And Delay 1\n');
+    await f.put('tests/.plain.kot-run-12345678-1234-1234-1234-123456789abc.feature', '#language: en\nFeature: Temporary\nScenario: One\n    And Delay 1\n');
     await f.put('libraries/steps.feature', '#language: en\n@ExportScenarios\nFeature: Library\nScenario: Shared\n    And Delay 1\n');
     await f.put('.vscode/kot-runtime/generated.feature', 'Feature: Generated\n');
     await f.put('node_modules/ignored.feature', 'Feature: Ignore\n');

@@ -10,6 +10,7 @@ import {
 import { parseUserStepSource } from './bslStepSourceParser';
 import { parseExportScenarios } from './exportScenarioParser';
 import { isTemporaryScenario } from './temporaryScenario';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import type {
     ProjectDefinitionFileRecord,
     ProjectDefinitionSnapshot,
@@ -192,7 +193,7 @@ function normalizedPath(value: string): string {
 
 function isSourcePath(value: string): boolean {
     const extension = path.extname(value).toLocaleLowerCase();
-    return extension === '.feature' || extension === '.bsl';
+    return (extension === '.feature' && !isVanessaRunFeatureCopy(value)) || extension === '.bsl';
 }
 
 function isEpfPath(value: string): boolean {
@@ -632,7 +633,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         change: 'create' | 'change' | 'delete',
         filePath: string
     ): void {
-        if (!this.#isCurrent(coordinator)) {
+        if (!this.#isCurrent(coordinator) || isVanessaRunFeatureCopy(filePath)) {
             return;
         }
         if (excludeDiscoveryPath(coordinator.configuration, filePath) &&
@@ -729,9 +730,8 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             if (!this.#isCurrent(coordinator)) {
                 return;
             }
-            const initialRecords = this.#options.resolveUserStepLibrary
-                ? cachedRecords.filter(record => record.uri.toLowerCase().endsWith('.feature'))
-                : cachedRecords;
+            const initialRecords = cachedRecords.filter(record => !isVanessaRunFeatureCopy(record.uri) &&
+                (!this.#options.resolveUserStepLibrary || record.uri.toLowerCase().endsWith('.feature')));
             if (coordinator.useStartupCache && !coordinator.snapshot && initialRecords.length > 0) {
                 this.#publish(coordinator, this.#buildSnapshot(coordinator, initialRecords, []), 'cache');
             }
