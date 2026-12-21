@@ -50,6 +50,9 @@
 | KOT - Заполнить секцию ВложенныеСценарии | `kotTestToolkit.checkAndFillNestedScenarios` |
 | KOT - Заполнить секцию ПараметрыСценария | `kotTestToolkit.checkAndFillScriptParameters` |
 | KOT - Открыть MXL файл в редакторе | `kotTestToolkit.openMxlFileFromExplorer` |
+| KOT - Выбрать MXL для сравнения | `kotTestToolkit.selectMxlForComparison` |
+| KOT - Сравнить MXL с выбранным | `kotTestToolkit.compareMxlWithSelected` |
+| KOT - Сравнить MXL… | `kotTestToolkit.compareMxlWithFile` |
 | KOT - Открыть файл | `kotTestToolkit.openFile` |
 | KOT - Показать файл в проводнике VS Code | `kotTestToolkit.revealFileInExplorer` |
 | KOT - Показать файл в системном проводнике | `kotTestToolkit.revealFileInOS` |
@@ -167,6 +170,7 @@
 | Vanessa: Запустить с этого шага | `kotTestToolkit.vanessaControl.runFromLine` |
 | Vanessa: Выполнить сценарий с начала | `kotTestToolkit.vanessaControl.runScenario` |
 | Применить настройки собранного теста в Vanessa… | `kotTestToolkit.vanessaControl.applyCompiledSettings` |
+| KOT - Сравнить MXL с эталоном | `kotTestToolkit.vanessaControl.compareFailedMxl` |
 | Vanessa: Выполнить один шаг | `kotTestToolkit.editorMenu.vanessaControl.oneStep` |
 | Vanessa: Запустить с этого шага | `kotTestToolkit.editorMenu.vanessaControl.runFromLine` |
 | Vanessa: Выполнить сценарий с начала | `kotTestToolkit.editorMenu.vanessaControl.runScenario` |

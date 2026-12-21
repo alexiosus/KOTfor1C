@@ -1,3 +1,5 @@
+export type MxlComparisonActionKind = 'select' | 'compare' | 'compareWithFile';
+
 /** Keep file names outside Gherkin interpolation and executable BSL literals. */
 export function buildVanessaMxlStep(filePath: string, resultPath: string): string {
     if (![filePath, resultPath].every(value => value && !/[\r\n\0]/u.test(value))) { throw new Error('Invalid MXL file path.'); }

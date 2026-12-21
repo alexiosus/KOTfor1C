@@ -30,6 +30,19 @@ test('scenario files protocol rejects oversized chunks and untrusted paths', () 
     }), null);
 });
 
+test('scenario MXL comparison only accepts supported actions on an MXL attachment', () => {
+    const request = { command: 'compareScenarioMxl', itemId: 'nested', relativePath: 'Fixtures\\Report.MXL', resource: 'source', action: 'select' };
+    assert.deepEqual(parseScenarioFilesMessage(request), { ...request, relativePath: 'Fixtures/Report.MXL' });
+    assert.equal(parseScenarioFilesMessage({ ...request, action: 'compare' })?.command, 'compareScenarioMxl');
+    assert.equal(parseScenarioFilesMessage({ ...request, action: 'compareWithFile' })?.command, 'compareScenarioMxl');
+    assert.equal(parseScenarioFilesMessage({ ...request, action: 'replace' }), null);
+    assert.equal(parseScenarioFilesMessage({ ...request, relativePath: '../Report.mxl' }), null);
+    assert.equal(parseScenarioFilesMessage({ ...request, relativePath: 'Report.csv' }), null);
+    const protocol = loadBrowserProtocol();
+    assert.deepEqual(Array.from(protocol.scenarioResourceContextActions('file', {}, 'Report.MXL'), (item: { id: string }) => item.id),
+        ['open', 'reveal', 'mxlSelect', 'mxlCompare', 'mxlCompareWithFile', 'separator', 'rename', 'delete']);
+});
+
 test('scenario files protocol normalizes valid list and drop messages', () => {
     assert.deepEqual(parseScenarioFilesMessage({
         command: 'listScenarioFiles',

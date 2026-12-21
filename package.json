@@ -1115,6 +1115,26 @@
         "category": "%cmd.category%"
       },
       {
+        "command": "kotTestToolkit.selectMxlForComparison",
+        "title": "%cmd.selectMxlForComparison.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.compareMxlWithSelected",
+        "title": "%cmd.compareMxlWithSelected.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.compareMxlWithFile",
+        "title": "%cmd.compareMxlWithFile.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.vanessaControl.compareFailedMxl",
+        "title": "%cmd.vanessaControl.compareFailedMxl.title%",
+        "category": "%cmd.category%"
+      },
+      {
         "command": "kotTestToolkit.openFile",
         "title": "%cmd.openFile.title%",
         "category": "%cmd.category%"
@@ -1475,6 +1495,14 @@
       {
         "command": "kotTestToolkit.editorMenu.openFile",
         "title": "%menu.openFile.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+        "title": "%menu.compareMxlWithFile.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+        "title": "%menu.compareFailedMxl.title%"
       },
       {
         "command": "kotTestToolkit.editorMenu.revealFileInExplorer",
@@ -2273,6 +2301,10 @@
       ],
       "kotTestToolkit.phaseSwitcher.maintenance": [
         {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "group": "1_maintenance@0"
+        },
+        {
           "command": "kotTestToolkit.refreshGherkinSteps",
           "group": "1_maintenance@1"
         },
@@ -2326,6 +2358,21 @@
           "command": "kotTestToolkit.openMxlFileFromExplorer",
           "when": "resourceExtname == .mxl",
           "group": "00_mxl@0"
+        },
+        {
+          "command": "kotTestToolkit.selectMxlForComparison",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@1"
+        },
+        {
+          "command": "kotTestToolkit.compareMxlWithSelected",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@2"
+        },
+        {
+          "command": "kotTestToolkit.compareMxlWithFile",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@3"
         },
         {
           "command": "kotTestToolkit.generateFeatureJson",
@@ -2407,6 +2454,16 @@
           "command": "kotTestToolkit.editorMenu.revealFileInOS",
           "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
           "group": "00_workWithFiles@3"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "group": "00_workWithFiles@4"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+          "when": "editorTextFocus && kotTestToolkit.canCompareFailedMxl",
+          "group": "00_workWithFiles@5"
         }
       ],
       "kotTestToolkit.editorContext.editing": [
@@ -2626,6 +2683,18 @@
         {
           "command": "kotTestToolkit.editorMenu.openFile",
           "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.vanessaControl.compareFailedMxl",
+          "when": "kotTestToolkit.canCompareFailedMxl"
         },
         {
           "command": "kotTestToolkit.editorMenu.revealFileInExplorer",

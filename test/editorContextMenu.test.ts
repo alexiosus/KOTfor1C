@@ -35,6 +35,12 @@ test('the editor offers the settings action for compiled SPPR features', () => {
     const entry = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === alias);
     assert.equal(entry.when, 'kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file');
 });
+test('MXL comparison opens from the editor file menu and the Test Manager dropdown', () => {
+    const command = 'kotTestToolkit.editorMenu.compareMxlWithFile';
+    assert.ok(manifest.contributes.menus['kotTestToolkit.editorContext.workWithFiles'].some((entry: any) => entry.command === command));
+    assert.equal(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.maintenance'][0].command, command);
+    assert.equal(nls['menu.compareMxlWithFile.title'], 'Compare MXL…');
+});
 test('editor context has a single KOT submenu with concise command aliases', () => {
     const menus = manifest.contributes.menus;
     const submenus = menus['editor/context'].filter((entry: any) => entry.submenu);

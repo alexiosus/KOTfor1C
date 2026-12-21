@@ -7,6 +7,7 @@ export interface VanessaFailureHoverItem {
     readonly failureStepDescription?: string;
     readonly openLogUri?: string;
     readonly openNestedScenarioUri?: string;
+    readonly compareMxlUri?: string;
 }
 
 /** Shared presentation for failures reported by the run log and by MCP. */
@@ -14,13 +15,15 @@ export function buildVanessaFailureHover(highlights: readonly VanessaFailureHove
     t: (message: string, ...args: string[]) => string = vscode.l10n.t): vscode.MarkdownString | undefined {
     if (!highlights.length) { return undefined; }
     const markdown = new vscode.MarkdownString();
-    markdown.isTrusted = { enabledCommands: ['vscode.open', 'kotTestToolkit.openRunScenarioLog', 'kotTestToolkit.openFailedNestedScenarioFromRun'] };
+    markdown.isTrusted = { enabledCommands: ['vscode.open', 'kotTestToolkit.openRunScenarioLog', 'kotTestToolkit.openFailedNestedScenarioFromRun',
+        ...(highlights.some(highlight => !!highlight.compareMxlUri) ? ['kotTestToolkit.vanessaControl.compareFailedMxl'] : [])] };
     highlights.slice(0, 3).forEach((highlight, index) => {
         if (index) { markdown.appendMarkdown('\n\n---\n\n'); }
         markdown.appendMarkdown('**'); markdown.appendText(t('Failed step in scenario "{0}"', highlight.scenarioName)); markdown.appendMarkdown('**\n\n');
         const actions = [
             highlight.openLogUri && `[${t('Open run log')}](${highlight.openLogUri})`,
-            highlight.openNestedScenarioUri && `[${t('Open failed nested scenario')}](${highlight.openNestedScenarioUri})`
+            highlight.openNestedScenarioUri && `[${t('Open failed nested scenario')}](${highlight.openNestedScenarioUri})`,
+            highlight.compareMxlUri && `[${t('Compare MXL with reference')}](${highlight.compareMxlUri})`
         ].filter(Boolean);
         if (actions.length) { markdown.appendMarkdown(actions.join(' • ') + '\n\n'); }
         const summary = highlight.failureSummary?.trim();

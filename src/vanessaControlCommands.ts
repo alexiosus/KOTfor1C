@@ -82,7 +82,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                 execution.status === 'running' && execution.currentLineNumber !== undefined)) { lines.set(line, execution.status); }
             const confirmedLine = (execution?.status === 'running' || execution?.status === 'stopped' || execution?.status === 'passed') &&
                 execution.currentLineNumber !== undefined ? line : -1;
-            const key = matches ? `${editor.document.version}:${JSON.stringify([...lines])}:${confirmedLine}:${execution?.stopReason ?? ''}:${JSON.stringify(session.failure ?? '')}` : '';
+            const key = matches ? `${editor.document.version}:${JSON.stringify([...lines])}:${confirmedLine}:${execution?.stopReason ?? ''}:${snapshot.status}:${snapshot.runActive ?? false}:${JSON.stringify(session.failure ?? '')}` : '';
             if (decorated.get(editor) === key) { continue; }
             decorated.set(editor, key);
             if (!key || !execution) { decoration.render(editor); continue; }

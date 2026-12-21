@@ -176,7 +176,11 @@ import { managedInfobaseRuntimeTracker } from './infobaseRuntimeTracker';
 import { StepLibraryFavoritesService } from './stepLibraryFavorites';
 import { deleteFileWithTrashFallback, ScenarioFilesService } from './scenarioFilesService';
 import { registerScenarioFileNavigation } from './scenarioFileNavigation';
-import { createScenarioFileOpener } from './mxlFileOpener';
+import { createMxlComparisonAction, createMxlFileComparer, createScenarioFileOpener } from './mxlFileOpener';
+import { createMxlComparisonWizard } from './mxlComparisonWizard';
+import { collectMxlProjectFiles, type MxlProjectRoot } from './mxlComparisonProjectFiles';
+import { failedMxlComparisonLink, registerFailedMxlComparison } from './vanessaFailedMxlCommands';
+import type { MxlComparisonActionKind } from './mxlOpening';
 
 const workspaceSettings = kotWorkspace?.(vscode.workspace) ?? vscode.workspace;
 
@@ -1009,7 +1013,7 @@ export async function activate(context: vscode.ExtensionContext) {
     });
     kotWorkspacePanel.bindExecution(() => vanessaControl.ensureConnected(true));
     const vanessaControlSession = vanessaControl.session;
-    phaseSwitcherProvider.attachVanessaLogMonitor(vanessaControlSession, vanessaControl.runLogPath);
+    phaseSwitcherProvider.attachVanessaLogMonitor(vanessaControlSession, vanessaControl.runLogPath, () => failedMxlComparisonLink(vanessaControlSession));
     const publishVanessaConnection = () => phaseSwitcherProvider.updateVanessaControlState({
         connected: !!vanessaControlSession.snapshot.capabilities && vanessaControlSession.snapshot.status !== 'unknown',
         busy: vanessaControlSession.snapshot.status === 'connecting'
@@ -1063,7 +1067,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vanessaBreakpointMarkers, compiledVanessaSettings, checkProjectLibraries, trackPartialRun);
     registerVanessaControlCommands(context, vanessaControlSession, vanessaYamlControl, vanessaControl.ensureConnected,
         trackPartialRun,
-        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries, compiledVanessaSettings);
+        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath(), failedMxlComparisonLink(vanessaControlSession)), checkProjectLibraries, compiledVanessaSettings);
     let compiledEditorRevision = 0;
     const updateCompiledEditorContext = async () => {
         const revision = ++compiledEditorRevision;
@@ -1237,7 +1241,7 @@ export async function activate(context: vscode.ExtensionContext) {
             Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.parse(uri))).toString('utf8'), signal);
     }));
     const vanessaYamlTrials = registerVanessaYamlTrialCommand(context, vanessaControlSession, uri => projectDefinitionResolver.ensureReady(uri), vanessaControl.ensureConnected,
-        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath()), checkProjectLibraries);
+        (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath(), failedMxlComparisonLink(vanessaControlSession)), checkProjectLibraries);
     const projectDefinitionReferenceService = createProjectDefinitionReferenceService(
         context,
         projectDefinitionResolver
@@ -1530,6 +1534,41 @@ export async function activate(context: vscode.ExtensionContext) {
         await phaseSwitcherProvider.refreshFromExternalStateChange({ refreshCache: true });
     };
     const openScenarioFile = createScenarioFileOpener(context, vanessaControlSession);
+    const compareMxlAction = createMxlComparisonAction(context);
+    const compareMxlFiles = createMxlFileComparer(context);
+    registerFailedMxlComparison(context, vanessaControlSession, compareMxlFiles, async filePath => {
+        const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath)) ?? vscode.workspace.workspaceFolders?.[0];
+        if (!folder || folder.uri.scheme !== 'file') { return []; }
+        const project = folder.uri.fsPath;
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot(folder.uri);
+        const allure = resolveWorkspaceOwnedPath(project, getCompilerBuildParameterValue(profile.buildParameters, 'AllureFolder', 'AllurePath'));
+        const runtime = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri).get<string>('runtime.directory', '.vscode/kot-runtime');
+        return [...(allure ? [allure] : []), path.resolve(project, runtime || '.vscode/kot-runtime', 'reports', 'allure')];
+    });
+    const compareMxlWizard = createMxlComparisonWizard(context, compareMxlFiles, async token => {
+        const { YamlParametersManager } = await import('./yamlParametersManager.js');
+        const roots: MxlProjectRoot[] = [];
+        const runtimeDirectories: string[] = [];
+        for (const folder of vscode.workspace.workspaceFolders ?? []) {
+            if (folder.uri.scheme !== 'file' || token.isCancellationRequested) { continue; }
+            const project = folder.uri.fsPath;
+            const profile = await YamlParametersManager.getInstance(context).loadActiveProfileSnapshot(folder.uri);
+            const parameterPath = (...aliases: string[]) => resolveWorkspaceOwnedPath(project, getCompilerBuildParameterValue(profile.buildParameters, ...aliases));
+            const source = parameterPath('TestFolder', 'ScenarioFolder') ?? resolveScenarioScanRootFsPath(folder.uri);
+            const process = parameterPath('TestFolder', 'ProcessFolder');
+            const compiled = parameterPath('FeatureFolder');
+            roots.push({ directory: source, project, group: 'source' },
+                { directory: standaloneFeatureRoot(folder.uri, source), project, group: 'standalone' });
+            if (process) { roots.push({ directory: process, project, group: 'source' }); }
+            if (compiled) { roots.push({ directory: compiled, project, group: 'compiled' }); }
+            const runtime = workspaceSettings.getConfiguration('kotTestToolkit', folder.uri).get<string>('runtime.directory', '.vscode/kot-runtime').trim();
+            runtimeDirectories.push(path.resolve(project, '.vscode/kot-runtime'), path.resolve(project, runtime || '.vscode/kot-runtime'));
+        }
+        return collectMxlProjectFiles(roots, runtimeDirectories, () => token.isCancellationRequested);
+    });
+    const compareMxl = (uri: vscode.Uri | undefined, action: MxlComparisonActionKind) =>
+        action === 'compareWithFile' ? compareMxlWizard(uri) : compareMxlAction(uri, action);
     const scenarioFilesService = new ScenarioFilesService({
         parseUri: value => vscode.Uri.parse(value),
         dirname: uri => (uri as vscode.Uri).with({
@@ -1551,6 +1590,7 @@ export async function activate(context: vscode.ExtensionContext) {
         isFileNotFound: error => error instanceof vscode.FileSystemError
             && error.code === 'FileNotFound',
         openExternal: uri => openScenarioFile(uri as vscode.Uri),
+        compareMxl: (uri, action) => compareMxl(uri as vscode.Uri, action),
         openInEditor: async uri => {
             const document = await vscode.workspace.openTextDocument(uri as vscode.Uri);
             await vscode.window.showTextDocument(document, { preview: true });
@@ -2636,6 +2676,11 @@ export async function activate(context: vscode.ExtensionContext) {
             catch (error) { void kotUi.showErrorMessage(vscode.l10n.t('Could not open the file: {0}', error instanceof Error ? error.message : String(error))); }
         }
     ));
+    context.subscriptions.push(
+        vscode.commands.registerCommand('kotTestToolkit.selectMxlForComparison', (uri: vscode.Uri) => compareMxl(uri, 'select')),
+        vscode.commands.registerCommand('kotTestToolkit.compareMxlWithSelected', (uri: vscode.Uri) => compareMxl(uri, 'compare')),
+        vscode.commands.registerCommand('kotTestToolkit.compareMxlWithFile', (uri?: vscode.Uri) => compareMxl(uri, 'compareWithFile'))
+    );
     context.subscriptions.push(registerScenarioEditorCommand(
         'kotTestToolkit.openCurrentScenarioFilesFolder', editor => openCurrentScenarioFilesFolderHandler(editor)
     ));

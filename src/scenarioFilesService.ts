@@ -11,6 +11,7 @@ import {
 } from './scenarioFilesModel';
 import type { StepLibraryItem } from './stepLibraryModel';
 import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
+import type { MxlComparisonActionKind } from './mxlOpening';
 
 export interface ScenarioFilesDisposable {
     dispose(): void;
@@ -49,6 +50,7 @@ export interface ScenarioFilesHost {
     ) => PromiseLike<readonly ScenarioFilesDirectoryEntry[]>;
     readonly isFileNotFound: (error: unknown) => boolean;
     readonly openExternal: (uri: ScenarioFilesUri) => PromiseLike<boolean>;
+    readonly compareMxl?: (uri: ScenarioFilesUri, action: MxlComparisonActionKind) => PromiseLike<boolean>;
     readonly openInEditor: (uri: ScenarioFilesUri) => PromiseLike<boolean>;
     readonly revealInOs: (uri: ScenarioFilesUri) => PromiseLike<void>;
     readonly confirmDelete: (relativePath: string) => PromiseLike<boolean>;
@@ -330,6 +332,12 @@ export class ScenarioFilesService implements ScenarioFilesDisposable {
         } catch {
             return;
         }
+    }
+
+    async compareMxl(item: StepLibraryItem, relativePath: string, action: MxlComparisonActionKind): Promise<boolean> {
+        if (!/\.mxl$/iu.test(relativePath)) { return false; }
+        const uri = await this.resolveAttachmentUri(item, relativePath);
+        return uri && this.host.compareMxl ? await this.host.compareMxl(uri, action) : false;
     }
 
     async openCompiledFeature(item: StepLibraryItem): Promise<boolean> {

@@ -574,6 +574,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         | 'listAttachmentPaths'
         | 'onDidInvalidate'
         | 'openExternal'
+        | 'compareMxl'
         | 'openCompiledFeature'
         | 'revealInOs'
         | 'watch'
@@ -610,10 +611,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     public readonly onDidChangeBuildState = this._onDidChangeBuildState.event;
     private _publishedScenarioArtifactSignature = '';
     private _vanessaControlState = { connected: false, busy: false };
-    private _externalVanessa?: { session: VanessaControlSession; logPath: () => string | undefined };
+    private _externalVanessa?: { session: VanessaControlSession; logPath: () => string | undefined; failedMxlLink?: () => string | undefined };
 
-    public attachVanessaLogMonitor(session: VanessaControlSession, logPath: () => string | undefined): void {
-        this._externalVanessa = { session, logPath };
+    public attachVanessaLogMonitor(session: VanessaControlSession, logPath: () => string | undefined, failedMxlLink?: () => string | undefined): void {
+        this._externalVanessa = { session, logPath, failedMxlLink };
     }
 
     public updateVanessaControlState(state: { connected: boolean; busy: boolean }): void {
@@ -3229,20 +3230,24 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
     private buildFailedStepHoverMessage(highlights: FailedFeatureStepHighlight[]): vscode.MarkdownString | undefined {
         return buildVanessaFailureHover(highlights.map(highlight => {
             const args = encodeURIComponent(JSON.stringify([highlight.scenarioName, highlight.scenarioKey]));
+            const failure = this._externalVanessa?.session.failure;
+            const compareMxlUri = failure && failure.lineNumber === highlight.featureLineNumber &&
+                this.normalizeFilePathForComparison(failure.filePath) === highlight.featurePathCompareKey &&
+                failure.message.trim() === highlight.failureSummary?.trim() ? this._externalVanessa?.failedMxlLink?.() : undefined;
             return { ...highlight, openLogUri: `command:kotTestToolkit.openRunScenarioLog?${args}`,
-                openNestedScenarioUri: `command:kotTestToolkit.openFailedNestedScenarioFromRun?${args}` };
+                openNestedScenarioUri: `command:kotTestToolkit.openFailedNestedScenarioFromRun?${args}`, compareMxlUri };
         }), (message, ...args) => this.t(message, ...args));
     }
 
     public buildVanessaControlFailureHover(failure: VanessaControlFailure, document: vscode.TextDocument,
-        runLogPath?: string): vscode.MarkdownString | undefined {
+        runLogPath?: string, compareMxlUri?: string): vscode.MarkdownString | undefined {
         const scenarioName = /\.yaml$/iu.test(document.fileName) ? parseScenarioDescriptor(document.getText()).name || path.basename(document.fileName)
             : failure.scenarioName || path.basename(failure.filePath, '.feature');
         const nested = getFeatureNestedScenarioContextAtLine(document, failure.lineNumber - 1);
         const hasSourceMap = /\.feature$/iu.test(failure.filePath) && fs.existsSync(failure.filePath.replace(/\.feature$/iu, '.str'));
         const sourceArgs = [scenarioName, undefined, { featurePath: failure.filePath, lineNumber: failure.lineNumber }];
         return buildVanessaFailureHover([{ scenarioName, failureSummary: failure.message,
-            failureDetails: failure.details, failureStepDescription: failure.stepDescription,
+            failureDetails: failure.details, failureStepDescription: failure.stepDescription, compareMxlUri,
             openLogUri: runLogPath ? `command:vscode.open?${encodeURIComponent(JSON.stringify([vscode.Uri.file(runLogPath)]))}` : undefined,
             openNestedScenarioUri: nested || hasSourceMap ? `command:kotTestToolkit.openFailedNestedScenarioFromRun?${encodeURIComponent(JSON.stringify(sourceArgs))}` : undefined
         }], (message, ...args) => this.t(message, ...args));
@@ -7438,6 +7443,10 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                     });
                     return;
                 }
+                case 'compareScenarioMxl': {
+                    await service.compareMxl(item, message.relativePath, message.action);
+                    return;
+                }
                 case 'revealScenarioFile': {
                     const succeeded = await service.revealInOs(item, message.relativePath);
                     await this._view?.webview.postMessage({
@@ -7689,6 +7698,9 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
                 compiledFiles: this.t('Compiled files'),
                 vanessaSettings: this.t('Vanessa settings'),
                 openExternally: this.t('Open externally'),
+                selectMxlForComparison: this.t('Select for MXL comparison'),
+                compareMxlWithSelected: this.t('Compare MXL with selected'),
+                compareMxlWithFile: this.t('Compare MXL…'),
                 showInFileManager: this.t('Show in Finder / Explorer'),
                 resourceActionFailed: this.t('The resource action could not be completed.'),
                 emptyDirectory: this.t('Empty directory'),

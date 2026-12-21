@@ -73,7 +73,13 @@ test('nested feature scenarios and compiled files expose their own context actio
     node.dataset.kind = 'file'; node.dataset.relativePath = 'Fixtures/Data.xlsx';
     showMenu(event);
     actions.forEach(action => action.onClick());
-    assert.deepEqual(messages, ['openScenarioFile', 'revealScenarioFile'].map(command => ({ command, itemId: 'feature', relativePath: 'Fixtures/Data.xlsx' })));
+    assert.deepEqual(messages.splice(0), ['openScenarioFile', 'revealScenarioFile'].map(command => ({ command, itemId: 'feature', relativePath: 'Fixtures/Data.xlsx' })));
+    node.dataset.relativePath = 'Fixtures/Expected.MXL';
+    showMenu(event);
+    actions.forEach(action => action.onClick());
+    assert.deepEqual(messages.filter((message: any) => message.command === 'compareScenarioMxl'), ['select', 'compare', 'compareWithFile'].map(action => ({
+        command: 'compareScenarioMxl', itemId: 'feature', relativePath: 'Fixtures/Expected.MXL', action
+    })));
 });
 
 test('a Vanessa JSON row opens and applies its own variant using the exact test identity', () => {

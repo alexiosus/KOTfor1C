@@ -158,6 +158,48 @@ test('host restart marks interrupted execution unknown without replaying it', as
     assert.equal(recovered.status, 'unknown'); assert.equal(recovered.events[0].kind, 'host_restarted');
 });
 
+test('CI import retention removes old extracted archives while preserving recent and active imports, records and original archives', async t => {
+    const { root, store } = await fixture(t);
+    const now = Date.now();
+    const old = new Date(now - 31 * 86400_000);
+    const original = path.join(root, 'Original.zip');
+    await fs.writeFile(original, 'original');
+    const make = async (key: string, status: 'completed' | 'running', age: Date) => {
+        const { record } = await store.create('incident', { archive: original }, key);
+        const operation = path.join(store.directory, record.id);
+        const dir = path.join(operation, 'imports', '0aef8ef3-1e12-43f4-9e52-70a6bdeb23e5');
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, 'fixture.mxl'), 'mxl');
+        await fs.utimes(dir, age, age);
+        await store.artifact(record.id, 'archive-inventory.json', 'inventory');
+        await store.update(record.id, value => { value.status = status; value.result = { directory: dir }; });
+        const file = path.join(operation, 'operation.json');
+        const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+        raw.updatedAt = age.toISOString();
+        await fs.writeFile(file, JSON.stringify(raw));
+        return { id: record.id, operation, dir };
+    };
+    const expired = await make('ci:old', 'completed', old);
+    const recent = await make('ci:recent', 'completed', new Date(now - 29 * 86400_000));
+    const active = await make('ci:active', 'running', old);
+    const other = await make('other:old', 'completed', old);
+    const protectedRoot = path.join(root, 'outside');
+    await fs.mkdir(protectedRoot);
+    await fs.writeFile(path.join(protectedRoot, 'keep.mxl'), 'keep');
+    await createTestLink(t, protectedRoot, path.join(expired.operation, 'imports', '11111111-1111-1111-1111-111111111111'));
+    assert.equal(await store.pruneExpiredCiImports(now), 1);
+    await assert.rejects(fs.stat(expired.dir));
+    assert.equal(await fs.readFile(original, 'utf8'), 'original');
+    assert.equal(await fs.readFile(path.join(protectedRoot, 'keep.mxl'), 'utf8'), 'keep');
+    for (const record of [recent, active, other]) { assert.equal(await fs.readFile(path.join(record.dir, 'fixture.mxl'), 'utf8'), 'mxl'); }
+    const record = await store.get(expired.id);
+    assert.equal(record.status, 'completed');
+    assert.equal(record.events.at(-1)?.kind, 'ci_import_expired');
+    assert.equal((record.result as { importsExpiredAt: string }).importsExpiredAt, new Date(now).toISOString());
+    assert.equal(await fs.readFile(record.artifacts[0].file, 'utf8'), 'inventory');
+    assert.equal(await store.pruneExpiredCiImports(now), 0);
+});
+
 test('cancellation belongs only to the active run and preserves a confirmed stop', async t => {
     const { store } = await fixture(t); let stopped!: () => void;
     const executor = new AgentExecution(store, ports(async (_test, signal) => new Promise(resolve => {

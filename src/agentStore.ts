@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { agentHash } from './agentWorkspace';
+import { agentContains, agentHash } from './agentWorkspace';
 
 export type AgentStatus = 'queued' | 'running' | 'awaiting_agent' | 'awaiting_approval' | 'passed' | 'failed' | 'stopped' | 'cancelled' | 'unknown' | 'completed';
 export interface AgentEvent { readonly time: string; readonly kind: string; readonly data: unknown }
@@ -14,6 +14,8 @@ export interface AgentRecord {
 }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const validId = (id: string) => /^[a-z0-9-]{1,80}$/u.test(id);
+const importDirectoryName = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+const ciImportRetentionMs = 30 * 24 * 60 * 60 * 1000;
 
 /** One durable record per operation. All writes are serialized and published by rename. */
 export class AgentStore {
@@ -125,6 +127,50 @@ export class AgentStore {
                 });
             }
         }
+    }
+
+    /** Retain investigation records and original archives; expire only their owned extracted copies. */
+    async pruneExpiredCiImports(now = Date.now()): Promise<number> {
+        return this.serial(async () => {
+            const cutoff = now - ciImportRetentionMs;
+            const records = await this.readRecords(100_000);
+            const storeRoot = await fs.realpath(this.directory);
+            let removed = 0;
+            for (const record of records) {
+                if (record.kind !== 'incident' || !record.requestKey?.startsWith('ci:') || !['completed', 'failed', 'cancelled', 'stopped', 'unknown'].includes(record.status) ||
+                    !(Date.parse(record.updatedAt) < cutoff)) { continue; }
+                const operationRoot = path.join(storeRoot, record.id);
+                const imports = path.join(operationRoot, 'imports');
+                const importsStat = await fs.lstat(imports).catch(() => undefined);
+                if (!importsStat?.isDirectory() || importsStat.isSymbolicLink()) { continue; }
+                const realImports = await fs.realpath(imports).catch(() => undefined);
+                if (!realImports || path.relative(storeRoot, realImports) !== path.join(record.id, 'imports')) { continue; }
+                const expired: string[] = [];
+                for (const entry of await fs.readdir(realImports, { withFileTypes: true }).catch(() => [])) {
+                    if (!entry.isDirectory() || !importDirectoryName.test(entry.name)) { continue; }
+                    const candidate = path.join(realImports, entry.name);
+                    const stat = await fs.lstat(candidate).catch(() => undefined);
+                    const resolved = await fs.realpath(candidate).catch(() => undefined);
+                    if (!stat?.isDirectory() || stat.isSymbolicLink() || stat.mtimeMs >= cutoff || !resolved ||
+                        !agentContains(realImports, resolved) || path.relative(realImports, resolved) !== entry.name) { continue; }
+                    try { await fs.rm(resolved, { recursive: true, force: true }); }
+                    catch (error) { console.warn('[KOT agent] Could not expire CI import:', candidate, error); continue; }
+                    expired.push(entry.name);
+                    removed++;
+                }
+                if (expired.length) {
+                    const time = new Date(now).toISOString();
+                    const result = record.result as { directory?: string } | undefined;
+                    if (typeof result?.directory === 'string' && expired.includes(path.basename(result.directory))) {
+                        record.result = { ...result, importsExpiredAt: time, next: 'The extracted CI archive expired after 30 days. Import the original archive again using a new request key.' };
+                    }
+                    record.events.push({ time, kind: 'ci_import_expired', data: { directories: expired } });
+                    record.updatedAt = time;
+                    await this.write(record);
+                }
+            }
+            return removed;
+        });
     }
     async idle(): Promise<void> { await this.tail; }
 }

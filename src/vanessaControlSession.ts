@@ -16,6 +16,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { buildVanessaMxlStep, readMxlOpeningResult } from './mxlOpening';
+import type { FailedMxlRuntimeContext } from './vanessaFailedMxl';
 import { mapVanessaStepResults, observedExportCall, type VanessaExecutionLine, type VanessaResultSourceMap, type VanessaResultStepSource } from './vanessaControlStepResults';
 import { VanessaControlBusyError } from './vanessaControlLease';
 import { resolveVanessaStepLine } from './vanessaControlFeature';
@@ -233,6 +234,11 @@ export class VanessaControlSession {
     }
     /** Details are local to explicit editor control, excluded from public Test Manager state/logs. */
     get failure(): VanessaControlFailure | undefined { return this.failureValue; }
+    get failedSourceLine(): string | undefined {
+        const source = this.executionSource; const failure = this.failureValue;
+        return source && failure && source.generation === failure.generation && sameVanessaFeaturePath(source.filePath, failure.filePath)
+            ? source.text.split(/\r\n|\r|\n/u)[failure.lineNumber - 1] : undefined;
+    }
     executionMatchesSource(filePath: string, text: string): boolean {
         const source = this.executionSource;
         return !!source && source.generation === this.value.generation && sameVanessaFeaturePath(filePath, source.filePath) &&
@@ -368,6 +374,60 @@ export class VanessaControlSession {
             catch { throw new VanessaFormControlError('The Vanessa form tool request could not be confirmed. Refresh the connection before retrying.'); }
         }, false);
         return result;
+    }
+
+    /** Obtain the current failed run's project and report context without selecting or executing another step. */
+    async readFailedMxlContext(failure: VanessaControlFailure): Promise<FailedMxlRuntimeContext> {
+        let result!: FailedMxlRuntimeContext;
+        const assertFailure = () => {
+            if (this.failureValue !== failure || this.value.generation !== failure.generation || this.value.execution?.status !== 'failed') {
+                throw new VanessaFormControlError('The confirmed failed Vanessa step has changed.');
+            }
+        };
+        await this.mutate(async generation => {
+            assertFailure(); this.require('state');
+            const reply = await this.invoke('get_vanessa_automation_state', this.value.capabilities?.stateJson?.supported ? { format: 'json' } : {}, generation);
+            const observed = parseVanessaControlReply('get_vanessa_automation_state', reply);
+            if (observed.kind !== 'state' || observed.state !== 'idle') { throw new VanessaFormControlError('Vanessa must be idle to compare a failed step.'); }
+            const runtimeFeature = this.executionSource?.runtime?.filePath;
+            if (observed.featurePath && !sameVanessaFeaturePath(observed.featurePath, failure.filePath) &&
+                (!runtimeFeature || !sameVanessaFeaturePath(observed.featurePath, runtimeFeature))) {
+                throw new VanessaFormControlError('The confirmed failed Vanessa step has changed.');
+            }
+            const structured = readVanessaStructuredReply(reply);
+            if (structured?.runId && this.latestRunId && structured.runId !== this.latestRunId) { throw new VanessaFormControlError('The confirmed failed Vanessa step has changed.'); }
+            const latest = await this.readResults(generation);
+            const latestFailure = latest?.parsed.kind === 'failureResult' && sameVanessaFeaturePath(latest.parsed.featurePath, failure.filePath) && latest.parsed.lineNumber === failure.lineNumber;
+            const matchingStep = latest?.parsed.kind === 'runtimeResult' && latest.parsed.status === 'failed' &&
+                latest.steps.some(step => step.status === 'failed' && step.lineNumber === failure.lineNumber) &&
+                (!latest.featurePath || sameVanessaFeaturePath(latest.featurePath, failure.filePath));
+            if ((!latestFailure && !matchingStep) || (structured?.runId && latest?.runId && structured.runId !== latest.runId)) {
+                throw new VanessaFormControlError('The confirmed failed Vanessa step has changed.');
+            }
+            const scenario = structured?.currentScenario as { name?: unknown; scenarioName?: unknown; index?: unknown; startedAt?: unknown; finishedAt?: unknown; failedStep?: { name?: unknown } } | undefined;
+            const string = (value: unknown) => typeof value === 'string' && value.trim() ? value : undefined;
+            const allureDirectories: string[] = [];
+            let projectDirectory = string(structured?.projectDirectory);
+            if (this.value.capabilities?.settingsRead?.supported) {
+                const settings = this.runtimeSettings(generation);
+                const read = async (key: string) => {
+                    const value = await settings.get(key).catch(() => undefined);
+                    return value?.ok ? string(value.item?.current) : undefined;
+                };
+                projectDirectory ??= await read('КаталогПроекта');
+                for (const key of ['КаталогВыгрузкиAllure', 'КаталогВыгрузкиAllureБазовый']) {
+                    const directory = await read(key); if (directory) { allureDirectories.push(directory); }
+                }
+            }
+            assertFailure();
+            result = { featurePath: failure.filePath, stepText: string(scenario?.failedStep?.name) ?? latest?.presentation.stepDescription ?? failure.stepDescription,
+                projectDirectory, scenarioName: string(scenario?.scenarioName) ?? string(scenario?.name) ?? failure.scenarioName,
+                scenarioIndex: typeof scenario?.index === 'number' ? scenario.index : undefined,
+                testClientProfile: structured?.testClientConnected === true ? string(structured.testClientProfile) : undefined,
+                runId: string(structured?.runId) ?? latest?.runId,
+                startedAt: string(scenario?.startedAt), finishedAt: string(scenario?.finishedAt), allureDirectories };
+        }, false);
+        assertFailure(); return result;
     }
 
     async withTestClientControl<T>(work: (clients: VanessaRuntimeClients) => Promise<T>, isCurrent?: () => boolean): Promise<T> {
@@ -582,7 +642,8 @@ export class VanessaControlSession {
         return result;
     }
 
-    async withFormControl<T>(work: (forms: VanessaRuntimeForms) => Promise<T>, isCurrent?: () => boolean): Promise<T> {
+    async withFormControl<T>(work: (forms: VanessaRuntimeForms) => Promise<T>, isCurrent?: () => boolean,
+        expected?: { profile?: string; runId?: string }): Promise<T> {
         let result!: T;
         await this.mutate(async generation => {
             for (const capability of ['formTree', 'formWindow', 'clientProfilesRead'] as const) { this.require(capability); }
@@ -594,7 +655,15 @@ export class VanessaControlSession {
                 isCurrent: () => this.value.generation === generation && (!isCurrent || isCurrent()),
                 identity: async () => {
                     const profiles = parseVanessaClientProfiles(await this.invoke('manage_test_client_profiles', { action: 'get_list' }, generation));
-                    const connected = profiles.filter(profile => profile.connected);
+                    let connected = profiles.filter(profile => profile.connected);
+                    if (expected?.profile || expected?.runId) {
+                        const state = readVanessaStructuredReply(await this.invoke('get_vanessa_automation_state', { format: 'json' }, generation));
+                        if (!state || state.isRunning !== false || expected.runId && state.runId !== expected.runId ||
+                            expected.profile && (state.testClientConnected !== true || state.testClientProfile !== expected.profile)) {
+                            throw new VanessaFormControlError('The active Vanessa test client changed.');
+                        }
+                        if (expected.profile) { connected = connected.filter(profile => profile.name === expected.profile || profile.synonym === expected.profile); }
+                    }
                     if (connected.length !== 1) { throw new VanessaFormControlError('Form Explorer needs one connected test client. Select a client in Vanessa, then refresh.'); }
                     const read = async (type: string) => {
                         const value = vanessaFormReplyText(await this.invoke('get_active_window_data', { type }, generation));
@@ -605,9 +674,9 @@ export class VanessaControlSession {
                         windowTitle: await read('window_caption'), formName: await read('form_name') };
                 },
                 request: (tool, args) => {
-                    if (tool === 'manage_form_elements') {
+                    if (tool === 'manage_form_elements' || tool === 'save_table_document_to_file') {
                         const advertised = this.formTools.find(item => item.name === tool);
-                        if (!advertised) { throw new VanessaFormControlError('This Vanessa session does not expose element activation through MCP.'); }
+                        if (!advertised) { throw new VanessaFormControlError('This form tool is not available in the attached Vanessa session.'); }
                         validateVanessaFormToolArguments(advertised, args);
                     } else { this.require(tool === 'get_form_element_steps' ? 'elementSteps' : tool === 'get_active_form_element' ? 'activeFormElement' : tool === 'get_form_analysis' ? 'formTree' : tool === 'get_form_element_data' ? 'formElement' : tool === 'get_window_list_testclient' ? 'formWindows' : 'formActivateWindow'); }
                     return this.invoke(tool, { ...args }, generation);
@@ -1211,6 +1280,23 @@ export class VanessaControlSession {
                 let stateError: unknown;
                 try { await this.refreshState(); }
                 catch (error) { this.checkGeneration(generation); stateError = error; }
+                // VA .54 can answer a failed single-step command before clearing its running flag.
+                // Wait for that same failed step to become idle before reading its terminal result.
+                const failedOneStepStillRunning = () => {
+                    const current = this.value.observed;
+                    return mode === 'oneStep' && result.isError && current?.state === 'running' && current.stepStatus === 'failed' &&
+                        current.lineNumber === targetLineNumber && !!current.featurePath && sameVanessaFeaturePath(targetFilePath, current.featurePath);
+                };
+                if (!stateError && failedOneStepStillRunning()) {
+                    const runId = this.latestRunId;
+                    const deadline = Date.now() + 10_000;
+                    while (Date.now() < deadline && !request.confirmedStop && this.latestRunId === runId && failedOneStepStillRunning()) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        this.checkGeneration(generation);
+                        try { await this.refreshState(); }
+                        catch (error) { this.checkGeneration(generation); stateError = error; break; }
+                    }
+                }
                 if (request.confirmedStop) { return; }
                 const observed = this.value.observed;
                 const matches = observed?.featurePath && sameVanessaFeaturePath(targetFilePath, observed.featurePath) &&
@@ -1541,9 +1627,11 @@ export class VanessaControlSession {
             const scenarioName = technical ? /^        ИмяСценария: (.+)$/mu.exec(technical)?.[1].trim() : undefined;
             const failedSteps = parsed.kind === 'failureResult' || parsed.kind === 'runtimeResult' && parsed.status === 'failed'
                 ? [...text.matchAll(/^\d+\. ([^\n]+) → \*\*Failed\*\*/gmu)] : [];
+            const structuredStep = structured?.failedStep as { name?: unknown } | undefined;
+            const stepDescription = typeof structuredStep?.name === 'string' ? structuredStep.name : failedSteps.length === 1 ? failedSteps[0][1] : undefined;
             const presentation = { ...(scenarioName ? { scenarioName: safeFailureText(scenarioName) } : {}),
                 ...(technical ? { details: safeFailureText(technical.trim(), 20_000) } : {}),
-                ...(failedSteps.length === 1 ? { stepDescription: safeFailureText(failedSteps[0][1]) } : {}) };
+                ...(stepDescription ? { stepDescription: safeFailureText(stepDescription) } : {}) };
             const expanded = source?.resultMap && await source.resultMap.isCurrent() ? source.resultMap.steps : undefined;
             this.checkGeneration(generation);
             const runtime = source?.runtime;

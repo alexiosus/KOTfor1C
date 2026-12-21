@@ -28,6 +28,7 @@ export interface StepLibraryPanelServices {
         | 'listChildren'
         | 'openCompiledFeature'
         | 'openExternal'
+        | 'compareMxl'
         | 'revealInOs'
         | 'deleteFile'
         | 'renameFile'
@@ -550,6 +551,11 @@ export class StepLibraryPanel implements vscode.Disposable {
             case 'openScenarioFile':
                 await this.runScenarioFileAction(message.itemId, message.relativePath, 'open', message.resource);
                 return;
+            case 'compareScenarioMxl': {
+                const item = scenarioFilesItemForResource(this.findItem(message.itemId), message.resource);
+                if (item) { await this.services.scenarioFilesService.compareMxl(item, message.relativePath, message.action); }
+                return;
+            }
             case 'openCompiledScenarioFeature':
                 await this.openCompiledScenarioFeature(message.itemId);
                 return;
@@ -893,6 +899,8 @@ export class StepLibraryPanel implements vscode.Disposable {
             files: t('Files'),
             sourceFiles: t('Source files'), compiledFiles: t('Compiled files'), renameAttachment: t('Rename attachment'),
             openExternally: t('Open externally'),
+            selectMxlForComparison: t('Select for MXL comparison'), compareMxlWithSelected: t('Compare MXL with selected'),
+            compareMxlWithFile: t('Compare MXL…'),
             showInFileManager: t('Show in Finder / Explorer'),
             delete: t('Delete'),
             resourceActionFailed: t('The resource action could not be completed.'),

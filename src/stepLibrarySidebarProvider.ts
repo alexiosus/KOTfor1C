@@ -32,6 +32,7 @@ export interface StepLibrarySidebarServices {
         | 'listChildren'
         | 'openCompiledFeature'
         | 'openExternal'
+        | 'compareMxl'
         | 'revealInOs'
         | 'deleteFile'
         | 'renameFile'
@@ -395,6 +396,11 @@ export class StepLibrarySidebarProvider implements vscode.WebviewViewProvider, v
             case 'openScenarioFile':
                 await this.runScenarioFileAction(message.itemId, message.relativePath, 'open', message.resource);
                 return;
+            case 'compareScenarioMxl': {
+                const item = scenarioFilesItemForResource(this.index?.getItem(message.itemId), message.resource);
+                if (item) { await this.services.scenarioFilesService.compareMxl(item, message.relativePath, message.action); }
+                return;
+            }
             case 'openCompiledScenarioFeature':
                 await this.openCompiledScenarioFeature(message.itemId);
                 return;
@@ -930,7 +936,7 @@ export class StepLibrarySidebarProvider implements vscode.WebviewViewProvider, v
     <title>${t('Library')}</title>
 </head>
 <body>
-    <main class="step-sidebar" data-loading="${t('Loading step library...')}" data-no-matches="${t('No steps match the current filters.')}" data-error="${t('Unable to load the Step Library')}" data-contains-related-scenarios="${t('Contains scenarios related to the open scenario')}" data-insert-step="${t('Insert step')}" data-copy-step="${t('Copy step')}" data-build-epf="${t('Build EPF')}" data-dump-sources="${t('Dump sources…')}" data-create-step-library="${t('Create EPF library…')}" data-source-only="${t('Source only')}" data-not-built="${t('Not built')}" data-rebuild-required="${t('Rebuild required')}" data-library-built="${t('Built')}" data-open-definition="${t('Open definition')}" data-add-favorite="${t('Add to favorites')}" data-remove-favorite="${t('Remove from favorites')}" data-insertion-unavailable="${t('Insertion target unavailable')}" data-files="${t('Files')}" data-source-files="${t('Source files')}" data-compiled-files="${t('Compiled files')}" data-rename-attachment="${t('Rename attachment')}" data-open-externally="${t('Open externally')}" data-show-in-file-manager="${t('Show in Finder / Explorer')}" data-delete="${t('Delete')}" data-resource-action-failed="${t('The resource action could not be completed.')}" data-empty-directory="${t('Empty directory')}" data-relationship-current="${t('Currently open scenario')}" data-relationship-incoming-direct="${t('Calls the open scenario directly')}" data-relationship-incoming-transitive="${t('Calls the open scenario through {0} scenarios')}" data-relationship-outgoing-direct="${t('Called by the open scenario directly')}" data-relationship-outgoing-transitive="${t('Called by the open scenario through {0} scenarios')}" data-relationship-contains-related="${t('Contains a scenario related to the open scenario')}">
+    <main class="step-sidebar" data-loading="${t('Loading step library...')}" data-no-matches="${t('No steps match the current filters.')}" data-error="${t('Unable to load the Step Library')}" data-contains-related-scenarios="${t('Contains scenarios related to the open scenario')}" data-insert-step="${t('Insert step')}" data-copy-step="${t('Copy step')}" data-build-epf="${t('Build EPF')}" data-dump-sources="${t('Dump sources…')}" data-create-step-library="${t('Create EPF library…')}" data-source-only="${t('Source only')}" data-not-built="${t('Not built')}" data-rebuild-required="${t('Rebuild required')}" data-library-built="${t('Built')}" data-open-definition="${t('Open definition')}" data-add-favorite="${t('Add to favorites')}" data-remove-favorite="${t('Remove from favorites')}" data-insertion-unavailable="${t('Insertion target unavailable')}" data-files="${t('Files')}" data-source-files="${t('Source files')}" data-compiled-files="${t('Compiled files')}" data-rename-attachment="${t('Rename attachment')}" data-open-externally="${t('Open externally')}" data-select-mxl-for-comparison="${t('Select for MXL comparison')}" data-compare-mxl-with-selected="${t('Compare MXL with selected')}" data-compare-mxl-with-file="${t('Compare MXL…')}" data-show-in-file-manager="${t('Show in Finder / Explorer')}" data-delete="${t('Delete')}" data-resource-action-failed="${t('The resource action could not be completed.')}" data-empty-directory="${t('Empty directory')}" data-relationship-current="${t('Currently open scenario')}" data-relationship-incoming-direct="${t('Calls the open scenario directly')}" data-relationship-incoming-transitive="${t('Calls the open scenario through {0} scenarios')}" data-relationship-outgoing-direct="${t('Called by the open scenario directly')}" data-relationship-outgoing-transitive="${t('Called by the open scenario through {0} scenarios')}" data-relationship-contains-related="${t('Contains a scenario related to the open scenario')}">
         <div class="step-toolbar">
             <div class="step-search-wrap kot-search-frame">
                 <span class="codicon codicon-search kot-search-icon" aria-hidden="true"></span>

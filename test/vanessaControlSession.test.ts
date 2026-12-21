@@ -50,6 +50,64 @@ test('in-flight requests expose a safe tool label until completion, without requ
     release(); await pending; assert.equal((session.snapshot as any).request, undefined); await session.detach();
 });
 
+test('failed MXL capture verifies the active profile and run with multiple connected clients', async () => {
+    const profiles = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/profiles.live.json', 'utf8')).list.content[0].text.replaceAll('❌ не подключён', '✅ подключён');
+    const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
+    let profile = 'KOT Probe'; let runId = 'actual-run';
+    const captures: Record<string, unknown>[] = [];
+    const wire = fake(async (name, args) => {
+        if (name === 'get_vanessa_automation_state') { return text(JSON.stringify({ schemaVersion: '1.1', ok: true, isRunning: false, runId,
+            testClientConnected: true, testClientProfile: profile })); }
+        if (name === 'manage_test_client_profiles') { return text(profiles); }
+        if (name === 'get_active_window_data') { return text(args.type === 'window_caption' ? 'Own window' : 'Own.Form'); }
+        if (name === 'get_form_analysis') { return text('# Анализ текущей формы\n\n## Элементы формы\n```text\n- Own window [] {Тестируемое окно клиентского приложения} {Видимость:Да}\n-- Own form [Own.Form] {Тестируемая форма} {Видимость:Да}\n--- Spreadsheet [Spreadsheet] {ТестируемоеПолеФормы} {Видимость:Да}\n```'); }
+        if (name === 'get_active_form_element') { return text('# Активный элемент формы\n\n```json\n{"state":"no_focus","window":"Own window","form":{"name":"Own.Form"}}\n```'); }
+        if (name === 'save_table_document_to_file') { captures.push({ ...args }); return text('Saved'); }
+        return text('');
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.47/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession(); await session.attach(wire, 'http://localhost:9876');
+    const expected = { profile: 'KOT Probe', runId: 'actual-run' };
+    const save = () => session.withFormControl(forms => forms.saveTableDocument('Spreadsheet', 'C:\\temp\\actual.mxl'), undefined, expected);
+    await save();
+    assert.deepEqual(captures, [{ file_name: 'C:\\temp\\actual.mxl', form_element_name: 'Spreadsheet', format: 'mxl' }]);
+    profile = 'Этот клиент'; await assert.rejects(save(), /test client changed/u);
+    profile = 'KOT Probe'; runId = 'next-run'; await assert.rejects(save(), /test client changed/u);
+    assert.equal(captures.length, 1);
+    await session.detach();
+});
+
+test('VA .54 confirms an MXL failure after its one-step error while the running flag is briefly still set', async () => {
+    const file = 'C:\\Tests\\mxl.feature'; const step = 'Given "SpreadsheetDocument" spreadsheet document is equal to "Reference" by template';
+    const json = (value: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', ...value }) }] });
+    let executed = false; let polls = 0;
+    const wire = fake(async name => {
+        if (name === 'get_vanessa_automation_state') {
+            return json({ ok: true, vaVersion: 'ver 1.2.043.54', runId: executed ? 'new' : 'old', isRunning: executed && ++polls <= 2,
+                currentFeature: { fullPath: file }, currentStep: { lineNumber: 4, status: executed ? 'failed' : '' } });
+        }
+        if (name === 'get_test_results') {
+            return executed ? json({ ok: true, isRunning: polls <= 2, isComplete: true, runId: 'new', status: 'failed', featurePath: file,
+                failedStep: { lineNumber: 4, name: step }, steps: [{ lineNumber: 4, status: 'failed', name: step }], error: { message: 'MXL mismatch' } }) :
+                json({ ok: false, isRunning: false, runId: 'old' });
+        }
+        if (name === 'execute_feature_step') {
+            executed = true; return { isError: true, content: [{ type: 'text', text: 'ACTION_FAILED: [Failed] MXL mismatch' }] };
+        }
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: `# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${file}\n\n## Активный документ\n- Строка: 4` }] }; }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession(); await session.attach(wire, 'http://localhost:9876');
+    await session.run('oneStep', file, 4).catch(error => assert.match(String(error), /MXL mismatch/u));
+    assert.equal(session.snapshot.status, 'ready');
+    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.failure?.stepDescription, step);
+    assert.equal(wire.calls.filter(name => name === 'execute_feature_step').length, 1);
+    assert.ok(polls >= 3);
+    await session.detach();
+});
+
 test('client list polling is marked as background without hiding the request from session observers', async () => {
     const pending = deferred<{ content: Array<{ type: 'text'; text: string }> }>(); const started = deferred<void>();
     const wire = fake(async name => {
@@ -1453,7 +1511,9 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
         }
         if (name === 'get_vanessa_automation_state') {
             return json({ ok: true, isRunning: running, runId, currentFeature: { fullPath: observedFile },
-                currentStep: { lineNumber: running ? 3 : 8, status: running ? 'running' : 'failed' } });
+                currentStep: { lineNumber: running ? 3 : 8, status: running ? 'running' : 'failed' },
+                ...(mismatch === 'none' && !running ? { projectDirectory: 'C:\\Tests', currentScenario: { name: 'Own', index: 0,
+                    startedAt: '2026-10-01T09:00:00', finishedAt: '2026-10-01T09:00:01', failedStep: { name: 'And "Report" spreadsheet document is equal to "Reference" by template' } } } : {}) });
         }
         if (name === 'get_test_results') {
             if (!started) { return json({ ok: false, runId: mismatch === 'fresh' ? '' : 'previous', isRunning: false }); }
@@ -1485,6 +1545,19 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
     assert.equal(session.failure?.message, cancelledByUser ? undefined : 'Hidden control');
     assert.equal(session.snapshot.runActive, false);
     assert.equal(session.snapshot.status, 'ready');
+    if (mismatch === 'none') {
+        const failure = session.failure!;
+        const before = wire.calls.length;
+        const context = await session.readFailedMxlContext(failure);
+        assert.equal(context.projectDirectory, 'C:\\Tests');
+        assert.equal(context.scenarioName, 'Own');
+        assert.equal(context.stepText, 'And "Report" spreadsheet document is equal to "Reference" by template');
+        assert.equal(session.failure, failure, 'reading from the failed run preserves its result');
+        assert.ok(!wire.calls.slice(before).some(name => ['select_step', 'execute_feature_step', 'execute_step_from_text', 'run_scenario'].includes(name)));
+        observedFile = 'C:\\Tests\\foreign.feature';
+        await assert.rejects(session.readFailedMxlContext(failure), /failed Vanessa step has changed/u);
+        observedFile = file;
+    }
     await session.withTestClientControl(async () => undefined);
     assert.equal(wire.closes, 0, 'the shared MCP connection remains usable');
     await session.detach();

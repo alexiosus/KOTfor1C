@@ -30,16 +30,22 @@ async function fixture(t: TestContext) {
     const toUri = (file: string) => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).toString() });
     const executable = path.join(root, 'file workshop.exe'); await fs.writeFile(executable, 'fixture');
     const document = toUri(path.join(root, 'Макет с пробелами.MXL')); await fs.writeFile(document.fsPath, 'fixture');
+    const actualDocument = toUri(path.join(root, 'Actual.mxl')); await fs.writeFile(actualDocument.fsPath, 'actual');
+    const thickClient = path.join(root, '1cv8.exe'); await fs.writeFile(thickClient, 'fixture');
     let mode = 'fileWorkshop'; let trusted = true; let selected = true; let prepared = 0; let failure: string | undefined;
     let runningPlatform: string | undefined; let discoveryError: unknown;
     const resolved: unknown[] = []; const observedBases: string[] = []; const preparedPlatforms: string[] = [];
     const launches: Array<{ executable: string; args: string[]; windowsHide: boolean }> = []; const external: string[] = []; const vanessa: string[] = []; const progress: string[] = [];
+    const processes: EventEmitter[] = [];
+    const requests: Array<{ filePath: string; comparisonFilePath?: string }> = [];
+    const notices: string[] = [];
     const session = { snapshot: { capabilities: undefined as unknown }, openMxlFile: async (file: string) => { vanessa.push(file); } };
-    const vscode = { Uri: { joinPath: (uri: any, ...parts: string[]) => toUri(path.join(uri.fsPath, ...parts)) }, l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/gu, (_, index) => String(args[Number(index)])) },
+    const vscode = { Uri: { file: toUri, joinPath: (uri: any, ...parts: string[]) => toUri(path.join(uri.fsPath, ...parts)) }, l10n: { t: (text: string, ...args: unknown[]) => text.replace(/\{(\d+)\}/gu, (_, index) => String(args[Number(index)])) },
         ProgressLocation: { Notification: 15 }, env: { openExternal: async (uri: any) => { external.push(uri.fsPath); return true; } },
         workspace: { get isTrusted() { return trusted; }, getWorkspaceFolder: () => ({ uri: toUri(root) }), workspaceFolders: [{ uri: toUri(root) }],
             getConfiguration: () => ({ get: (key: string) => key === 'files.mxlOpeningMode' ? mode : executable }) },
-        window: { withProgress: async (_options: unknown, work: Function) => work({ report: (value: { message: string }) => progress.push(value.message) }) } };
+        window: { withProgress: async (_options: unknown, work: Function) => work({ report: (value: { message: string }) => progress.push(value.message) }),
+            showInformationMessage: (text: string) => { notices.push(text); }, showErrorMessage: (text: string) => { notices.push(text); } } };
     const module = { exports: {} as any }; const ts = require('typescript') as typeof import('typescript');
     const requireDependency = (name: string): unknown => {
         if (name === './kotInteraction') { return nativeInteraction; }
@@ -57,13 +63,16 @@ async function fixture(t: TestContext) {
             ensureSharedStartupInfobaseReady: async (_context: unknown, exe: string) => { prepared++; preparedPlatforms.push(exe); return { infobaseDirectory: path.join(root, 'ib'), authentication: { username: 'Service', password: 'secret' } }; } }; }
         if (name === 'node:child_process') { return { spawn: (exe: string, args: string[], options: { windowsHide: boolean }) => {
             launches.push({ executable: exe, args: [...args], windowsHide: options.windowsHide }); const child = Object.assign(new EventEmitter(), { unref() {} });
+            processes.push(child);
             setImmediate(async () => {
                 child.emit('spawn');
                 if (args.includes('/C')) {
                     const file = args[args.indexOf('/C') + 1].slice('KOTMxlViewer='.length);
                     const request = JSON.parse(await fs.readFile(file, 'utf8'));
                     if (failure !== undefined) { await fs.writeFile(args[args.indexOf('/Out') + 1], failure, 'utf16le'); child.emit('exit', 1, null); return; }
-                    assert.equal(request.filePath, document.fsPath); await fs.writeFile(request.resultPath, '{"opened":true}');
+                    requests.push(request);
+                    if (!request.comparisonFilePath) { assert.equal(request.filePath, document.fsPath); }
+                    await fs.writeFile(request.resultPath, '{"opened":true}');
                 }
             }); return child;
         } }; }
@@ -74,10 +83,75 @@ async function fixture(t: TestContext) {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
     }).outputText, { module, exports: module.exports, process: { platform: 'win32' }, setTimeout, require: requireDependency });
     const open = module.exports.createScenarioFileOpener({ extensionUri: toUri(root) }, session);
-    return { open, document, executable, external, launches, vanessa, session, progress, prepared: () => prepared, fail: (text: string) => { failure = '\uFEFF' + text; },
+    const compare = module.exports.createMxlFileComparer({ extensionUri: toUri(root) });
+    const action = module.exports.createMxlComparisonAction({ extensionUri: toUri(root) });
+    return { open, compare, action, notices, toUri, document, actualDocument, thickClient, requests, executable, external, launches, processes, vanessa, session, progress, prepared: () => prepared, fail: (text: string) => { failure = '\uFEFF' + text; },
         resolved, observedBases, preparedPlatforms, running: (exe: string) => { runningPlatform = exe; }, discoveryFailure: (error: unknown) => { discoveryError = error; },
         mode: (value: string) => { mode = value; }, trust: (value: boolean) => { trusted = value; }, noPlatform: () => { selected = false; } };
 }
+
+test('MXL comparison uses the installed thick client from the service platform and passes both original paths as data', async t => {
+    const h = await fixture(t);
+    const thinClient = path.join(path.dirname(h.thickClient), '1cv8c.exe');
+    h.running(thinClient);
+    h.session.snapshot.capabilities = { mxlOpen: { supported: true } };
+    assert.equal(await h.compare(h.document, h.actualDocument), true);
+    assert.equal(h.launches[0].executable, h.thickClient);
+    assert.equal(h.launches[0].windowsHide, false);
+    assert.equal(h.requests[0].filePath, await fs.realpath(h.document.fsPath));
+    assert.equal(h.requests[0].comparisonFilePath, await fs.realpath(h.actualDocument.fsPath));
+    assert.deepEqual(h.preparedPlatforms, [thinClient]);
+    assert.equal(h.vanessa.length, 0);
+    await assert.rejects(h.compare(h.document, h.document), /Choose a different MXL/u);
+    await assert.rejects(h.compare(h.document, { ...h.actualDocument, fsPath: h.actualDocument.fsPath + '.txt' }), /existing MXL/u);
+    h.trust(false);
+    await assert.rejects(h.compare(h.document, h.actualDocument), /Trust the workspace/u);
+    assert.equal(h.launches.length, 1);
+});
+
+test('MXL comparison selection survives successive comparisons and unsuccessful actions never launch 1C', async t => {
+    const h = await fixture(t);
+    h.running(path.join(path.dirname(h.thickClient), '1cv8c.exe'));
+    assert.equal(await h.action(h.actualDocument, 'compare'), false);
+    assert.equal(await h.action(h.document, 'select'), true);
+    assert.equal(await h.action(h.document, 'compare'), false);
+    assert.equal(h.launches.length, 0);
+    assert.equal(await h.action(h.actualDocument, 'compare'), true);
+    assert.equal(await h.action(h.actualDocument, 'compare'), true);
+    assert.equal(h.launches.length, 2);
+    assert.ok(h.notices.some((message: string) => message.includes('Selected for MXL comparison')));
+});
+
+test('the MXL comparer releases dropped copies only after the acknowledged comparison process exits', async t => {
+    const h = await fixture(t);
+    h.running(path.join(path.dirname(h.thickClient), '1cv8c.exe'));
+    let released = false;
+    assert.equal(await h.compare(h.document, h.actualDocument, async () => { released = true; }), true);
+    assert.equal(released, false);
+    h.processes[0].emit('exit', 0, null);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(released, true);
+});
+
+test('the MXL comparer accepts external files without changing the selected comparison', async t => {
+    const h = await fixture(t);
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'kot-mxl-external-'));
+    t.after(() => fs.rm(outside, { recursive: true, force: true }));
+    const external = h.toUri(path.join(outside, 'Внешний макет.MXL'));
+    const anotherExternal = h.toUri(path.join(outside, 'Ещё один макет.mxl'));
+    await fs.writeFile(external.fsPath, 'external');
+    await fs.writeFile(anotherExternal.fsPath, 'another external');
+    h.running(path.join(path.dirname(h.thickClient), '1cv8c.exe'));
+    await h.action(h.document, 'select');
+    assert.equal(await h.compare(h.actualDocument, external), true);
+    assert.equal(h.requests[0].filePath, await fs.realpath(h.actualDocument.fsPath));
+    assert.equal(h.requests[0].comparisonFilePath, await fs.realpath(external.fsPath));
+    assert.equal(await h.action(h.actualDocument, 'compare'), true);
+    assert.equal(h.requests[1].filePath, await fs.realpath(h.document.fsPath));
+    assert.equal(await h.compare(external, anotherExternal), true);
+    assert.equal(h.requests[2].filePath, await fs.realpath(external.fsPath));
+    assert.equal(h.requests[2].comparisonFilePath, await fs.realpath(anotherExternal.fsPath));
+});
 
 test('File Workshop receives the exact MXL filename, while other file types keep the OS association', async t => {
     const h = await fixture(t); assert.equal(await h.open(h.document), true);

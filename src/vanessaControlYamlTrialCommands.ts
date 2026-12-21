@@ -46,7 +46,7 @@ export function registerVanessaYamlTrialCommand(context: vscode.ExtensionContext
         for (const editor of vscode.window.visibleTextEditors) {
             const line = active ? sourceLine(active.trial, execution!.currentLineNumber ?? execution!.lineNumber) : -1;
             const matches = active && editor.document.uri.toString() === active.trial.source.uri && !editor.document.isDirty && textOf(editor.document) === active.trial.source.text;
-            const key = matches && line >= 0 && line < editor.document.lineCount ? `${editor.document.version}:${line}:${execution!.status}:${JSON.stringify(session.failure ?? '')}` : '';
+            const key = matches && line >= 0 && line < editor.document.lineCount ? `${editor.document.version}:${line}:${execution!.status}:${snapshot.status}:${snapshot.runActive ?? false}:${JSON.stringify(session.failure ?? '')}` : '';
             if (rendered.get(editor) === key) { continue; } rendered.set(editor, key);
             const label = execution?.status === 'passed' ? vscode.l10n.t('Step trial passed') : execution?.status === 'failed' ? vscode.l10n.t('Step trial failed')
                 : execution?.status === 'running' ? vscode.l10n.t('Trying step…') : vscode.l10n.t('Step trial result not confirmed');

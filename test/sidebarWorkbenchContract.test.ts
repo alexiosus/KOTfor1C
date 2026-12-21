@@ -637,6 +637,9 @@ test('the Test Manager settings icon groups secondary commands in the view toolb
         'kotTestToolkit.phaseSwitcher.maintenance',
         'kotTestToolkit.phaseSwitcher.ai'
     ]);
+    assert.deepEqual(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.maintenance'][0], {
+        command: 'kotTestToolkit.editorMenu.compareMxlWithFile', group: '1_maintenance@0'
+    });
     assert.deepEqual(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.ai'].map(item => item.command), [
         'kotTestToolkit.agent.setup',
         'kotTestToolkit.agent.report',

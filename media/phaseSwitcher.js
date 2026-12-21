@@ -2699,6 +2699,14 @@
             actions = [
                 ...(node.dataset.kind === 'file' ? [{ icon: 'codicon-go-to-file', label: window.__loc?.openExternally || 'Open externally',
                     onClick: () => vscode.postMessage({ command: 'openScenarioFile', itemId, relativePath }) }] : []),
+                ...(node.dataset.kind === 'file' && /\.mxl$/iu.test(relativePath) ? [
+                    { icon: 'codicon-diff', label: window.__loc?.selectMxlForComparison || 'Select for MXL comparison',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'select' }) },
+                    { icon: 'codicon-diff', label: window.__loc?.compareMxlWithSelected || 'Compare MXL with selected',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'compare' }) },
+                    { icon: 'codicon-diff', label: window.__loc?.compareMxlWithFile || 'Compare MXL…',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'compareWithFile' }) }
+                ] : []),
                 { icon: 'codicon-folder-opened', label: window.__loc?.showInFileManager || 'Show in Finder / Explorer',
                     onClick: () => vscode.postMessage({ command: 'revealScenarioFile', itemId, relativePath }) }
             ];

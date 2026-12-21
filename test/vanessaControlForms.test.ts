@@ -19,6 +19,34 @@ const tree = '# Анализ текущей формы\n\n## Элементы ф
 const details = '# Данные элемента формы\n\n## Основная информация\n- Имя: Description\n- Заголовок: Description\n- Вид: Поле ввода\n- Тип: Строка\n\n## Значение элемента формы\n- Значение: own value\n- Представление: own value\n\n## Состояние\n- Доступность: Да\n- Видимость: Да\n- ТолькоПросмотр: Нет';
 const binding = { client: 'own-client-fingerprint', windowTitle: 'Own window', formName: 'ОбщаяФорма.Own.Form' };
 
+test('MXL export resolves the actual element name on the confirmed client form without executing a test step', async () => {
+    const formTree = tree.replace('Description [Description]', 'Printed form [SpreadsheetDocument]');
+    const calls: { tool: string; args: Readonly<Record<string, unknown>> }[] = [];
+    const forms = new VanessaRuntimeForms({ identity: async () => binding, request: async (tool, args) => {
+        calls.push({ tool, args });
+        return reply(tool === 'get_form_analysis' ? formTree : 'Saved');
+    } });
+    await forms.saveTableDocument('Printed form', 'C:\\temp\\actual.mxl');
+    assert.deepEqual(calls, [{ tool: 'get_form_analysis', args: { format: 'elements', compact: false, only_visible: false } },
+        { tool: 'save_table_document_to_file', args: { form_element_name: 'SpreadsheetDocument', file_name: 'C:\\temp\\actual.mxl', format: 'mxl' } }]);
+    await assert.rejects(forms.saveTableDocument('Missing', 'C:\\temp\\actual.mxl'), /not uniquely available/u);
+    assert.equal(calls.filter(call => call.tool === 'save_table_document_to_file').length, 1);
+});
+
+test('MXL export cannot continue if the active client form changes and rejects an MCP error', async () => {
+    const formTree = tree.replace('Description [Description]', 'Printed form [SpreadsheetDocument]');
+    let active = binding; let saves = 0;
+    const forms = new VanessaRuntimeForms({ identity: async () => active, request: async tool => {
+        if (tool === 'get_form_analysis') { return reply(formTree); }
+        saves++; active = { ...binding, windowTitle: 'Other form' }; return reply('Saved');
+    } });
+    await assert.rejects(forms.saveTableDocument('SpreadsheetDocument', 'C:\\temp\\actual.mxl'), /changed/u);
+    assert.equal(saves, 1);
+    const rejected = new VanessaRuntimeForms({ identity: async () => binding, request: async tool =>
+        tool === 'get_form_analysis' ? reply(formTree) : { ...reply('ACTION_FAILED: Could not save'), isError: true } });
+    await assert.rejects(rejected.saveTableDocument('SpreadsheetDocument', 'C:\\temp\\actual.mxl'), /not confirmed/u);
+});
+
 test('VA .47 observes focus changes inside the same form without rebuilding its tree', async () => {
     let name: string | null = 'Description'; let trees = 0;
     const forms = new VanessaRuntimeForms({ supportsActiveElement: true, identity: async () => binding, request: async tool => {

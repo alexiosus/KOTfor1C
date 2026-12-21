@@ -34,3 +34,10 @@ test('unavailable actions are omitted and long diagnostic data is bounded', () =
     assert.match(hover.value, /No failure details available/u);
     assert.equal(hover.blocks[0].length, 20_004);
 });
+
+test('only the confirmed failure comparison link permits the MXL command in the hover', () => {
+    const command = 'kotTestToolkit.vanessaControl.compareFailedMxl';
+    const hover = load()([{ scenarioName: 'Mismatch', compareMxlUri: `command:${command}?token` }]);
+    assert.match(hover.value, /\[Compare MXL with reference\]/u);
+    assert.ok(hover.isTrusted.enabledCommands.includes(command));
+});

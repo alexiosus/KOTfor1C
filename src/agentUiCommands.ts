@@ -44,6 +44,10 @@ export const agentUserCommands: Readonly<Record<string, string>> = {
     returnToRunningStep: 'Controls scrolling and auto-follow in the user’s active editor.',
     closeScenarioProperties: 'Dismisses automatic properties for the remainder of the user’s editing session until manually reopened.',
     newTemporaryScenario: 'Opens a user draft outside the project in the operating system temporary directory.',
+    selectMxlForComparison: 'Changes the first file selected for comparison in the user’s native UI.',
+    compareMxlWithSelected: 'Opens the native 1C comparison window using the user’s selected file.',
+    compareMxlWithFile: 'Opens the MXL comparison wizard for the user to select both files.',
+    'vanessaControl.compareFailedMxl': 'Captures the current failed-step spreadsheet and opens the user’s native 1C comparison window.',
     refreshSpprParameterCatalog: 'Runs local 1C Designer to read the selected compiler EPF from the native KOT settings.'
 };
 

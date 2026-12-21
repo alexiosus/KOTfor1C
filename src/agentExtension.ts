@@ -142,6 +142,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                 return answer === allow && !disposed && trusted() && service?.workspace === workspace;
             });
             const store = new AgentStore(path.join(directory, 'operations')); await store.recover();
+            await store.pruneExpiredCiImports().catch(error => console.warn('[KOT agent] CI import cleanup failed:', error));
             const environmentClients = new Map<string, VanessaDebugClient>();
             const environmentKey = (file: string) => path.resolve(file).toLocaleLowerCase();
             const ensure = async () => { if (!await dependencies.ensureConnected()) { throw new Error('A compatible Vanessa manager is required.'); } };
