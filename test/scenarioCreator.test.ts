@@ -146,7 +146,7 @@ test('main creation writes group and order to the adjacent metadata while keepin
     assert.equal(source.ДанныеСценария.Код, 'Main');
     assert.equal(settings.ДанныеТеста.UIDСценария, source.ДанныеСценария.UID);
     assert.equal(sidecar.identity.uid, source.ДанныеСценария.UID);
-    assert.equal(sidecar.metadata.order, undefined);
+    assert.equal(sidecar.metadata.order, 7);
     assert.equal((await new ProjectLibraryStore(h.root).read()).metadata[`uid:${sidecar.identity.uid.toLowerCase()}`].order, 7);
     const group = (await new ProjectLibraryStore(h.root).read()).groups.find(value => value.id === sidecar.metadata.groupId);
     assert.equal(group?.name, 'Smoke');
@@ -162,7 +162,7 @@ for (const seed of [undefined, { groupName: '' }]) {
         const file = path.join(h.root, 'Main/scen.yaml');
         const sidecar = parseDocument(await fsp.readFile(`${file}.kot.yml`, 'utf8')).toJS();
         assert.equal(sidecar.metadata.groupId, '');
-        assert.equal(sidecar.metadata.order, undefined);
+        assert.equal(sidecar.metadata.order, 7);
     assert.equal((await new ProjectLibraryStore(h.root).read()).metadata[`uid:${sidecar.identity.uid.toLowerCase()}`].order, 7);
         assert.deepEqual(await new ProjectLibraryStore(h.root).readGroups(), []);
         assert.equal(h.prompts.some(prompt => prompt.prompt === 'Enter group name'), false);

@@ -325,7 +325,7 @@ test('editor selection is read from the single active saved tab and its own line
 test('editor content is exact, optional, and requires an independently compatible includeContent schema', () => {
     const editor = fixture('editor-content.live.ru.md');
     assert.deepEqual(parseVanessaControlReply('get_editor_state', reply(editor)), { kind: 'editor',
-        featurePath: 'C:\\KOT\\acceptance\\kot-breakpoints.feature', lineNumber: 5, dirty: false,
+        featurePath: 'C:\\KOT\\acceptance\\kot-breakpoints.feature', lineNumber: 5, dirty: false, scenarioCount: 1,
         content: '# language: en\nFeature: KOT breakpoints\nScenario: Safe\n    And Delay 1\n    And Delay 1\n    And Delay 1\n' });
     assert.deepEqual(parseVanessaControlReply('get_editor_state', reply(editor.replace(/\n/gu, '\r\n'))), parseVanessaControlReply('get_editor_state', reply(editor)));
     const restricted = tools(); restricted.find((tool: any) => tool.name === 'get_editor_state').inputSchema.properties.includeContent.enum = [false];

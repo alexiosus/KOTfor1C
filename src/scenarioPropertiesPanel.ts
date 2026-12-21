@@ -329,14 +329,12 @@ export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOpt
             if (projectFormat(target.root).kind !== 'v3') { return readLegacyMetadata(source.text).values.order ?? null; }
             const raw = await readMetadata(source);
             const fallback = raw ? parseProjectMetadataSidecar(raw.text, vscode.Uri.parse(raw.uri, true).fsPath, target.root).metadata.order : undefined;
-            return getProjectEntityDisplayOrder().rank(target.root, target.section, groupId, projectEntityKey(target.identity), fallback) ?? null;
+            return fallback ?? getProjectEntityDisplayOrder().rank(target.root, target.section, groupId, projectEntityKey(target.identity)) ?? null;
         },
-        setDisplayOrder: async (source, groupId, value) => {
-            const target = displayTarget(source);
-            const snapshot = getCachedProjectLibrarySnapshot(target.root);
-            const initial = Object.entries(snapshot?.metadata ?? {}).filter(([key, metadata]) => (metadata.groupId ?? '') === groupId
-                && snapshot?.identities[key]?.kind === target.identity.kind).map(([key, metadata]) => ({ key, order: metadata.order ?? null }));
-            await getProjectEntityDisplayOrder().set(target.root, target.section, groupId, projectEntityKey(target.identity), value, initial);
+        setDisplayOrder: async (source, _groupId, value) => {
+            if (!await persistProjectMetadata(await document(source.uri), { order: value })) {
+                throw new Error('Could not update project metadata.');
+            }
             await options.onDisplayOrderChanged?.();
         },
         editProjectMetadata: async (source, patch) => {

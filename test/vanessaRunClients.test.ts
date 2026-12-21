@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { closeRunClients, planRunClients, readRunClients, verifyRunClients } from '../src/vanessaRunClients';
+import { closeRunClients, planRunClients, readRunClients, VanessaRunClientPortConflictError, verifyRunClients } from '../src/vanessaRunClients';
 import { type VanessaClientProfile } from '../src/vanessaControlClients';
 
 const client = { Name: 'Demo', Synonym: 'Sales', ComputerName: 'localhost', ClientType: 'Thin', PortTestClient: 49000,
@@ -40,14 +40,49 @@ test('only affected clients close and an unchanged connected profile is reused w
     assert.deepEqual(closed, ['Demo', 'Other']);
 });
 
+test('a disconnected saved profile with the requested port does not block adding or updating a run client', () => {
+    const { clients } = readRunClients(input([client]), target);
+    const existing = { ...row, connected: false, port: 1538 };
+    const previous = { ...row, name: 'KOT-Previous-Demo', synonym: '', connected: false };
+    for (const changesDatabase of [false, true]) {
+        assert.deepEqual(planRunClients(clients, [existing, previous], changesDatabase), {
+            edits: [{ client: clients[0], expected: existing }], close: []
+        });
+        assert.deepEqual(planRunClients(clients, [previous], changesDatabase), {
+            edits: [{ client: clients[0], expected: null }], close: []
+        });
+    }
+});
+
+test('a connected profile on the same computer reports the port and both client names', () => {
+    const { clients } = readRunClients(input([client]), target);
+    const conflict = { ...row, name: 'Other', synonym: '' };
+    for (const computerName of ['LOCALHOST', '127.0.0.1', '::1']) {
+        assert.throws(() => planRunClients(clients, [row, { ...conflict, computerName }], false), {
+            clientName: 'Demo', port: 49000, profileName: 'Other'
+        });
+    }
+    assert.deepEqual(planRunClients(clients, [row, { ...conflict, computerName: 'another-pc' }], false), { edits: [], close: [] });
+});
+
+test('a saved profile that connects after approval blocks preparation before clients are closed', async () => {
+    const { clients } = readRunClients(input([client]), target);
+    const previous = { ...row, name: 'Other', synonym: '', connected: false };
+    const plan = planRunClients(clients, [row, previous], true);
+    const control = { list: async () => [row, { ...previous, connected: true }],
+        close: async () => assert.fail(), apply: async () => assert.fail() };
+    await assert.rejects(closeRunClients(control, clients, plan, true), VanessaRunClientPortConflictError);
+});
+
 test('ambiguous clients, service profiles and masked credentials cannot be repointed', () => {
     for (const rows of [[], [client, client], [{ ...client, Name: 'Этот клиент' }], [{ ...client, ComputerName: 'other' }],
+        ...['localhost', '127.0.0.1', '::1'].map(ComputerName => [client, { ...client, Name: 'Other', Synonym: '', ComputerName }]),
         [{ ...client, PortTestClient: 0 }], [{ ...client, AdditionalParameters: '/P"*****"' }]]) {
         assert.throws(() => readRunClients(input(rows), target));
     }
     const { clients } = readRunClients(input([client]), target);
-    assert.throws(() => planRunClients(clients, [{ ...row, name: 'Conflict', synonym: '' }], false));
-    assert.throws(() => planRunClients(clients, [{ ...row, name: 'Other', synonym: 'Demo', port: 49009 }], false));
+    assert.throws(() => planRunClients(clients, [{ ...row, name: 'Conflict', synonym: '' }], false), VanessaRunClientPortConflictError);
+    assert.throws(() => planRunClients(clients, [{ ...row, name: 'Other', synonym: 'Demo', port: 49009, connected: false }], false));
     assert.throws(() => planRunClients(clients, [{ ...row, connection: 'File="C:/Old";', additionalParameters: '/N"Demo" /P"*****"' }], false));
     assert.throws(() => planRunClients(clients, [{ ...row, name: 'This client', synonym: '', port: 0 }], true));
 });

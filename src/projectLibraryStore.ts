@@ -267,7 +267,7 @@ export class ProjectLibraryStore {
     }
     private displayedMetadata(key: string, document: MetadataDocument): ProjectEntityMetadata {
         const { order: fallback, ...shared } = document.metadata;
-        const order = this.displayOrder().rank(this.rootPath, this.entitySection(document.identity), document.metadata.groupId ?? '', key, fallback);
+        const order = fallback ?? this.displayOrder().rank(this.rootPath, this.entitySection(document.identity), document.metadata.groupId ?? '', key);
         return { ...shared, ...(order === undefined ? {} : { order }) };
     }
 
@@ -749,18 +749,15 @@ export class ProjectLibraryStore {
             checkCurrent?.(existing?.metadata); // Check the caller's baseline inside the shared write queue.
             const merged: Record<string, unknown> = { ...existing?.metadata };
             for (const [field, value] of Object.entries(supplied)) {
-                if (field === 'order') { continue; }
                 if (value === null) { delete merged[field]; }
                 else if (value !== undefined) { merged[field] = value; }
             }
+            const groupChanged = !!existing && (existing.metadata.groupId ?? '') !== (merged.groupId ?? '');
+            if (groupChanged && supplied.order === undefined) { delete merged.order; }
             const validated = metadata(merged);
             if (validated.groupId && !loaded.groups.some(item => item.id === validated.groupId)) { throw new Error('Project metadata references a missing group'); }
-            const hasOrder = supplied.order !== undefined;
-            if (hasOrder && supplied.order !== null && (typeof supplied.order !== 'number' || !Number.isFinite(supplied.order) || supplied.order < 0)) {
-                throw new Error('Display order must be a finite nonnegative number.');
-            }
-            const hasSharedPatch = Object.entries(supplied).some(([field, value]) => field !== 'order' && value !== undefined);
-            const writes = (hasSharedPatch || !hasOrder) && (!existing || JSON.stringify(existing.metadata) !== JSON.stringify(validated)
+            const hasOrder = supplied.order !== undefined || groupChanged;
+            const writes = (!existing || JSON.stringify(existing.metadata) !== JSON.stringify(validated)
                 || JSON.stringify(existing.identity) !== JSON.stringify(normalizedIdentity))
                 ? this.replacementWrites(loaded, key, { version: 2, identity: normalizedIdentity, metadata: validated }) : [];
             if (writes.length && normalizedIdentity.kind !== 'feature') {
@@ -768,17 +765,16 @@ export class ProjectLibraryStore {
             }
             const display = this.displayOrder(); const section = this.entitySection(normalizedIdentity);
             const before = display.capture(this.rootPath, section);
-            if (hasOrder) {
-                const initial = [...loaded.records].filter(([, value]) => this.entitySection(value.identity) === section
-                    && (value.metadata.groupId ?? '') === (validated.groupId ?? ''))
-                    .map(([memberKey, value]) => ({ key: memberKey, order: display.rank(this.rootPath, section, validated.groupId ?? '', memberKey, value.metadata.order) ?? null }));
-                await display.set(this.rootPath, section, validated.groupId ?? '', key, supplied.order as number | null, initial);
+            const localGroup = validated.groupId ?? '';
+            const clearLegacyOrder = hasOrder && before && Object.hasOwn(before[localGroup] ?? {}, key);
+            if (clearLegacyOrder) {
+                await display.set(this.rootPath, section, localGroup, key, null);
             }
             try { await this.commit(loaded, writes); }
-            catch (error) { if (hasOrder) { await display.restore(this.rootPath, section, before); } throw error; }
+            catch (error) { if (clearLegacyOrder) { await display.restore(this.rootPath, section, before); } throw error; }
         });
     }
-    /** Shared membership changes one record; all display positions are personal workspace state. */
+    /** Item order and membership are shared metadata. Group display order stays local. */
     moveEntity(section: ProjectSection, identity: ProjectEntityIdentity, groupId: string, beforeKey: string | undefined,
         expectedSource: readonly ProjectEntityOrderState[], expectedDestination: readonly ProjectEntityOrderState[]): Promise<ProjectLibrarySnapshot> {
         return this.serial(async () => {
@@ -818,7 +814,7 @@ export class ProjectLibraryStore {
                 const memberMap = new Map(members);
                 for (const value of expected) {
                     const document = value && memberMap.get(value.key);
-                    if (!document || value.order !== (this.displayOrder().rank(this.rootPath, section, owner, value.key, document.metadata.order) ?? null)) {
+                    if (!document || value.order !== (this.displayedMetadata(value.key, document).order ?? null)) {
                         throw new Error('The group contents changed. Refresh the panel and try again.');
                     }
                 }
@@ -830,16 +826,22 @@ export class ProjectLibraryStore {
                 throw new Error('The ordering item no longer belongs to its target group.');
             }
             if (beforeKey === key) { return this.snapshot(loaded); }
-            const display = this.displayOrder(); const before = display.capture(this.rootPath, section);
-            await display.move(this.rootPath, section, sourceGroupId, groupId, key, beforeKey, sourceKeys, targetKeys);
             const writes: PendingWrite[] = [];
-            if (sourceGroupId !== groupId) {
-                const updated = { ...source, metadata: { ...source.metadata, groupId } };
-                writes.push(this.recordWrite(loaded, key, updated, loaded.recordPaths.has(key)));
-                loaded.records.set(key, updated);
-            }
-            try { await this.commit(loaded, writes, false); }
-            catch (error) { await display.restore(this.rootPath, section, before); throw error; }
+            const destination = targetKeys.filter(member => member !== key);
+            destination.splice(beforeKey === undefined ? destination.length : destination.indexOf(beforeKey), 0, key);
+            const updateOrder = (members: readonly string[], owner: string) => {
+                for (const [index, member] of members.entries()) {
+                    const order = index + 1;
+                    const record = loaded.records.get(member)!;
+                    if (record.metadata.order === order && (record.metadata.groupId ?? '') === owner) { continue; }
+                    const updated = { ...record, metadata: { ...record.metadata, order, ...(member === key ? { groupId: owner } : {}) } };
+                    writes.push(this.recordWrite(loaded, member, updated, loaded.recordPaths.has(member)));
+                    loaded.records.set(member, updated);
+                }
+            };
+            if (sourceGroupId !== groupId) { updateOrder(sourceKeys.filter(member => member !== key), sourceGroupId); }
+            updateOrder(destination, groupId);
+            await this.commit(loaded, writes, false);
             return this.snapshot(loaded);
         });
     }

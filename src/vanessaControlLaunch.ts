@@ -31,7 +31,12 @@ export function managedVanessaCommandParts(parts: readonly string[], port: numbe
         ...(parts.includes('UseEditor') ? [] : ['UseEditor']), 'DisableFirstRunHelper', 'runMcp', `mcpPort=${port}`];
 }
 
-/** .45 registers MCP libraries before VanessaExt may have connected successfully. */
+/** Load VanessaExt during startup, and use native file search until it has connected. */
 export function withVanessaMcpStartupCompatibility(value: JsonValue): JsonValue {
-    return applyAdditionalVanessaParameters(value, [{ key: 'ПоискФайловСПомощьюКомпонентыVanessaExt', value: 'false', valueKind: 'boolean', overrideExisting: true }]).value;
+    return applyAdditionalVanessaParameters(value, [
+        // A fresh service infobase has VanessaExt disabled. A later MCP settings
+        // import can change the flag but cannot connect the component in that session.
+        { key: 'ИспользоватьКомпонентуVanessaExt', value: 'true', valueKind: 'boolean', overrideExisting: false },
+        { key: 'ПоискФайловСПомощьюКомпонентыVanessaExt', value: 'false', valueKind: 'boolean', overrideExisting: true }
+    ]).value;
 }

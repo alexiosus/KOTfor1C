@@ -804,6 +804,26 @@ test('Feature diagnostics reuse project definitions for unknown steps', async ()
     assert.ok(diagnostics.some(item => item.code === 'kotTestToolkit.unknownStep'));
 });
 
+test('compiled SPPR calls to a main scenario are recognized while unknown calls still receive diagnostics', async t => {
+    const target = localFileUri('/repo/start/meta.yaml');
+    const scenarios = buildScenarioCatalog([{ name: 'I_start_my_first_launch_templates', yamlFileUri: vscode.Uri.parse(target) as any,
+        relativePath: 'start', hasTestSettings: true }]);
+    const subscribe = () => ({ dispose() {} });
+    const resolver = new ProjectDefinitionResolver({
+        local: { getSnapshot: () => null, ensureReady: async () => { throw new Error('No local definitions'); }, onDidChangeSnapshot: subscribe },
+        scenarios: { getScenarioCatalog: () => scenarios, ensureFreshScenarioCatalog: async () => scenarios, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => resolver.dispose());
+    const { provider, published } = createProvider(resolver);
+    const doc = featureDocumentWithLine('*And I_start_my_first_launch_templates\n*And nonexistent scenario\nAnd I_start_my_first_launch_templates');
+    await provider.validateDocument(doc, { ...fullValidation, includeStepSuggestions: false });
+    const diagnostics = published.get(doc.uri.toString()) ?? [];
+    assert.deepEqual(Array.from(diagnostics, item => [item.code, item.range.start.line]), [
+        ['kotTestToolkit.unknownStep', 4], ['kotTestToolkit.unknownStep', 5]
+    ]);
+});
+
 test('probable missing step quotes use the missing-quotes diagnostic code', async () => {
     const candidate = {
         ...definition('builtInStep'),

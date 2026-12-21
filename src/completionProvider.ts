@@ -17,7 +17,8 @@ import {
     buildCallableDefinitionText,
     buildProjectDefinitionInsertion,
     buildProjectDefinitionSnippetData,
-    buildYamlLoopSnippet
+    buildYamlLoopSnippet,
+    preserveTypedStepArguments
 } from './projectDefinitionSnippet';
 import { conditionalBranchContext, getGherkinInsertionContext } from './gherkinInsertionContext';
 
@@ -144,6 +145,7 @@ export interface SavedVariableDefinition {
     name: string;
     value: string;
     source: VariableCompletionSource;
+    runtime?: boolean;
 }
 
 export interface VariableReferenceToken {
@@ -576,7 +578,8 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
 
     constructor(
         context: vscode.ExtensionContext,
-        private readonly definitionResolver: ProjectDefinitionResolver
+        private readonly definitionResolver: ProjectDefinitionResolver,
+        private readonly readRuntimeVariables?: (token: vscode.CancellationToken) => Promise<readonly import('./vanessaControlVariables').VanessaRuntimeVariable[]>
     ) {
         this.context = context;
         this.context.subscriptions.push(
@@ -686,7 +689,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                     ? 'User Step (1C)'
                     : definition.kind === 'exportScenario'
                         ? 'Export Scenario (1C)'
-                        : 'Nested Scenario (1C)';
+                        : definition.id.startsWith('mainScenario:') ? 'Main Scenario (1C)' : 'Nested Scenario (1C)';
             item.detail = `${kindLabel} - ${language === 'ru' ? 'Russian' : 'English'} · ${definition.sourceLabel}`;
             item.insertText = snippet.hasPlaceholders
                 ? new vscode.SnippetString(snippet.snippetText)
@@ -775,7 +778,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
 
         const variableReferenceContext = this.getVariableReferenceContext(linePrefix);
         if (variableReferenceContext) {
-            return await this.buildSavedVariableCompletionList(document, position, variableReferenceContext);
+            return await this.buildSavedVariableCompletionList(document, position, variableReferenceContext, token);
         }
 
         const scenarioBracketParameterContext = !isFeatureDocument
@@ -813,7 +816,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
         const completionList = new vscode.CompletionList();
         completionList.items.push(...this.buildControlFlowCompletions(document, position, insertionContext, compiler));
         if (/^\s*#/u.test(linePrefix)) { return completionList; }
-        const resolvedCatalog = await this.definitionResolver.getView(document.uri);
+        const resolvedCatalog = await this.definitionResolver.getView(document.uri, { includeMainScenarios: !!compiler });
         if (!isFeatureDocument && body && bodyIndex >= 0) {
             const bindingCompletions = this.buildCompilerParameterCompletions(document, position, body.lines, bodyIndex, resolvedCatalog);
             if (bindingCompletions) { return bindingCompletions; }
@@ -845,6 +848,8 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
         const userTextAfterKeyword = linePrefix.substring(gherkinPrefixInLine.length);
         const rawTextToMatch = keywordInLine ? userTextAfterKeyword : userTextAfterIndentation;
         const textToMatchAgainst = rawTextToMatch.replace(/^\*\s*/, '');
+        const typedStep = linePrefix.slice(indentation.length);
+        const hasTypedArguments = /"[^"]*"|'[^']*'|\[[\p{L}\p{N}_-]+\]|(?:^|\s)[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?=\s|$)/u.test(typedStep);
         const scenarioLanguage = getScenarioLanguageForDocument(document);
         const scenarioCallKeyword = getScenarioCallKeyword(scenarioLanguage);
         const semanticQuery = this.extractSemanticStepQuery(textToMatchAgainst);
@@ -889,7 +894,11 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             // Если не ввел, сопоставляем весь введенный текст после отступа с текстом шага после его ключевого слова.
             const itemTextForMatching = itemTextAfterKeywordInItem;
 
-            const matchResult = this.fuzzyMatch(itemTextForMatching, textToMatchAgainst);
+            const preservesArguments = hasTypedArguments && baseItem.insertText instanceof vscode.SnippetString
+                && preserveTypedStepArguments(baseItem.insertText.value, typedStep) !== undefined;
+            const literalPrefix = typeof baseItem.insertText === 'string' && itemTextForMatching.toLocaleLowerCase().startsWith(textToMatchAgainst.toLocaleLowerCase());
+            if (hasTypedArguments && ((!preservesArguments && !literalPrefix) || lineText.slice(position.character).trim())) { return; }
+            const matchResult = preservesArguments ? { matched: true, score: 1 } : this.fuzzyMatch(itemTextForMatching, textToMatchAgainst);
             if (matchResult.matched) {
                 const completionText = isCallableScenario
                     ? buildCallableDefinitionText(itemFullText, typedKeywordInLine, scenarioCallKeyword)
@@ -934,6 +943,13 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                                 !isFeatureDocument
                             )
                             : this.cloneCompletionInsertText(baseItem.insertText, itemFullText);
+                if (preservesArguments) {
+                    if (!(completionItem.insertText instanceof vscode.SnippetString)) { return; }
+                    const preserved = preserveTypedStepArguments(completionItem.insertText.value, typedStep);
+                    if (preserved === undefined) { return; }
+                    completionItem.insertText = new vscode.SnippetString(preserved);
+                    completionItem.filterText = typedStep;
+                }
                 if (completionItem.insertText instanceof vscode.SnippetString) {
                     completionItem.command = {
                         title: vscode.l10n.t('Suggest'),
@@ -1887,17 +1903,26 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
     private async buildSavedVariableCompletionList(
         document: vscode.TextDocument,
         position: vscode.Position,
-        context: VariableReferenceContext
+        context: VariableReferenceContext,
+        token?: vscode.CancellationToken
     ): Promise<vscode.CompletionList> {
         const completionList = new vscode.CompletionList<vscode.CompletionItem>([], false);
         const scenarioLocalVariables = this.collectScenarioVariableDefinitionsBeforeLine(document, position.line, 'saved');
         const scenarioGlobalVariables = this.collectScenarioVariableDefinitionsBeforeLine(document, position.line, 'global');
-        const managerGlobalVariables = await this.collectGlobalVariableDefinitions();
-        const globalVariables = this.mergeVariableDefinitions(scenarioGlobalVariables, managerGlobalVariables);
+        const [managerGlobalVariables, runtimeRows] = await Promise.all([
+            this.collectGlobalVariableDefinitions(),
+            token && this.readRuntimeVariables ? this.readRuntimeVariables(token).catch(() => []) : []
+        ]);
+        if (token?.isCancellationRequested) { return completionList; }
+        const runtimeVariables: SavedVariableDefinition[] = runtimeRows.map(row => ({
+            name: row.name, value: row.representation, source: row.scope === 'global' ? 'global' : 'saved', runtime: true
+        }));
+        const globalVariables = this.mergeVariableDefinitions(runtimeVariables.filter(row => row.source === 'global'),
+            this.mergeVariableDefinitions(scenarioGlobalVariables, managerGlobalVariables));
         const allVariables = context.mode === 'globalOnly'
             ? globalVariables
             : this.mergeVariableDefinitions(
-                this.mergeVariableDefinitions(scenarioLocalVariables, scenarioGlobalVariables),
+                this.mergeVariableDefinitions(runtimeVariables.filter(row => row.source === 'saved'), scenarioLocalVariables),
                 globalVariables
             );
 
@@ -1923,9 +1948,10 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             const variableName = variable.name;
             const variableReference = buildVariableReferenceText(variableName, variable.source);
             const completionItem = new vscode.CompletionItem(variableName, vscode.CompletionItemKind.Variable);
-            const displayValue = formatVariableValueForDisplay(variable.value, variable.source);
+            const displayValue = variable.runtime ? variable.value : formatVariableValueForDisplay(variable.value, variable.source);
             const preview = buildVariableValuePreview(displayValue);
-            completionItem.detail = variable.source === 'global'
+            completionItem.detail = variable.runtime ? vscode.l10n.t('Current Vanessa context')
+                : variable.source === 'global'
                 ? vscode.l10n.t('Global variable')
                 : vscode.l10n.t('Saved variable');
             completionItem.insertText = variableReference;

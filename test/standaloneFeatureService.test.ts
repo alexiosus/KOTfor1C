@@ -89,8 +89,8 @@ test('standalone personal group order survives rename and shared content drag ke
     assert.ok(walked.every(directory => ['metadata', 'groups', 'history'].some(name => directory === path.join(h.root(), '.kot', name))), walked.join('\n'));
     assert.deepEqual(service.getSnapshot().features.map(feature => feature.id), [featureUri(b).href, featureUri(a).href]);
     const metadata = await new projectLibraryStore.ProjectLibraryStore(h.root()).read();
-    assert.equal(metadata.metadata['feature:b.feature'].order, 0);
-    assert.equal(metadata.metadata['feature:a.feature'].order, 1);
+    assert.equal(metadata.metadata['feature:b.feature'].order, 1);
+    assert.equal(metadata.metadata['feature:a.feature'].order, 2);
     await assert.rejects(service.moveFeature(featureUri(a).href, second.id, undefined, { projectRoot: h.root(), revision: snapshot.revision }), /changed/u);
     await assert.rejects(service.moveFeature(featureUri(a).href, second.id, undefined, { projectRoot: '/foreign', revision: service.getSnapshot().revision }), /another project/u);
 });
@@ -129,7 +129,7 @@ test('standalone drag creates adjacent placement for a feature discovered after 
     await service.moveFeature(featureUri(added).href, group.id, undefined, { projectRoot: h.root(), revision: snapshot.revision });
     const shared = await new projectLibraryStore.ProjectLibraryStore(h.root()).read();
     assert.equal(shared.metadata['feature:new.feature'].groupId, group.id);
-    assert.equal(shared.metadata['feature:new.feature'].order, 0);
+    assert.equal(shared.metadata['feature:new.feature'].order, 1);
     assert.match(await fs.readFile(`${added}.kot.yml`, 'utf8'), /groupId:/u);
 });
 
@@ -290,6 +290,7 @@ test('discovers independent features with URI identity and excludes compiled and
     assert.notEqual(russian?.id, english?.id);
     assert.equal(russian?.id, russian?.uri);
     assert.ok(snapshot.features.every(feature => feature.groupId === ''));
+    assert.deepEqual(snapshot.features.map(feature => feature.order), [1, 2, 3]);
 
     service.setCompiledFeaturePaths([featureUri(first).toString()]);
     assert.deepEqual((await service.ensureReady()).features.map(feature => feature.relativePath), ['mixed.feature', 'two/login.feature', 'generated.feature']);
@@ -314,13 +315,13 @@ test('persists empty groups and file moves and order without rewriting test file
     const snapshot = await restart.ensureReady();
     assert.deepEqual(snapshot.groups, [{ id: group.id, name: 'Checkout' }, { id: empty.id, name: 'Empty' }]);
     assert.deepEqual(snapshot.features.map(feature => [feature.id, feature.groupId, feature.order]), [
-        [c, group.id, 0], [a, group.id, 1], [b, group.id, 2]
+        [c, group.id, 1], [a, group.id, 2], [b, group.id, 3]
     ]);
     assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file, 'utf8'))), contents);
     await restart.deleteGroup(group.id);
     const deleted = await restart.refresh();
     assert.deepEqual(deleted.groups, [{ id: empty.id, name: 'Empty' }]);
-    assert.deepEqual(deleted.features.map(feature => [feature.id, feature.groupId]), [[c, ''], [a, ''], [b, '']]);
+    assert.deepEqual(deleted.features.map(feature => [feature.id, feature.groupId, feature.order]), [[c, '', 1], [a, '', 2], [b, '', 3]]);
 });
 
 test('keeps organization through temporary file loss and validates move targets', async t => {
@@ -619,7 +620,7 @@ test('shares portable groups and ordering across cloned roots while keeping laun
     const snapshot = await clone.createService().ensureReady();
     assert.deepEqual(snapshot.groups, [{ id: empty.id, name: 'Empty shared group' }, { id: group.id, name: 'Shared smoke' }]);
     assert.deepEqual(snapshot.features.map(feature => [feature.relativePath, feature.groupId, feature.order]), [
-        ['a.feature', group.id, 0], ['b.feature', group.id, 1]
+        ['b.feature', group.id, 1], ['a.feature', group.id, 2]
     ]);
     assert.ok(snapshot.features.every(feature => feature.jsonPath === undefined));
     const shared = await new projectLibraryStore.ProjectLibraryStore(source.root()).read();
@@ -731,7 +732,7 @@ test('moving between independent project groups with the same name uses the dest
     const secondAfter = await secondStore.read();
     assert.deepEqual(secondAfter.groups, [{ ...secondGroup }]);
     assert.deepEqual(secondAfter.metadata[projectLibraryStore.projectEntityKey(secondIdentity)], {
-        groupId: secondGroup.id, order: 0, description: 'Second project'
+        groupId: secondGroup.id, order: 1, description: 'Second project'
     });
     assert.deepEqual((await firstStore.read()).metadata, firstBefore.metadata);
     assert.equal(service.find(featureUri(firstFile).toString())?.groupId, firstGroup.id);

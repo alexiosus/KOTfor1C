@@ -13,6 +13,8 @@ import {
     type ProjectDefinition
 } from '../src/projectDefinition';
 import { resolveProjectInvocation } from '../src/projectDefinitionMatcher';
+import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { buildScenarioCatalog } from '../src/scenarioCatalog';
 import * as compilerSyntax from '../src/scenarioCompilerSyntax';
 import { findExportScenarioBuildCallers } from '../src/scenarioBuildDependencies';
 
@@ -255,7 +257,8 @@ function createService(
     fileSystem: VirtualFileSystem,
     roots: readonly { path: string; extensions: readonly string[] }[],
     openDocuments: readonly unknown[] = [],
-    readConcurrency = 2
+    readConcurrency = 2,
+    resolver: object = resolverFor(definitions)
 ) {
     const exports = loadReferencesModule();
     const Service = exports.ProjectDefinitionReferenceService as new (options: object) => {
@@ -263,7 +266,7 @@ function createService(
         findReferencesForDefinitions: (...args: any[]) => Promise<ReadonlyMap<string, Array<{ uri: ReturnType<typeof uri>; range: Range }>>>;
     };
     return new Service({
-        resolver: resolverFor(definitions),
+        resolver,
         loadSearchRoots: async () => roots,
         fileSystem: {
             realpath: (value: string) => fileSystem.realpath(virtualFilePath(value)),
@@ -279,6 +282,48 @@ function createService(
 }
 
 const noCancellation = { isCancellationRequested: false };
+
+test('main scenario references include source calls and compiler expansions and refresh after a rename', async t => {
+    const metadata = localFileUri('/scenario/called/meta.yaml');
+    const script = localFileUri('/scenario/called/scen.feature');
+    const caller = localFileUri('/scenario/caller/scen.feature');
+    const compiled = localFileUri('/scenario/compiled.feature');
+    const name = 'I_start_my_first_launch_templates';
+    const callee = { name, yamlFileUri: uri(metadata) as any, relativePath: 'called', hasTestSettings: true };
+    const callers = [
+        { name: '0084_Monkey_tests', yamlFileUri: uri(localFileUri('/scenario/caller/meta.yaml')) as any, relativePath: 'caller', hasTestSettings: true },
+        { name: 'Legacy caller', yamlFileUri: uri(localFileUri('/scenario/legacy/scen.yaml')) as any, relativePath: 'legacy', hasTestSettings: true }
+    ];
+    let catalog = buildScenarioCatalog([callee, ...callers]);
+    const subscribe = () => ({ dispose() {} });
+    const resolver = new ProjectDefinitionResolver({
+        local: { getSnapshot: () => null, ensureReady: async () => { throw new Error('No local definitions'); }, onDidChangeSnapshot: subscribe },
+        scenarios: { getScenarioCatalog: () => catalog, ensureFreshScenarioCatalog: async () => catalog, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => resolver.dispose());
+    const files = new VirtualFileSystem({
+        '/scenario/caller/scen.feature': { text: `#language: en\nAnd ${name}\n# And ${name}` },
+        '/scenario/legacy/scen.yaml': { text: `ТекстСценария: |\n    And ${name}` },
+        '/scenario/compiled.feature': { text: `Feature: Test\nScenario: Test\n    *And ${name}` },
+        '/scenario/ordinary.feature': { text: `Feature: Test\nScenario: Test\n    And ${name}` }
+    });
+    const service = createService([], files, [{ path: '/scenario', extensions: ['.yaml', '.feature'] }], [], 2, resolver);
+    const exports = loadReferencesModule(new Map([[script, metadata]]));
+    const current = exports.resolveProjectDefinitionIdsForDocument as (...args: any[]) => Promise<string[]>;
+    const atPosition = exports.resolveProjectDefinitionIdsAtPosition as (...args: any[]) => Promise<string[]>;
+    const id = `mainScenario:${metadata}`;
+    assert.deepEqual(Array.from(await current({ uri: uri(script) }, resolver, noCancellation)), [id]);
+    for (const [source, invocation] of [[caller, `And ${name}`], [compiled, `    *And ${name}`]]) {
+        const document = { uri: uri(source), lineAt: () => ({ text: invocation }) };
+        assert.deepEqual(Array.from(await atPosition(document, new Position(1, 6), resolver, noCancellation)), [id]);
+    }
+    const references = await service.findReferences(id, undefined, { includeDeclaration: false }, noCancellation);
+    assert.deepEqual(Array.from(references, item => item.uri.toString()), [caller, compiled, localFileUri('/scenario/legacy/scen.yaml')]);
+    assert.deepEqual(Array.from(references, item => item.range.start.line), [1, 2, 1]);
+    catalog = buildScenarioCatalog([{ ...callee, name: 'Renamed' }, ...callers]);
+    assert.equal((await service.findReferences(id, undefined, { includeDeclaration: false }, noCancellation)).length, 0);
+});
 
 test('strict reference searches reject inaccessible roots, directories and caller files', async () => {
     for (const failedMethod of ['realpath', 'readDirectory', 'readFile'] as const) {

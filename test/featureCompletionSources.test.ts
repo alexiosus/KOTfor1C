@@ -6,7 +6,8 @@ import test from 'node:test';
 import vm from 'node:vm';
 import type * as vscode from 'vscode';
 import type { DriveCompletionProvider } from '../src/completionProvider';
-import type { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { buildScenarioCatalog } from '../src/scenarioCatalog';
 import { createProjectDefinitionView, isUserStepAvailable, type ProjectDefinition } from '../src/projectDefinition';
 import * as blockKeywordParser from '../src/blockKeywordParser';
 import * as gherkinDefinitionKeywords from '../src/gherkinDefinitionKeywords';
@@ -94,7 +95,8 @@ const completionModule = loadModule('completionProvider.ts', {
     './scenarioCompilerSyntax': scenarioCompilerSyntax
 });
 const Provider = completionModule.DriveCompletionProvider as new (
-    context: vscode.ExtensionContext, resolver: ProjectDefinitionResolver
+    context: vscode.ExtensionContext, resolver: ProjectDefinitionResolver,
+    runtime?: (token: vscode.CancellationToken) => Promise<readonly import('../src/vanessaControlVariables').VanessaRuntimeVariable[]>
 ) => DriveCompletionProvider;
 
 function definitions(language: 'ru' | 'en'): ProjectDefinition[] {
@@ -121,12 +123,13 @@ function definitions(language: 'ru' | 'en'): ProjectDefinition[] {
     }));
 }
 
-function createProvider(language: 'ru' | 'en', additional: ProjectDefinition[] = []): DriveCompletionProvider {
+function createProvider(language: 'ru' | 'en', additional: ProjectDefinition[] = [],
+    runtime?: (token: vscode.CancellationToken) => Promise<readonly import('../src/vanessaControlVariables').VanessaRuntimeVariable[]>): DriveCompletionProvider {
     const view = createProjectDefinitionView('shared-view', [...definitions(language), ...additional]);
     return new Provider({ subscriptions: [] } as unknown as vscode.ExtensionContext, {
         getView: async () => view,
         onDidChangeView: () => ({ dispose: () => undefined })
-    } as unknown as ProjectDefinitionResolver);
+    } as unknown as ProjectDefinitionResolver, runtime);
 }
 
 test('completion excludes user steps without a current build, including semantic search entries', () => {
@@ -514,6 +517,44 @@ function argumentTarget(text: string, kind: 'feature' | 'yaml' = 'feature') {
     const source = withScenarioText('en', kind, line);
     return { source, position: { line: source.lineCount - 1, character: character + 4 } as vscode.Position };
 }
+
+test('step completion preserves a filled argument and suggests the remaining arguments', async () => {
+    const template = 'And I enter "%1 Value" into field "%2 Field"';
+    const provider = createProvider('en', [{ id: 'input', kind: 'builtInStep', template, normalizedTemplate: template,
+        language: 'en', sourceLabel: 'Catalog', parameters: [] }]);
+    for (const kind of ['feature', 'yaml'] as const) {
+        for (const [input, expected] of [
+            ['"Customer $Name$"', '"Customer \\$Name\\$"'],
+            ["'Text with \"quotes\"'", "'Text with \"quotes\"'"],
+            ['12', '12'],
+            ['[Customer]', '[Customer]']
+        ]) {
+            const target = argumentTarget(`And I enter ${input} into f|`, kind);
+            const items = await complete(provider, target.source, target.position);
+            const item = items.find(candidate => typeof candidate.label === 'string' && candidate.label.includes('I enter'));
+            assert.ok(item, input);
+            assert.equal((item.insertText as SnippetString).value, 'And I enter ' + expected + ' into field "${2}"');
+        }
+    }
+});
+
+test('variable completion includes the connected Vanessa context and respects the dollar scope', async () => {
+    let reads = 0;
+    const provider = createProvider('en', [], async () => {
+        reads++;
+        return [{ scope: 'local', name: 'Current', representation: 'local' },
+            { scope: 'global', name: 'Current', representation: 'global' }];
+    });
+    const local = argumentTarget('And I enter "$Cur|"');
+    const both = await complete(provider, local.source, local.position);
+    assert.deepEqual(Array.from(both, item => item.insertText), ['$Current$', '$$Current$$']);
+    const global = argumentTarget('And I enter "$$Cur|"');
+    const onlyGlobal = await complete(provider, global.source, global.position);
+    assert.deepEqual(Array.from(onlyGlobal, item => item.insertText), ['$$Current$$']);
+    const step = argumentTarget('And shared|');
+    await complete(provider, step.source, step.position);
+    assert.equal(reads, 2);
+});
 const formSnapshot = { snapshot: { form: { title: 'Primary chart of accounts' }, elements: [
     { path: 'Description', name: 'Description', title: 'Description', kind: 'InputField', valuePreview: 'Revenue', children: [] },
     { path: 'Unrelated', name: 'Unrelated', title: 'Unrelated', kind: 'InputField', valuePreview: 'Irrelevant', children: [] },
@@ -654,6 +695,41 @@ test('native SPPR fragments offer compiler scenarios, exports and Vanessa steps 
     const items = await complete(createProvider('en'), target);
     assert.ok(items.some(item => String(typeof item.label === 'string' ? item.label : item.label.label).includes('YAML scenario')));
     assert.ok(items.some(item => item.detail?.includes('built'))); assert.ok(items.some(item => item.detail?.includes('export')));
+});
+
+test('SPPR completion offers main scenarios with parameter snippets and return names only in compiler sources', async t => {
+    const name = 'I_start_my_first_launch_templates';
+    const mainUri = { toString: () => 'file:///repo/main/meta.yaml' } as vscode.Uri;
+    const scenarios = buildScenarioCatalog([
+        { name, yamlFileUri: mainUri, relativePath: 'main', hasTestSettings: true, parameters: ['Amount', 'Result'],
+            parameterDefaults: { Amount: '42', Result: '"Result"' } },
+        { name: `${name}_process`, kind: 'process', yamlFileUri: { toString: () => 'file:///repo/process/meta.yaml' } as vscode.Uri,
+            relativePath: 'process', hasTestSettings: true }
+    ]);
+    const subscribe = () => ({ dispose() {} });
+    const resolver = new ProjectDefinitionResolver({
+        local: { getSnapshot: () => null, ensureReady: async () => { throw new Error('No local definitions'); }, onDidChangeSnapshot: subscribe },
+        scenarios: { getScenarioCatalog: () => scenarios, ensureFreshScenarioCatalog: async () => scenarios, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => resolver.dispose());
+    const provider = new Provider({ subscriptions: [] } as unknown as vscode.ExtensionContext, resolver);
+    const mainItems = (items: readonly vscode.CompletionItem[]) => items.filter(item => item.detail?.startsWith('Main Scenario (1C)'));
+    for (const query of ['And I_start_my_first', 'And !launch templates']) {
+        const target = withScenarioText('en', 'yaml', `    ${query}`);
+        const native = { ...target, fileName: '/repo/scen.feature', uri: { fsPath: '/repo/scen.feature', toString: () => 'file:///repo/scen.feature' },
+            getText: () => query, lineCount: 1, lineAt: () => ({ text: query }) } as unknown as vscode.TextDocument;
+        for (const source of [target, native]) {
+            const items = mainItems(await complete(provider, source));
+            assert.equal(items.length, 1, query);
+            assert.match((items[0].insertText as SnippetString).value, /^And I_start_my_first_launch_templates\n    Amount = \$\{1:42\}\n    Result = \$\{2:"Result"\}$/u);
+        }
+        for (const kind of ['feature', 'export'] as const) {
+            assert.equal(mainItems(await complete(provider, withScenarioText('en', kind, `    ${query}`))).length, 0);
+        }
+    }
+    const returned = await complete(provider, withScenarioText('en', 'yaml', `    And ${name}\n        Return Res`));
+    assert.deepEqual(Array.from(returned, item => item.label), ['Result']);
 });
 
 

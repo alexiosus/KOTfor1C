@@ -2387,6 +2387,7 @@ export async function exportInfobaseToDtInteractive(
     );
 
     if (deleting.length && !(await fs.promises.stat(targetDtPath)).size) { throw new Error(t('DT backup is empty.')); }
+    if (!deleting.length) { void kotUi.showInformationMessage(t('Infobase exported to DT: {0}', targetDtPath)); }
     return targetDtPath;
 }
 
@@ -2455,6 +2456,7 @@ export async function exportInfobaseConfigurationToCfInteractive(
         }
     );
 
+    void kotUi.showInformationMessage(t('Configuration saved to CF: {0}', targetCfPath));
     return targetCfPath;
 }
 
@@ -2644,6 +2646,7 @@ export async function restoreInfobaseFromDtInteractive(
         addRoles: infobase.roles,
         stateHint: 'ready'
     });
+    void kotUi.showInformationMessage(t('Infobase restored from DT: {0}', infobase.displayName));
 }
 
 export async function updateInfobaseConfigurationInteractive(
@@ -2800,6 +2803,7 @@ export async function updateInfobaseConfigurationInteractive(
         addRoles: infobase.roles,
         stateHint: 'ready'
     });
+    void kotUi.showInformationMessage(t('Infobase configuration updated: {0}', infobase.displayName));
 }
 
 export async function renameInfobaseInteractive(

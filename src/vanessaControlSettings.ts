@@ -15,6 +15,14 @@ export interface VanessaSettingsReply {
     readonly dry_run?: boolean;
     readonly reset_keys?: readonly unknown[]; readonly would_apply?: readonly unknown[];
 }
+
+/** Changing this flag through MCP does not execute the native add-in loading handler. */
+export function vanessaExtRestartRequired(items: readonly VanessaSetting[], preview: VanessaSettingsReply): boolean {
+    const aliases = new Set(getVanessaParameterAliases('ИспользоватьКомпонентуVanessaExt').map(key => key.toLowerCase()));
+    return items.some(item => item.requires_restart === true && preview.changed.includes(item.path)
+        && (aliases.has(item.key.toLowerCase()) || aliases.has(item.path.toLowerCase())));
+}
+
 export function parseVanessaSettings(reply: unknown): VanessaSettingsReply {
     const data: unknown = JSON.parse(vanessaFormReplyText(reply));
     if (!data || typeof data !== 'object') { throw new Error('Unconfirmed Vanessa settings response.'); }

@@ -1,5 +1,5 @@
 import { launcherEnabled, registrationConsent } from './infobaseMode';
-import { kotWorkspace, kotWindow, assertKotPath } from './kotInteraction';
+import { kotWorkspace, kotWindow, assertKotPath, hasKotInteraction } from './kotInteraction';
 import { getDriveLaunchModes } from './driveLaunchVariables';
 import { projectFormat } from './projectFormat';
 ﻿import * as vscode from 'vscode';
@@ -7107,7 +7107,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
             ? await this.resolveVanessaDebugClientsForLaunch() : { mode: 'scenario', clients: [] };
         if (!debugClients) { return false; }
         const { resolveSharedStartupPlatform } = await loadSharedStartupPlatform();
-        const selectedPlatform = await resolveSharedStartupPlatform(this.t.bind(this));
+        const selectedPlatform = await resolveSharedStartupPlatform(this.t.bind(this), { interactive: !background && !hasKotInteraction?.() });
         if (!selectedPlatform) {
             return false;
         }
@@ -12609,7 +12609,7 @@ export class PhaseSwitcherProvider implements vscode.WebviewViewProvider {
         }
         const { resolveOneCDesignerExePath } = await loadOneCPlatform();
         const { resolveSharedStartupPlatform } = await loadSharedStartupPlatform();
-        const selectedPlatform = await resolveSharedStartupPlatform(this.t.bind(this));
+        const selectedPlatform = await resolveSharedStartupPlatform(this.t.bind(this), { interactive: !hasKotInteraction?.() });
         if (!selectedPlatform) {
             return 'aborted';
         }

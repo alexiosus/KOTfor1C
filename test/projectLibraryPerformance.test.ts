@@ -61,9 +61,9 @@ test('scanning reuses source snapshots and reordering only reads changed sources
     const count = Number(process.env.KOT_LIBRARY_PERFORMANCE_COUNT || 80); const snapshots = new Map<string, string>(); const infos: any[] = [];
     for (let index = 0; index < count; index++) {
         const file = path.join(root, 'tests/Yaml/Drive/Parent', `test-${index}`, 'scen.yaml'); await fs.mkdir(path.dirname(file), { recursive: true });
-        const source = `ТипФайла: "Сценарий"\nДанныеСценария:\n    UID: "uid-${index}"\nKOTМетаданные:\n    Описание: "Description"\n    PhaseSwitcher:\n        Tab: "Smoke"\n        OrderOnTab: ${index}\nТекстСценария: |\n    And Step\n`;
+        const source = `ТипФайла: "Сценарий"\nДанныеСценария:\n    UID: "uid-${index}"\nKOTМетаданные:\n    Описание: "Description"\n    PhaseSwitcher:\n        Tab: "Smoke"\n        OrderOnTab: ${index + 1}\nТекстСценария: |\n    And Step\n`;
         await fs.writeFile(file, source); snapshots.set(file, source);
-        infos.push({ name: `Test ${index}`, uid: `uid-${index}`, tabName: 'Smoke', order: index, scenarioDescription: 'Description',
+        infos.push({ name: `Test ${index}`, uid: `uid-${index}`, tabName: 'Smoke', order: index + 1, scenarioDescription: 'Description',
             yamlFileUri: { scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href } });
     }
     setProjectSourceCleanupGuard(() => true); t.after(() => setProjectSourceCleanupGuard(() => false));
@@ -92,11 +92,11 @@ test('scanning reuses source snapshots and reordering only reads changed sources
     const identities = infos.map((info, index) => ({ kind: 'scenario' as const, uid: info.uid, relativePath: `tests/Yaml/Drive/Parent/test-${index}/scen.yaml` }));
     const store = new ProjectLibraryStore(root, { sourceIdentities: identities });
     const snapshot = await store.readMetadata(); const group = snapshot.groups[0].id;
-    const expected = identities.map((identity, order) => ({ key: `uid:${identity.uid}`, order }));
+    const expected = identities.map((identity, index) => ({ key: `uid:${identity.uid}`, order: index + 1 }));
     sourceReads = 0; statCalls = 0;
     const moveStarted = performance.now();
     const moved = await store.moveEntity('main', identities[count - 1], group, expected[count - 2].key, expected, expected);
-    assert.equal(moved.metadata[expected[count - 1].key].order, count - 2);
+    assert.equal(moved.metadata[expected[count - 1].key].order, count - 1);
     assert.ok(sourceReads <= 6, `a two-item reorder must not read all ${count} sources, got ${sourceReads}`);
     assert.ok(statCalls <= 3 * count + 150, `shared parent directories must not be checked again for every metadata file, got ${statCalls}`);
     t.diagnostic(`${count} definitions: migration ${migrationMs} ms, clean metadata reload ${metadataMs} ms, reorder ${Math.round(performance.now() - moveStarted)} ms / ${sourceReads} source reads`);

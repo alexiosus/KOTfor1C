@@ -8,9 +8,9 @@ import { awaitVanessaControlReady } from './vanessaControlReadiness';
 import { acquireVanessaControl, withVanessaCommand } from './vanessaControlLease';
 import { VanessaManagedRun, type PreparedVanessaSession, type VanessaManagedRunRequest, type VanessaManagedRunResult, type VanessaManagedRunSettings } from './vanessaControlManagedRun';
 import type { VanessaRuntimeClients } from './vanessaControlClients';
-import { applyRunClients, closeRunClients, planRunClients, readRunClients, verifyRunClients } from './vanessaRunClients';
+import { applyRunClients, assertRunClientPortsAvailable, closeRunClients, planRunClients, readRunClients, VanessaRunClientPortConflictError, verifyRunClients } from './vanessaRunClients';
 import { describeInfobaseConnection } from './oneCInfobaseConnection';
-import { prepareVanessaRunSettings, restoreVanessaRunSettings, vanessaSettingsToRestore, type VanessaSettingRestore, type VanessaSettingRestoreIssue, type VanessaSettingsReply } from './vanessaControlSettings';
+import { prepareVanessaRunSettings, restoreVanessaRunSettings, vanessaExtRestartRequired, vanessaSettingsToRestore, type VanessaSettingRestore, type VanessaSettingRestoreIssue, type VanessaSettingsReply } from './vanessaControlSettings';
 import { VanessaSettingsReport } from './vanessaControlSettingsReport';
 import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport,
     vanessaSettingsFailureMessage, withConfirmedVanessaSettings, withVanessaSettings } from './vanessaControlSettingsImport';
@@ -331,6 +331,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         } finally { launching = false; if (launchCancellation === cancellation) { launchCancellation = undefined; } }
     };
     const start = () => startConfigured(options.launch);
+    const startForAgent = () => startConfigured(options.autoLaunch ?? options.launch);
     const ensureConnected = async (startWhenAbsent = false): Promise<boolean> => {
         const outcome = await autoConnect(true);
         if (outcome === 'attached') { return true; }
@@ -352,13 +353,13 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         const selected = owned.length === 1 ? owned[0] : live.length === 1 ? live[0] : undefined;
         if (selected) { await attach(selected.endpoint); return true; }
         if (live.length) { throw new Error('Several Vanessa managers are available. Select one explicitly with kot_manager before running.'); }
-        return start();
+        return startForAgent();
     };
     const manager = async (action: 'list' | 'connect' | 'start', endpoint?: string) => {
         if (!trusted()) { throw new Error('Trust this workspace before controlling Vanessa.'); }
         if (action === 'list') { return { managers: await agentManagers(), current: session.snapshot.endpoint }; }
         if (session.busy || launching) { throw new Error('Wait for the active Vanessa operation.'); }
-        if (action === 'start') { return { started: await start(), endpoint: session.snapshot.endpoint }; }
+        if (action === 'start') { return { started: await startForAgent(), endpoint: session.snapshot.endpoint }; }
         if (!(await find()).includes(endpoint ?? '')) { throw new Error('Choose an available local endpoint from kot_manager.'); }
         await attach(endpoint!); return { connected: session.snapshot.endpoint };
     };
@@ -412,6 +413,12 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             const selection = await view.select(report(preview), list.items ?? [], current,
                 { settings: hasSettings, globals: globalsPlan?.review }, label, reportColumn);
             if (!selection || !current()) { return { applied: false }; }
+            if (selection.settings && vanessaExtRestartRequired(list.items ?? [], preview)) {
+                const message = vscode.l10n.t('Changing VanessaExt requires restarting Vanessa. Start a new session with the required component setting before applying these test settings.');
+                view.show({ ...report(preview), ok: false, errors: [...preview.errors, message] }, list.items, 'details');
+                void kotUi.showWarningMessage(message);
+                return { applied: false };
+            }
             if (beforeApply) {
                 if (hasSettings && !selection.settings || globalsPlan?.review.changed.length && !selection.globals) {
                     view.show(report(preview), list.items, 'details');
@@ -534,6 +541,10 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         if (!database || !current()) { return cancelled; }
         const control = <T>(work: (clients: VanessaRuntimeClients) => Promise<T>) =>
             withVanessaCommand(session, current, () => session.withTestClientControl(work, current));
+        const clientFailureReason = (error: unknown, fallback: string) => error instanceof VanessaRunClientPortConflictError
+            ? vscode.l10n.t('Port {1} for test client "{0}" is also assigned to connected Vanessa client "{2}". Close that client or choose another port.',
+                error.clientName, error.port, error.profileName)
+            : fallback;
         let reason = vscode.l10n.t('Check the test client names, ports and credentials. KOT cannot safely apply these profiles in the connected Vanessa.');
         let preparingDatabase = false;
         try {
@@ -582,18 +593,27 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             offerRestore = result.offerRestore;
             if (!result.applied) { return preparedTarget ? fallback(settingsError) : cancelled; }
             reason = profileError;
-            await control(api => applyRunClients(api, plan));
-            const verified = async () => current() && await control(async api => verifyRunClients(clients, await api.list()));
+            await control(async api => {
+                assertRunClientPortsAvailable(clients, await api.list());
+                await applyRunClients(api, plan);
+            });
+            const verified = async () => current() && await control(async api => {
+                const profiles = await api.list();
+                assertRunClientPortsAvailable(clients, profiles);
+                return verifyRunClients(clients, profiles);
+            });
             if (!await verified()) { return fallback(profileError); }
             return { applied: true, offerRestore, verify: async () => {
-                if (await verified().catch(() => false)) { return true; }
+                let failure = profileError;
+                try { if (await verified()) { return true; } }
+                catch (error) { failure = clientFailureReason(error, failure); }
                 managed.forgetAcceptedSettings();
-                void kotUi.showWarningMessage(profileError);
+                void kotUi.showWarningMessage(failure);
                 return false;
             } };
         } catch (error) {
             if (preparingDatabase) { throw error; }
-            return fallback(reason);
+            return fallback(clientFailureReason(error, reason));
         }
     };
     const managed = new VanessaManagedRun({ start: startConfigured,

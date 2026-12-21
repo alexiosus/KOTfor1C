@@ -74,6 +74,38 @@ class VanessaConfirmedRunFailureError extends VanessaCommandRejectedError {}
 class VanessaLaunchCancelled extends Error {}
 type RuntimeState = Extract<VanessaControlReply, { kind: 'state' }>;
 type ExecutionSource = { generation: number; filePath: string; text: string; resultMap?: VanessaResultSourceMap };
+type TemporarySettingChange = { key: string; path: string; current: string };
+type ToolReply = Awaited<ReturnType<VanessaControlTransport['callTool']>>;
+const compatibleSyntaxChecks = [
+    { key: 'MCPCheckSpaceBeforeStarInWindowTitle', error: /перед последним символом \* не должно быть пробела|(?:space|whitespace)[^\r\n]*before (?:the )?(?:last|final|trailing) (?:\*|asterisk)/iu },
+    { key: 'MCPCheckEmptyStepGroups', error: /обнаружена пустая группа шагов|пустых групп быть не должно|empty (?:step groups?|groups? of steps)/iu }
+];
+function syntaxReplyText(result: ToolReply): string {
+    return result.content?.filter(block => block.type === 'text').map(block => 'text' in block ? block.text : '').join('\n').replace(/\r\n/gu, '\n') ?? '';
+}
+function isSyntaxRunRejection(result: ToolReply): boolean {
+    return !!result.isError && /^ACTION_FAILED:\s*##\s*(?:Обнаружены ошибки проверки синтаксиса|[^\r\n]*(?:syntax[^\r\n]*errors?|errors?[^\r\n]*syntax))/iu.test(syntaxReplyText(result));
+}
+function isFeatureTreeRejection(error: unknown): boolean {
+    return error instanceof VanessaCommandRejectedError &&
+        /дерево фич не соответствует активной вкладке|дерево фич пустое|feature tree[^\r\n]*(?:active tab|is empty)/iu.test(error.message);
+}
+function syntaxDiagnostic(result: ToolReply): { valid: boolean; message: string } | undefined {
+    let text = syntaxReplyText(result);
+    if (result.isError) { return { valid: false, message: text }; }
+    if (text.startsWith('{')) {
+        try {
+            const envelope = JSON.parse(text);
+            if (typeof envelope?.message === 'string' && typeof envelope.completedAt === 'string') {
+                text = envelope.message.replace(/\r\n/gu, '\n');
+            }
+        } catch { return undefined; }
+    }
+    if (!/^# (?:Проверка синтаксиса Gherkin|Gherkin syntax check|Gherkin syntax validation)\b/iu.test(text)) { return undefined; }
+    const validity = /^- (?:Синтаксис корректен|Syntax (?:is )?(?:valid|correct)): (да|нет|yes|no|true|false)$/imu.exec(text);
+    if (!validity) { return undefined; }
+    return { valid: /^(?:да|yes|true)$/iu.test(validity[1]), message: text };
+}
 function firstExecutionLine(execution: VanessaControlExecution): number {
     return execution.mode === 'runFeature' || execution.mode === 'runScenario' ? 1 : execution.lineNumber;
 }
@@ -289,34 +321,98 @@ export class VanessaControlSession {
         });
     }
 
-    private async retryWindowTitleSyntaxCheck(result: Awaited<ReturnType<VanessaControlTransport['callTool']>>, generation: number,
-        beforeRetry: () => Promise<void>, retry: () => ReturnType<VanessaControlTransport['callTool']>) {
-        if (!result.isError || !this.supportsExactRunLines || !this.value.capabilities?.settingsRead?.supported ||
-            !this.value.capabilities.settingsWrite?.supported || !result.content?.some(block => block.type === 'text' && 'text' in block &&
-                /^ACTION_FAILED:\s*##\s*(?:Обнаружены ошибки проверки синтаксиса|[^\r\n]*(?:syntax[^\r\n]*errors?|errors?[^\r\n]*syntax))/iu.test(block.text) &&
-                /перед последним символом \* не должно быть пробела|(?:space|whitespace)[^\r\n]*before (?:the )?(?:last|final|trailing) (?:\*|asterisk)/iu.test(block.text))) { return result; }
-        await beforeRetry();
-        const key = 'MCPCheckSpaceBeforeStarInWindowTitle';
+    private async disableFeatureSetting(key: string, generation: number, changed: TemporarySettingChange[],
+        assertCurrent: () => Promise<void>): Promise<boolean> {
+        if (!this.supportsExactRunLines || !this.value.capabilities?.settingsRead?.supported ||
+            !this.value.capabilities.settingsWrite?.supported || changed.some(item => item.key === key)) { return false; }
         const settings = this.runtimeSettings(generation);
+        await assertCurrent();
         const baseline = await settings.get(key);
         const original = baseline.item;
-        if (!baseline.ok || !original?.settable || !/^(?:true|да|yes)$/iu.test(original.current)) { return result; }
+        if (!baseline.ok || !original?.settable || original.requires_restart === true || !/^(?:true|да|yes)$/iu.test(original.current)) { return false; }
+        await assertCurrent();
+        changed.push({ key, path: original.path, current: original.current });
         const disabled = await settings.set(key, 'false', baseline.revision, original.current);
-        if (!disabled.ok || disabled.errors.length || !disabled.applied.includes(original.path)) { return result; }
-        try {
-            await beforeRetry();
-            return await retry();
-        } finally {
+        return disabled.ok && !disabled.errors.length && disabled.applied.includes(original.path);
+    }
+
+    private async disableCompatibleSyntaxChecks(message: string, generation: number, changed: TemporarySettingChange[],
+        assertCurrent: () => Promise<void>): Promise<boolean> {
+        let disabledAny = false;
+        for (const { key, error } of compatibleSyntaxChecks) {
+            if (error.test(message) && await this.disableFeatureSetting(key, generation, changed, assertCurrent)) { disabledAny = true; }
+        }
+        return disabledAny;
+    }
+
+    private async restoreTemporaryFeatureSettings(generation: number, changed: TemporarySettingChange[]): Promise<void> {
+        const settings = this.runtimeSettings(generation);
+        for (const original of changed.reverse()) {
             try {
-                const latest = await settings.get(key);
+                const latest = await settings.get(original.key);
                 const current = latest.item;
-                if (latest.ok && current?.path === original.path && /^(?:false|нет|no)$/iu.test(current.current)) {
-                    const restored = await settings.set(key, original.current, latest.revision, current.current);
-                    if (!restored.ok || restored.errors.length) { throw new Error('Unconfirmed setting restoration'); }
+                if (!latest.ok || current?.path !== original.path) { throw new Error('Unconfirmed setting restoration'); }
+                if (/^(?:false|нет|no)$/iu.test(current.current)) {
+                    const restored = await settings.set(original.key, original.current, latest.revision, current.current);
+                    if (!restored.ok || restored.errors.length || !restored.applied.includes(original.path)) { throw new Error('Unconfirmed setting restoration'); }
                 }
             } catch {
-                console.warn('[Vanessa] Could not restore the window-title wildcard check after the run.');
+                console.warn('[Vanessa] Could not restore the feature preparation setting after the run:', original.key);
             }
+        }
+    }
+
+    private async retryCompatibleSyntaxChecks(result: ToolReply, generation: number, changed: TemporarySettingChange[],
+        beforeRetry: () => Promise<void>, retry: () => Promise<ToolReply>): Promise<ToolReply> {
+        while (isSyntaxRunRejection(result) &&
+            await this.disableCompatibleSyntaxChecks(syntaxReplyText(result), generation, changed, beforeRetry)) {
+            await beforeRetry();
+            result = await retry();
+        }
+        return result;
+    }
+
+    private async prepareFeatureTree(filePath: string, generation: number, changed: TemporarySettingChange[],
+        assertCurrent: () => Promise<void>, source?: { filePath: string; text: string }): Promise<void> {
+        if (!this.value.capabilities?.runtimeSyntax.supported) {
+            throw new VanessaCommandRejectedError('Vanessa could not build the feature tree. Reload the feature in Vanessa.');
+        }
+        for (;;) {
+            await assertCurrent();
+            const result = await this.invoke('check_syntax', { filePath }, generation);
+            const diagnostic = syntaxDiagnostic(result);
+            if (!diagnostic) { throw new VanessaCommandRejectedError('Vanessa did not confirm syntax validation.'); }
+            if (diagnostic.valid) {
+                await assertCurrent();
+                const editor = await this.readEditor(generation, source);
+                if (!editor || editor.dirty || !sameVanessaFeaturePath(filePath, editor.featurePath)) { throw new VanessaEditorSourceMismatchError(); }
+                if (editor.scenarioCount === 0) {
+                    throw new VanessaCommandRejectedError('Vanessa could not build the feature tree. Reload the feature in Vanessa.');
+                }
+                return;
+            }
+            if (await this.disableCompatibleSyntaxChecks(diagnostic.message, generation, changed, assertCurrent)) { continue; }
+            const details = diagnostic.message.split(/\n## (?:Найденные проблемы|Found problems|Detected problems)\n/u).at(-1)?.trim() ?? '';
+            if (/в feature файле нет сценариев/iu.test(details)) {
+                throw new VanessaCommandRejectedError('Vanessa не смогла построить дерево фич. Проверка синтаксиса вернула: ' + safeFailureText(details));
+            }
+            if (/no scenarios? (?:in|found in) (?:the )?feature/iu.test(details)) {
+                throw new VanessaCommandRejectedError('Vanessa could not build the feature tree. Syntax validation: ' + safeFailureText(details));
+            }
+            throw new VanessaCommandRejectedError(safeFailureText(details || 'Vanessa could not build the feature tree. Reload the feature in Vanessa.'));
+        }
+    }
+
+    private async selectPreparedStep(filePath: string, lineNumber: number, generation: number, changed: TemporarySettingChange[],
+        assertCurrent: () => Promise<void>, source?: { filePath: string; text: string }, afterReload?: () => Promise<void>): Promise<void> {
+        await assertCurrent();
+        try { await this.invokeChecked('select_step', { lineNumber }, generation); }
+        catch (error) {
+            if (!isFeatureTreeRejection(error) || !this.value.capabilities?.runtimeSyntax.supported) { throw error; }
+            await this.prepareFeatureTree(filePath, generation, changed, assertCurrent, source);
+            await afterReload?.();
+            await assertCurrent();
+            await this.invokeChecked('select_step', { lineNumber }, generation);
         }
     }
 
@@ -720,6 +816,7 @@ export class VanessaControlSession {
         if (withBreakpoints && mode === 'runFeature') { this.require('runAll'); }
         await this.mutate(async generation => {
             const request: RunRequest = { generation, controller: new AbortController(), stopRequested: false, confirmedStop: false };
+            const syntaxChanges: TemporarySettingChange[] = [];
             const assertLaunch = () => {
                 this.checkGeneration(generation);
                 if (request.stopRequested) { throw new VanessaLaunchCancelled(); }
@@ -790,13 +887,16 @@ export class VanessaControlSession {
                         editor = await this.readEditor(generation, source);
                     }
                     if (!editor || !sameVanessaFeaturePath(filePath, editor.featurePath)) { throw new VanessaEditorSourceMismatchError(); }
+                    if (loadForRun && editor.scenarioCount === 0) {
+                        await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source);
+                    }
                     // Vanessa identifies tabs by the literal path. Its own normalized
                     // Windows spelling can differ from VS Code's (for example c: / C:).
                     if (mode === 'oneStep') { stepFilePath = editor.featurePath; }
                     if (mode === 'resume' && editor.lineNumber !== lineNumber) { throw new Error('Vanessa moved away from the confirmed breakpoint. Select a step explicitly.'); }
                     assertLaunch();
                     if (mode === 'runFromLine') {
-                        await this.invokeChecked('select_step', { lineNumber }, generation);
+                        await this.selectPreparedStep(filePath, lineNumber, generation, syntaxChanges, assertSaved, source);
                         assertLaunch();
                         const selected = await this.readEditor(generation, source);
                         if (!selected || selected.dirty || !sameVanessaFeaturePath(filePath, selected.featurePath) || selected.lineNumber !== lineNumber) {
@@ -806,6 +906,13 @@ export class VanessaControlSession {
                 }
                 if (mode === 'resume' && !source) { throw new Error('Continue requires the current saved feature content.'); }
                 let points: readonly number[] = [];
+                let ownedPoints: readonly number[] = [];
+                let selectedRunLine: number | undefined;
+                const restoreRunPoints = async () => {
+                    if (!withBreakpoints) { return; }
+                    points = await this.breakpointSync.restore({ generation, filePath }, points, ownedPoints, this.breakpointPorts(generation, undefined, source));
+                    this.publishBreakpoints(filePath, points, generation);
+                };
                 if (mode === 'resume') {
                     points = await this.breakpointSync.reconcile({ generation, filePath }, undefined, this.breakpointPorts(generation, isCurrent, source));
                     this.publishBreakpoints(filePath, points, generation);
@@ -816,15 +923,19 @@ export class VanessaControlSession {
                     if (!active || !sameVanessaFeaturePath(filePath, active.featurePath)) { await this.invokeChecked('open_feature_file', { filePath }, generation); }
                     const target = { generation, filePath };
                     points = await this.breakpointSync.reconcile(target, undefined, ports);
-                    const owned = this.breakpointSync.ownedLines(target);
+                    ownedPoints = this.breakpointSync.ownedLines(target);
                     assertSource();
-                    await this.invokeChecked('load_features', { path: filePath }, generation);
-                    await this.invokeChecked('open_feature_file', { filePath }, generation);
-                    if (mode === 'runFromLine') { await this.invokeChecked('select_step', { lineNumber }, generation); }
-                    // Reload clears foreign points too. Restore the captured same-file state even
-                    // if the local source tab switched meanwhile; the final guard still blocks execution.
-                    points = await this.breakpointSync.restore(target, points, owned, this.breakpointPorts(generation, undefined, source));
-                    this.publishBreakpoints(filePath, points, generation);
+                    try {
+                        await this.invokeChecked('load_features', { path: filePath }, generation);
+                        await this.invokeChecked('open_feature_file', { filePath }, generation);
+                        const loaded = await this.readEditor(generation, source);
+                        if (loaded?.scenarioCount === 0) { await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source); }
+                        if (mode === 'runFromLine') { await this.selectPreparedStep(filePath, lineNumber, generation, syntaxChanges, assertSaved, source); }
+                    } finally {
+                        // Reload clears foreign points too. Restore the captured same-file state even
+                        // if the local source tab switched meanwhile; the final guard still blocks execution.
+                        await restoreRunPoints();
+                    }
                     const selected = await ports.editor();
                     if (!selected || selected.dirty || !sameVanessaFeaturePath(filePath, selected.featurePath) || mode === 'runFromLine' && selected.lineNumber !== lineNumber) {
                         throw new Error('Vanessa did not select the requested feature step.');
@@ -834,7 +945,7 @@ export class VanessaControlSession {
                     let selection: number | undefined;
                     for (const candidate of scenarioLines) {
                         assertSource();
-                        try { await this.invokeChecked('select_step', { lineNumber: candidate }, generation); }
+                        try { await this.selectPreparedStep(filePath, candidate, generation, syntaxChanges, assertSaved, source, restoreRunPoints); }
                         catch (error) {
                             // Older Vanessa classifies exported calls and some blocks as non-selectable rows.
                             if (error instanceof VanessaCommandRejectedError && /нет шага, который можно выполнить|no (?:executable )?step (?:that can be executed|to execute)/iu.test(error.message)) { continue; }
@@ -844,6 +955,7 @@ export class VanessaControlSession {
                         break;
                     }
                     if (selection === undefined) { throw new VanessaCommandRejectedError('Vanessa needs a selectable step inside this scenario.'); }
+                    selectedRunLine = selection;
                     const editor = await this.readEditor(generation, source);
                     if (!editor || editor.dirty || !sameVanessaFeaturePath(filePath, editor.featurePath) || editor.lineNumber !== selection) {
                         throw new VanessaEditorSourceMismatchError();
@@ -876,12 +988,22 @@ export class VanessaControlSession {
                 try {
                     request.executing = true;
                     result = await this.invoke(tool, args, generation, request.controller.signal);
-                    if (tool === 'run_scenario' && !request.stopRequested && !request.confirmedFailure) {
-                        result = await this.retryWindowTitleSyntaxCheck(result, generation, async () => {
+                    if (tool === 'run_scenario' && mode !== 'resume' && !request.stopRequested && !request.confirmedFailure) {
+                        result = await this.retryCompatibleSyntaxChecks(result, generation, syntaxChanges, async () => {
                             request.executing = false;
                             await assertSaved();
                             assertLaunch();
-                        }, () => {
+                        }, async () => {
+                            if (source && this.value.capabilities?.runtimeSyntax.supported &&
+                                (args.mode === 'selected' || args.mode === 'all' || args.mode === 'fromCurrentStep')) {
+                                await this.prepareFeatureTree(filePath, generation, syntaxChanges, assertSaved, source);
+                                await restoreRunPoints();
+                                const retryLine = selectedRunLine ?? (mode === 'runFromLine' ? lineNumber : undefined);
+                                if (retryLine !== undefined) {
+                                    await this.selectPreparedStep(filePath, retryLine, generation, syntaxChanges, assertSaved, source, restoreRunPoints);
+                                }
+                            }
+                            await assertSaved();
                             assertLaunch();
                             request.executing = true;
                             return this.invoke(tool, args, generation, request.controller.signal);
@@ -1006,7 +1128,12 @@ export class VanessaControlSession {
                         if (this.runRequest === request && stopped !== execution) { this.set({ ...this.value, execution: stopped }); }
                     }
                 } finally {
-                    if (this.runRequest === request) { this.runRequest = undefined; }
+                    try {
+                        request.executing = false;
+                        await this.restoreTemporaryFeatureSettings(generation, syntaxChanges);
+                    } finally {
+                        if (this.runRequest === request) { this.runRequest = undefined; }
+                    }
                 }
             }
         });

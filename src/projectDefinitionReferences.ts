@@ -186,7 +186,7 @@ export class ProjectDefinitionReferenceService {
 
         try {
             const [view, roots] = await Promise.all([
-                this.#options.resolver.getView(resource),
+                this.#options.resolver.getView(resource, { includeMainScenarios: true }),
                 this.#resolveSearchRoots(resource, token, options.failOnScanError)
             ]);
             if (token.isCancellationRequested) {
@@ -488,7 +488,7 @@ export async function resolveProjectDefinitionIdsAtPosition(
     if (token.isCancellationRequested) {
         return [];
     }
-    const view = await resolver.getView(document.uri);
+    const view = await resolver.getView(document.uri, { includeMainScenarios: true });
     if (token.isCancellationRequested) {
         return [];
     }
@@ -523,7 +523,7 @@ export async function resolveProjectDefinitionIdsForDocument(
     if (token.isCancellationRequested) {
         return [];
     }
-    const view = await resolver.getView(document.uri);
+    const view = await resolver.getView(document.uri, { includeMainScenarios: true });
     if (token.isCancellationRequested) {
         return [];
     }

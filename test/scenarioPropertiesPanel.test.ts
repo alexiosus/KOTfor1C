@@ -273,7 +273,7 @@ test('Properties uses KOT Russian for all protocol labels while preserving sourc
     assert.equal(state.labels.save, 'Сохранить тест');
     assert.equal(state.labels.run, 'Запустить тест');
     assert.equal(state.labels.groupId, 'Группа');
-    assert.equal(state.labels.order, 'Порядок отображения (локально)');
+    assert.equal(state.labels.order, 'Порядок отображения');
     assert.equal(state.labels.ungrouped, 'Без группы');
     assert.equal(view.title, 'Свойства теста');
     assert.equal(state.source.model.title, 'Sales');

@@ -125,10 +125,10 @@ test('provider routes local group preference and shared item metadata through se
     await f.provider.reorderProjectLibrary({ type: 'item', section: 'main', projectRoot: f.root, groupId: 'smoke', uri: f.infos[1].yamlFileUri.toString(), beforeId: 'uid:a',
         expectedSource: [{ key: 'uid:a', order: 0 }, { key: 'uid:b', order: 1 }], expectedDestination: [{ key: 'uid:a', order: 0 }, { key: 'uid:b', order: 1 }] });
     const shared = await f.store.read();
-    assert.equal(shared.metadata['uid:b'].order, 0);
-    assert.equal(shared.metadata['uid:a'].order, 1);
+    assert.equal(shared.metadata['uid:b'].order, 1);
+    assert.equal(shared.metadata['uid:a'].order, 2);
     assert.equal(await fsp.readFile(path.join(f.root, 'process.yaml'), 'utf8'), processSource);
-    assert.equal(f.provider.getScenarioCatalog().byUri.get(f.infos[1].yamlFileUri.toString()).order, 0);
+    assert.equal(f.provider.getScenarioCatalog().byUri.get(f.infos[1].yamlFileUri.toString()).order, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(f.refreshOptions)), [{ refreshCache: false }, { refreshCache: false }]);
     assert.equal(f.warnings.length, 0);
 });
@@ -146,7 +146,8 @@ test('provider refuses foreign project, stale, malformed and cross-section drag 
     assert.equal(f.values.size, 0);
     f.setDirty();
     await f.provider.reorderProjectLibrary(base);
-    assert.equal((await f.store.read()).metadata['uid:b'].order, 0, 'local drag works while shared metadata is dirty');
+    assert.equal((await f.store.read()).metadata['uid:b'].order, 1, 'shared drag requires saved metadata');
+    assert.ok(f.warnings.length > 0);
 });
 
 test('legacy group picker includes existing inline groups without creating v3 metadata',async t=>{

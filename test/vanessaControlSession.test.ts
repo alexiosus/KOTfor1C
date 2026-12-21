@@ -370,45 +370,174 @@ test('a whole run keeps the early failure even when the latest scenario passed',
     await session.detach();
 });
 
-test('only the window-mask precheck is retried, and the flag is restored before the next run', async () => {
+for (const [key, settingPath, syntaxError] of [
+    ['MCPCheckSpaceBeforeStarInWindowTitle', 'MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна', 'Перед последним символом * не должно быть пробела.'],
+    ['MCPCheckEmptyStepGroups', 'MCPПроверятьПустыеГруппыШагов', 'Обнаружена пустая группа шагов в тексте сценария. Пустых групп быть не должно.']
+]) {
+    test(`${key} is retried after a syntax rejection and restored before the next run`, async () => {
+        const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+        const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
+        let current = 'true'; let revision = 0; let runs = 0; let modeRequiresMask = true;
+        const writes: string[] = [];
+        const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
+        const wire = fake(async (name, args) => {
+            if (name === 'get_vanessa_automation_state') { return idle; }
+            if (name === 'get_va_settings' || name === 'manage_va_settings') {
+                assert.equal(args.key, key);
+                const write = name === 'manage_va_settings';
+                if (write) {
+                    assert.equal(args.expected_revision, revision); assert.equal(args.expected_current_value, current);
+                    current = String(args.value); writes.push(current); revision++;
+                }
+                return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
+                    applied: write ? [settingPath] : [], item: { path: settingPath, current, settable: true } }));
+            }
+            if (name !== 'run_scenario') { return reply(''); }
+            runs++;
+            if (!modeRequiresMask) { return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nНе найден шаг', true); }
+            return current === 'true' ? reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\n' + syntaxError, true)
+                : reply('Выполнение сценариев закончено. Ошибок нет.');
+        });
+        wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        try {
+            await session.run('runFeature', 'C:\\KOT\\mask.feature', 1);
+            assert.equal(runs, 2);
+            assert.deepEqual(writes, ['false', 'true']);
+            modeRequiresMask = false;
+            await assert.rejects(session.run('runFeature', 'C:\\KOT\\other.feature', 1), /Не найден шаг/u);
+            assert.equal(runs, 3);
+            assert.deepEqual(writes, ['false', 'true']);
+        } finally { await session.detach(); }
+    });
+}
+
+test('syntax retry handles both known checks and restores them after a different rejection', async () => {
     const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
     const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
-    const key = 'MCPCheckSpaceBeforeStarInWindowTitle';
-    const settingPath = 'MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна';
-    let current = 'true'; let revision = 0; let runs = 0; let modeRequiresMask = true;
-    const writes: string[] = [];
+    const flags = new Map([
+        ['MCPCheckSpaceBeforeStarInWindowTitle', 'true'],
+        ['MCPCheckEmptyStepGroups', 'true']
+    ]);
+    let revision = 0; let runs = 0;
     const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
     const wire = fake(async (name, args) => {
         if (name === 'get_vanessa_automation_state') { return idle; }
         if (name === 'get_va_settings' || name === 'manage_va_settings') {
-            assert.equal(args.key, key);
+            const key = String(args.key);
+            assert.ok(flags.has(key));
             const write = name === 'manage_va_settings';
             if (write) {
-                assert.equal(args.expected_revision, revision); assert.equal(args.expected_current_value, current);
-                current = String(args.value); writes.push(current); revision++;
+                assert.equal(args.expected_revision, revision);
+                assert.equal(args.expected_current_value, flags.get(key));
+                flags.set(key, String(args.value)); revision++;
             }
             return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
-                applied: write ? [settingPath] : [], item: { path: settingPath, current, settable: true } }));
+                applied: write ? [key] : [], item: { path: key, current: flags.get(key), settable: true } }));
         }
         if (name !== 'run_scenario') { return reply(''); }
         runs++;
-        if (!modeRequiresMask) { return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nНе найден шаг', true); }
-        return current === 'true' ? reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nПеред последним символом * не должно быть пробела.', true)
-            : reply('Выполнение сценариев закончено. Ошибок нет.');
+        const error = flags.get('MCPCheckEmptyStepGroups') === 'true' ? 'Обнаружена пустая группа шагов'
+            : flags.get('MCPCheckSpaceBeforeStarInWindowTitle') === 'true' ? 'Перед последним символом * не должно быть пробела'
+                : 'Не найден шаг';
+        return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\n' + error, true);
     });
     wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
     const session = new VanessaControlSession();
     await session.attach(wire, 'http://localhost:9876');
     try {
-        await session.run('runFeature', 'C:\\KOT\\mask.feature', 1);
-        assert.equal(runs, 2);
-        assert.deepEqual(writes, ['false', 'true']);
-        modeRequiresMask = false;
-        await assert.rejects(session.run('runFeature', 'C:\\KOT\\other.feature', 1), /Не найден шаг/u);
+        await assert.rejects(session.run('runFeature', 'C:\\KOT\\both.feature', 1), /Не найден шаг/u);
         assert.equal(runs, 3);
-        assert.deepEqual(writes, ['false', 'true']);
+        assert.deepEqual([...flags.values()], ['true', 'true']);
+        assert.equal(revision, 4);
     } finally { await session.detach(); }
 });
+
+for (const variant of ['empty group', 'empty tree', 'external parser', 'no local scenario', 'valid syntax but empty tree',
+    'tree lost before selection', 'selected run rejects syntax'] as const) {
+    test(`run scenario checks tree readiness and reports or repairs ${variant}`, async () => {
+        const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+        const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
+        const file = 'C:\\KOT\\tree.feature';
+        const source = variant === 'no local scenario' ? 'Feature: Check\n' : 'Feature: Check\nScenario: Check\n    And Delay 0\n';
+        const settingPath = 'MCPПроверятьПустыеГруппыШагов';
+        const parserPath = 'ИспользоватьПарсерGherkinИзКомпонентыVanessaExt';
+        let parserEnabled = variant === 'external parser' || variant === 'no local scenario' || variant === 'valid syntax but empty tree';
+        let enabled = true; let revision = 0; let cursor = 1;
+        let scenarioCount = variant === 'tree lost before selection' || variant === 'selected run rejects syntax' ? 1 : 0;
+        const calls: string[] = [];
+        const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
+        const wire = fake(async (name, args) => {
+            if (name === 'get_vanessa_automation_state') { return idle; }
+            if (name === 'get_editor_state') {
+                return reply(`# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${file}\n\n## Активный документ\n- Строка: ${cursor}\n\n### Всего сценариев в файле: ${scenarioCount}\n\n### Содержимое\n\`\`\`gherkin\n${source}\n\`\`\``);
+            }
+            if (name === 'check_syntax') {
+                assert.equal(args.filePath, file); calls.push('check');
+                const problem = variant === 'empty tree' || variant === 'no local scenario' || variant === 'external parser' && parserEnabled ? 'В feature файле нет сценариев.'
+                    : variant === 'empty group' && enabled ? 'Обнаружена пустая группа шагов в тексте сценария.' : undefined;
+                scenarioCount = problem || variant === 'valid syntax but empty tree' && parserEnabled ? 0 : 1;
+                return reply('# Проверка синтаксиса Gherkin\n\n- Файл: ' + file +
+                    '\n- Синтаксис корректен: ' + (problem ? 'нет\n- Количество проблем: 1\n\n## Найденные проблемы\n\n1. ' + problem : 'да\n- Количество проблем: 0'));
+            }
+            if (name === 'get_va_settings' || name === 'manage_va_settings') {
+                const parser = args.key === parserPath;
+                if (!parser) { assert.equal(args.key, 'MCPCheckEmptyStepGroups'); }
+                const write = name === 'manage_va_settings';
+                if (write) {
+                    assert.equal(args.expected_revision, revision);
+                    assert.equal(args.expected_current_value, String(parser ? parserEnabled : enabled));
+                    if (parser) { parserEnabled = args.value === 'true'; calls.push(parserEnabled ? 'restore parser' : 'disable parser'); }
+                    else { enabled = args.value === 'true'; calls.push(enabled ? 'restore' : 'disable'); }
+                    revision++;
+                }
+                const path = parser ? parserPath : settingPath;
+                return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
+                    applied: write ? [path] : [], item: { path, current: String(parser ? parserEnabled : enabled), settable: true } }));
+            }
+            if (name === 'select_step') {
+                calls.push('select');
+                if (variant === 'tree lost before selection' && calls.filter(call => call === 'select').length === 1) {
+                    scenarioCount = 0;
+                    return reply('ACTION_FAILED: Дерево фич не соответствует активной вкладке. Дерево фич пустое. Загрузите фичу активной вкладки через open_feature_file или check_syntax и повторите select_step.', true);
+                }
+                assert.equal(scenarioCount, 1);
+                cursor = Number(args.lineNumber);
+            }
+            if (name === 'run_scenario') {
+                assert.deepEqual(args, { mode: 'selected' }); calls.push('run');
+                if (variant === 'selected run rejects syntax' && enabled) {
+                    scenarioCount = 0;
+                    return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nОбнаружена пустая группа шагов.', true);
+                }
+                if (variant === 'empty group' || variant === 'selected run rejects syntax') { assert.equal(enabled, false); }
+                return capturedReply('run-passed.live.ru.md');
+            }
+            return reply('');
+        });
+        wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
+        const session = new VanessaControlSession(async () => source);
+        await session.attach(wire, 'http://localhost:9876');
+        try {
+            if (variant === 'empty tree' || variant === 'no local scenario' || variant === 'external parser' || variant === 'valid syntax but empty tree') {
+                await assert.rejects(session.run('runScenario', file, 3, source), variant === 'valid syntax but empty tree'
+                    ? /could not build the feature tree/u : /не смогла построить дерево фич.*нет сценариев/su);
+                assert.deepEqual(calls, ['check']);
+                assert.ok(!wire.calls.some(name => name === 'get_va_settings' || name === 'manage_va_settings'));
+                assert.equal(parserEnabled, variant !== 'empty tree');
+            } else {
+                await session.run('runScenario', file, 4, source);
+                assert.deepEqual(calls, variant === 'empty group'
+                    ? ['check', 'disable', 'check', 'select', 'run', 'restore']
+                    : variant === 'selected run rejects syntax'
+                        ? ['select', 'run', 'disable', 'check', 'select', 'run', 'restore']
+                        : ['select', 'check', 'select', 'run']);
+                assert.equal(enabled, true);
+            }
+        } finally { await session.detach(); }
+    });
+}
 
 test('a feature edited on disk during preparation never reaches run_scenario', async () => {
     const file = 'C:\\KOT\\disk.feature';

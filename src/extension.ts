@@ -1713,7 +1713,21 @@ export async function activate(context: vscode.ExtensionContext) {
     ));
     context.subscriptions.push(vscode.commands.registerCommand('kotTestToolkit.openEditorStepInLibrary', (target?: unknown) =>
         revealEditorStepInLibrary(projectDefinitionResolver, async (uri, id, location) => (await getStepLibraryPanel()).open(uri, id, location), target)));
-    const completionProvider = new DriveCompletionProvider(context, projectDefinitionResolver);
+    let runtimeVariableRead: { generation: number; promise: Promise<readonly import('./vanessaControlVariables').VanessaRuntimeVariable[]> } | undefined;
+    const completionProvider = new DriveCompletionProvider(context, projectDefinitionResolver, async token => {
+        const { generation, status, capabilities } = vanessaControlSession.snapshot;
+        const current = () => vanessaControlSession.snapshot.generation === generation;
+        if (token.isCancellationRequested || status !== 'ready' || !capabilities?.variablesRead.supported) { return []; }
+        if (runtimeVariableRead?.generation !== generation) {
+            if (vanessaControlSession.busy) { return []; }
+            const promise = vanessaControlSession.withVariableControl(variables => variables.list(), current);
+            const pending = { generation, promise };
+            runtimeVariableRead = pending;
+            void promise.finally(() => { if (runtimeVariableRead === pending) { runtimeVariableRead = undefined; } }).catch(() => undefined);
+        }
+        const rows = await runtimeVariableRead.promise;
+        return current() && !token.isCancellationRequested ? rows : [];
+    });
     const hoverProvider = new DriveHoverProvider(
         context,
         projectDefinitionResolver,

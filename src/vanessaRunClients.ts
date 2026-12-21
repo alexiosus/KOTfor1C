@@ -10,6 +10,14 @@ const aliases = (name: string) => new Set(getVanessaParameterAliases(name).map(l
 const clientLists = aliases('datatestclients');
 const connections = new Set([...aliases('PathToInfobase'), 'launchdbfolder', 'testclientdbpath', 'infobasepath', 'testclientdb']);
 const invalid = () => new Error('Invalid SPPR test client settings.');
+const localHosts = new Set(['localhost', '127.0.0.1', '::1']);
+const computerIdentity = (name: string) => localHosts.has(lower(name)) ? 'localhost' : lower(name);
+
+export class VanessaRunClientPortConflictError extends Error {
+    constructor(readonly clientName: string, readonly port: number, readonly profileName: string) {
+        super(`Port ${port} for test client "${clientName}" is also assigned to connected Vanessa client "${profileName}".`);
+    }
+}
 
 /** Keep credentials and client paths out of the general settings preview and settings API. */
 export function readRunClients(parameters: string, target: string) {
@@ -46,19 +54,28 @@ export function readRunClients(parameters: string, target: string) {
         }
         const computerName = field('ComputerName') || 'localhost';
         const port = field('PortTestClient');
-        if (!['localhost', '127.0.0.1', '::1'].includes(lower(computerName)) || !/^\d+$/u.test(port)) { throw invalid(); }
+        if (!localHosts.has(lower(computerName)) || !/^\d+$/u.test(port)) { throw invalid(); }
         const client = { id: String(index), name, synonym, computerName, port: Number(port), infobase: target,
             clientType: field('ClientType') || 'Thin', ...parseVanessaClientLaunchSettings(field('PathToInfobase'), field('AddItionalParameters')) };
         prepareVanessaClientProfile(client, true);
         return client;
     });
-    validateVanessaDebugClientSelection({ mode: 'clients', clients });
+    validateVanessaDebugClientSelection({ mode: 'clients', clients: clients.map(client => ({ ...client, computerName: computerIdentity(client.computerName) })) });
     return { clients, parameters: JSON.stringify(json) };
 }
 
 type ClientControl = Pick<VanessaRuntimeClients, 'list' | 'apply' | 'close'>;
 const lookup = (profiles: readonly VanessaClientProfile[], name: string) => profiles.find(row => lower(row.name) === lower(name));
 const sameDatabase = (left: string, right: string) => !!left && normalizeInfobaseConnectionIdentity(left) === normalizeInfobaseConnectionIdentity(right);
+
+/** Saved profiles may share ports until their clients are connected. */
+export function assertRunClientPortsAvailable(clients: readonly VanessaDebugClient[], profiles: readonly VanessaClientProfile[]) {
+    for (const client of clients) {
+        const conflict = profiles.find(profile => profile.connected && lower(profile.name) !== lower(client.name) &&
+            profile.port === client.port && computerIdentity(profile.computerName) === computerIdentity(client.computerName));
+        if (conflict) { throw new VanessaRunClientPortConflictError(client.name, client.port, conflict.name); }
+    }
+}
 
 /** Only named profiles from this build may be edited. A reset also requires closing other clients on the target. */
 export function planRunClients(clients: readonly VanessaDebugClient[], profiles: readonly VanessaClientProfile[], changesDatabase: boolean) {
@@ -71,11 +88,11 @@ export function planRunClients(clients: readonly VanessaDebugClient[], profiles:
             if (row.connected) { close.add(row); }
         }
     }
+    assertRunClientPortsAvailable(clients, profiles);
     for (const client of clients) {
         const row = lookup(profiles, client.name);
         const names = [client.name, client.synonym].filter(Boolean).map(lower);
-        if (profiles.some(other => other !== row && ([other.name, other.synonym].some(id => id && names.includes(lower(id))) ||
-            (other.port === client.port && lower(other.computerName) === lower(client.computerName))))) { throw invalid(); }
+        if (profiles.some(other => other !== row && [other.name, other.synonym].some(id => id && names.includes(lower(id))))) { throw invalid(); }
         if (row) {
             const previous = parseVanessaClientLaunchSettings(row.connection, row.additionalParameters);
             const masked = isMaskedVanessaPassword(previous.password);

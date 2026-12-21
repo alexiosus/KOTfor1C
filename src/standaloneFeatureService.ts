@@ -322,8 +322,8 @@ export class StandaloneFeatureService implements vscode.Disposable {
             this.assertSharedWritesAllowed([...(this.groupRoots.get(id) ?? []),
                 ...returned.map(featureId => this.projectRoot(fileURLToPath(featureId)))]);
             for (const root of this.groupRoots.get(id) ?? []) { await this.writableStore(root).deleteGroup(id); }
-            for (const [order, featureId] of returned.entries()) {
-                this.organization.placements[featureId] = { ...this.organization.placements[featureId], groupId: '', order };
+            for (const [index, featureId] of returned.entries()) {
+                this.organization.placements[featureId] = { ...this.organization.placements[featureId], groupId: '', order: index + 1 };
                 await this.writePlacement(featureId);
             }
             await this.refresh();
@@ -609,7 +609,7 @@ export class StandaloneFeatureService implements vscode.Disposable {
     }
 
     private nextOrder(groupId: string): number {
-        return Math.max(-1, ...Object.values(this.organization.placements)
+        return Math.max(0, ...Object.values(this.organization.placements)
             .filter(placement => placement.groupId === groupId).map(placement => placement.order)) + 1;
     }
 
@@ -738,7 +738,7 @@ export class StandaloneFeatureService implements vscode.Disposable {
                     ...(jsonPath ? { jsonPath } : {}) };
             }
         }
-        // Unorganized features may have no sidecar at all; their drag order is still personal.
+        // Newly discovered features may have no sidecar yet; retain any previous local position as a fallback.
         for (const feature of this.discovered) {
             const root = this.projectRoot(fileURLToPath(feature.id));
             if (!existingRoots.includes(root) || placements[feature.id]) { continue; }
@@ -760,7 +760,7 @@ export class StandaloneFeatureService implements vscode.Disposable {
     }
 
     private nextDefaultOrder(placements: Readonly<Record<string, FeaturePlacement>>, groupId: string): number {
-        return Math.max(-1, ...Object.values(placements).filter(placement => placement.groupId === groupId)
+        return Math.max(0, ...Object.values(placements).filter(placement => placement.groupId === groupId)
             .map(placement => placement.order)) + 1;
     }
 

@@ -138,7 +138,7 @@ export class VanessaControlHttpTransport implements VanessaControlTransport {
     async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, onProgress?: (value: VanessaControlProgress) => void): Promise<CallToolResult> {
         const connection = this.requireConnection();
         const timeout = ['run_scenario', 'execute_feature_step'].includes(name) ? this.timeoutMs
-            : ['manage_test_client', 'close_test_client', 'get_form_analysis', 'open_feature_file', 'load_features'].includes(name) ? Math.min(this.timeoutMs, 120_000) : Math.min(this.timeoutMs, 30_000);
+            : ['manage_test_client', 'close_test_client', 'get_form_analysis', 'open_feature_file', 'load_features', 'check_syntax'].includes(name) ? Math.min(this.timeoutMs, 120_000) : Math.min(this.timeoutMs, 30_000);
         return this.request(connection, signal, async combined => {
             const result = await connection.client.callTool({ name, arguments: args }, { signal: combined, timeout, onprogress: onProgress ? value => {
                 if (combined.aborted || this.connection !== connection || !Number.isFinite(value.progress) || value.progress < 0) { return; }

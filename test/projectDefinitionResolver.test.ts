@@ -274,6 +274,60 @@ test('excludes tab-backed main scenarios from callable project definitions and i
     if (compiler.kind === 'unique') { assert.equal(compiler.match.definition.id, 'mainScenario:file:///workspace-a/main/scen.yaml'); }
 });
 
+test('resolves calls to main scenarios in SPPR sources and expanded compiled features', async () => {
+    const callee = { ...scenario('I_start_my_first_launch_templates', 'file:///workspace-a/main/meta.yaml', 'main'), hasTestSettings: true };
+    const caller = { ...scenario('0084_Monkey_tests', 'file:///workspace-a/caller/meta.yaml', 'caller'), hasTestSettings: true };
+    const legacy = scenario('Legacy caller', 'file:///workspace-a/legacy/scen.yaml', 'legacy');
+    const process = { ...scenario('Process', 'file:///workspace-a/process/meta.yaml', 'process'), kind: 'process' as const };
+    const harness = createHarness({ scenarios: buildScenarioCatalog([callee, caller, legacy, process]) });
+    const resource = uri('file:///workspace-a/compiled.feature');
+    const regular = await harness.resolver.getView(resource);
+    const references = await harness.resolver.getView(resource, { includeMainScenarios: true });
+    const id = `mainScenario:${callee.yamlFileUri.toString()}`;
+    assert.equal(regular.byId.has(id), false);
+    assert.equal(references.byId.get(id)?.template, callee.name);
+    assert.equal(references.byId.has(`mainScenario:${process.yamlFileUri.toString()}`), false);
+    for (const [source, invocation] of [
+        ['file:///workspace-a/caller/scen.feature', `And ${callee.name}`],
+        ['file:///workspace-a/legacy/scen.yaml', `And ${callee.name}`],
+        ['file:///workspace-a/compiled.feature', `    *And ${callee.name}`],
+        ['file:///workspace-a/compiled.feature', `    *И ${callee.name.toUpperCase()}`]
+    ]) {
+        for (const view of [regular, references]) {
+            const result = await harness.resolver.resolve(uri(source), invocation, view);
+            assert.equal(result.kind, 'unique');
+            if (result.kind === 'unique') { assert.equal(result.match.definition.id, id); }
+        }
+    }
+    for (const view of [regular, references]) {
+        assert.equal((await harness.resolver.resolve(resource, `And ${callee.name}`, view)).kind, 'missing');
+        assert.equal((await harness.resolver.resolve(resource, '*And missing scenario', view)).kind, 'missing');
+    }
+    harness.setScenarios(buildScenarioCatalog([{ ...callee, name: 'Renamed', scenarioCodeLine: 5 }, caller, legacy, process]));
+    const updated = await harness.resolver.getView(resource, { includeMainScenarios: true });
+    assert.notEqual(updated.identity, references.identity);
+    assert.equal(updated.byId.get(id)?.template, 'Renamed');
+    assert.equal((await harness.resolver.getView(resource)).identity, regular.identity);
+});
+
+test('main scenario resolution preserves ordinary definition priority and reports ambiguous main calls', async () => {
+    const nested = scenario('Helper', 'file:///workspace-a/nested/scen.yaml', 'nested');
+    const main = { ...scenario('Helper', 'file:///workspace-a/main/scen.yaml', 'main'), hasTestSettings: true };
+    const duplicates = [main, { ...main, yamlFileUri: uri('file:///workspace-a/other/scen.yaml') }];
+    const harness = createHarness({ scenarios: buildScenarioCatalog([nested, ...duplicates]) });
+    const resource = uri('file:///workspace-a/compiled.feature');
+    const full = await harness.resolver.getView(resource, { includeMainScenarios: true });
+    const match = await harness.resolver.resolve(resource, '*And Helper', full);
+    assert.equal(match.kind, 'unique');
+    if (match.kind === 'unique') { assert.equal(match.match.definition.id, nested.yamlFileUri.toString()); }
+    harness.setScenarios(buildScenarioCatalog(duplicates));
+    for (const view of [await harness.resolver.getView(resource), await harness.resolver.getView(resource, { includeMainScenarios: true })]) {
+        const result = await harness.resolver.resolve(resource, '*And Helper', view);
+        assert.equal(result.kind, 'ambiguous');
+        if (result.kind === 'ambiguous') { assert.equal(result.matches.length, 2); }
+    }
+});
+
 test('pairs localized built-in variants into a family and selects their category path', async () => {
     const categorizedCatalog: ResolvedStepCatalog = {
         identity: 'categorized-catalog',
