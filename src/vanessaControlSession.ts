@@ -159,6 +159,11 @@ export class VanessaControlSession {
     get supportsExactRunLines(): boolean {
         return this.atLeastVanessa52 && this.value.capabilities?.oneStepExact.supported === true;
     }
+    get supportsContextRestoreSteps(): boolean {
+        const capabilities = this.value.capabilities;
+        return !!capabilities?.mxlOpen.supported || this.supportsExactRunLines && this.isLocalEndpoint() &&
+            !!capabilities?.editorContent.supported && !!capabilities.editorTabControl.supported;
+    }
     private get atLeastVanessa52(): boolean {
         const version = normalizeVanessaVersion(this.vanessaVersion ?? '');
         return !!version && compareVanessaVersions(version, '1.2.043.52') >= 0;
@@ -566,7 +571,8 @@ export class VanessaControlSession {
         }
     }
 
-    async withVariableControl<T>(work: (variables: VanessaRuntimeVariables) => Promise<T>, isCurrent?: () => boolean): Promise<T> {
+    async withVariableControl<T>(work: (variables: VanessaRuntimeVariables, executeTextStep: (stepText: string) => Promise<void>) => Promise<T>, isCurrent?: () => boolean,
+        assignmentBatch?: { readonly language: 'ru' | 'en'; readonly steps: readonly string[] }): Promise<T> {
         let result!: T;
         await this.mutate(async generation => {
             const variables = new VanessaRuntimeVariables({
@@ -577,8 +583,81 @@ export class VanessaControlSession {
                     return this.invoke('manage_variables', { ...args }, generation);
                 }
             });
-            result = await work(variables);
-            this.checkGeneration(generation);
+            const assertCurrent = () => {
+                this.checkGeneration(generation);
+                if (isCurrent && !isCurrent()) { throw new VanessaVariableControlError('The Vanessa session changed. Refresh the variables.'); }
+            };
+            let source: { directory: string; filePath: string; text: string; previousFile?: string; attempted: boolean; opened: boolean } | undefined;
+            try {
+                result = await work(variables, async stepText => {
+                    assertCurrent();
+                    if (this.value.capabilities?.mxlOpen.supported) {
+                        await this.invokeChecked('execute_step_from_text', { stepText }, generation);
+                    } else {
+                        if (!this.supportsContextRestoreSteps || !assignmentBatch || !assignmentBatch.steps.includes(stepText)) {
+                            throw new VanessaVariableControlError('This Vanessa session cannot execute context assignment steps.');
+                        }
+                        if (!source) {
+                            const previousFile = (await this.readEditor(generation))?.featurePath;
+                            const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'kot-context-restore-'));
+                            const filePath = adjacentVanessaRunFeaturePath(path.join(directory, 'context.feature'));
+                            const headings = assignmentBatch.language === 'ru'
+                                ? ['# language: ru', 'Функционал: Восстановление контекста', 'Сценарий: Присваивания']
+                                : ['# language: en', 'Feature: Restore context', 'Scenario: Assignments'];
+                            const text = [...headings, ...assignmentBatch.steps.map(step => `    ${step}`), ''].join('\n');
+                            source = { directory, filePath, text, previousFile, attempted: false, opened: false };
+                            await fs.writeFile(filePath, text, { encoding: 'utf8', flag: 'wx' });
+                        }
+                        if (!nativeDocumentTextMatchesFileText(source.text, await fs.readFile(source.filePath, 'utf8'))) { throw new VanessaEditorSourceMismatchError(); }
+                        if (source.attempted) {
+                            const editor = await this.readEditor(generation, source);
+                            if (!editor || !sameVanessaFeaturePath(editor.featurePath, source.filePath)) { throw new VanessaEditorSourceMismatchError(); }
+                        } else {
+                            // The exact single-step command starts a new step result. Do not retain a previous failed run.
+                            this.failureValue = undefined;
+                            this.executionSource = undefined;
+                            this.resumeSource = undefined;
+                            this.externalRun = undefined;
+                            this.runningLines.clear();
+                            this.set({ ...this.value, execution: undefined });
+                        }
+                        assertCurrent();
+                        source.attempted = true;
+                        const lineNumber = assignmentBatch.steps.indexOf(stepText) + 4;
+                        const reply = await this.invoke('execute_feature_step', { filePath: source.filePath, lineNumber, details: true, reload: false }, generation);
+                        const parsed = parseVanessaControlReply('execute_feature_step', reply);
+                        if (reply.isError || parsed.kind !== 'detailedStepResult' || parsed.requestedLine !== lineNumber || parsed.executedLine !== lineNumber ||
+                            !sameVanessaFeaturePath(parsed.featurePath, source.filePath)) {
+                            throw new VanessaCommandRejectedError(safeFailureText(commandFailureText(reply) ?? 'The Vanessa variable operation was not confirmed. Refresh the variables.'));
+                        }
+                        source.opened = true;
+                    }
+                    assertCurrent();
+                });
+                this.checkGeneration(generation);
+            } finally {
+                if (source) {
+                    if (source.attempted && this.value.generation === generation) {
+                        const editor = await this.readEditor(generation);
+                        if (editor?.dirtyTabs?.some(tab => sameVanessaFeaturePath(tab, source!.filePath)) ||
+                            editor?.dirty && sameVanessaFeaturePath(editor.featurePath, source.filePath)) { throw new VanessaEditorSourceMismatchError(); }
+                        const activeTrial = !!editor && sameVanessaFeaturePath(editor.featurePath, source.filePath);
+                        if (source.previousFile && activeTrial) {
+                            await this.invokeChecked('manage_editor', { action: 'activate_tab', filePath: source.previousFile }, generation);
+                        }
+                        try { await this.invokeChecked('manage_editor', { action: 'close_tab', filePath: source.filePath, saveChanges: false }, generation); }
+                        catch (error) {
+                            // A failed initial request can leave no temporary tab to close.
+                            if (activeTrial || source.opened || !editor) { throw error; }
+                        }
+                        // Consume the internal single-step result while the session mutation is still held.
+                        await this.refresh?.catch(() => undefined);
+                        await this.refreshState().catch(() => undefined);
+                    }
+                    await fs.unlink(source.filePath).catch(() => undefined);
+                    await fs.rmdir(source.directory).catch(() => undefined);
+                }
+            }
         });
         return result;
     }

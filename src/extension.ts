@@ -47,6 +47,7 @@ import { VanessaInfobaseClients, getVanessaInfobaseConnection } from './vanessaI
 import { handleVanessaInfobaseClientMessage } from './vanessaInfobaseClientCommands';
 import { connectInfobaseClient } from './vanessaInfobaseLaunch';
 import { registerVanessaVariableCommands } from './vanessaControlVariableCommands';
+import { registerVanessaContextRestoreCommand } from './vanessaControlContextCommands';
 import { registerVanessaControlCommands } from './vanessaControlCommands';
 import { registerVanessaBreakpointCommands } from './vanessaControlBreakpointCommands';
 import { VanessaBreakpointMarkers } from './vanessaControlBreakpointMarkers';
@@ -1035,11 +1036,14 @@ export async function activate(context: vscode.ExtensionContext) {
     registerVanessaSettingsCommands(context, vanessaControlSession, vanessaControl.ensureConnected);
     YamlParametersManager.getInstance(context).bindVanessaParametersSession(
         panel => new VanessaParametersSession(context, vanessaControlSession, vanessaControl.ensureConnected, panel));
-    const vanessaAuthoring = registerVanessaAuthoringCommands(context, vanessaControlSession, vanessaControl.ensureConnected, async text => {
-        const { translateVanessaFormSteps } = await import('./vanessaControlFormLanguage.js');
-        const { getConfiguredScenarioLanguage } = await import('./gherkinLanguage.js');
-        const catalog = await stepCatalogService.getCatalog(vscode.window.activeTextEditor?.document.uri);
-        const result = translateVanessaFormSteps(text, catalog.steps, getConfiguredScenarioLanguage());
+    const vanessaAuthoring = registerVanessaAuthoringCommands(context, vanessaControlSession, vanessaControl.ensureConnected, async (text, signal, document) => {
+        const { needsVanessaFormTranslation, translateVanessaFormSteps } = await import('./vanessaControlFormLanguage.js');
+        const { getConfiguredScenarioLanguage, getScenarioLanguageForDocument } = await import('./gherkinLanguage.js');
+        const language = document ? getScenarioLanguageForDocument(document) : getConfiguredScenarioLanguage();
+        if (signal.aborted || !needsVanessaFormTranslation(text, language)) { return text; }
+        const catalog = await stepCatalogService.getCatalog(document?.uri);
+        if (signal.aborted) { return text; }
+        const result = translateVanessaFormSteps(text, catalog.steps, language);
         if (result.untranslated) { void kotUi.showWarningMessage(vscode.l10n.t('Some generated form checks have no unambiguous translation in the selected Vanessa step catalog. Their original text was preserved.')); }
         return result.text;
     });
@@ -1068,6 +1072,8 @@ export async function activate(context: vscode.ExtensionContext) {
     registerVanessaControlCommands(context, vanessaControlSession, vanessaYamlControl, vanessaControl.ensureConnected,
         trackPartialRun,
         (failure, document) => phaseSwitcherProvider.buildVanessaControlFailureHover(failure, document, vanessaControl.runLogPath(), failedMxlComparisonLink(vanessaControlSession)), checkProjectLibraries, compiledVanessaSettings);
+    registerVanessaContextRestoreCommand(context, vanessaControlSession, vanessaControl.ensureConnected,
+        () => phaseSwitcherProvider.loadVanessaYamlControlBuild());
     let compiledEditorRevision = 0;
     const updateCompiledEditorContext = async () => {
         const revision = ++compiledEditorRevision;

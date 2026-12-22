@@ -139,14 +139,18 @@ export class VanessaRuntimeForms {
         return this.read();
     }
     async read(): Promise<FormExplorerSnapshot> {
+        return this.activeElement(await this.readTree());
+    }
+    private async readTree(): Promise<FormExplorerSnapshot> {
         const identity = await this.identity();
         const reply = await this.request('get_form_analysis', { format: 'elements', compact: false, only_visible: false,
             ...(this.ports.supportsFormMenus ? { include_menus: true } : {}) });
         await this.checkIdentity(stamp(identity));
-        return this.activeElement(parseVanessaFormTree(reply, identity, new Date().toISOString(), this.ports.treeIncludesEffectiveVisibility));
+        return parseVanessaFormTree(reply, identity, new Date().toISOString(), this.ports.treeIncludesEffectiveVisibility);
     }
     async saveTableDocument(elementName: string, outputPath: string): Promise<void> {
-        const snapshot = await this.read();
+        // The failed step already identifies a document. Export does not depend on keyboard focus.
+        const snapshot = await this.readTree();
         const identity = snapshot.source?.sessionId;
         if (!identity) { throw unconfirmed(); }
         const elements: FormExplorerElementInfo[] = [];
@@ -170,7 +174,10 @@ export class VanessaRuntimeForms {
         let value: Record<string, unknown> | undefined;
         try { value = record(JSON.parse(blocks[0][1])); } catch { throw unconfirmed(); }
         if (!value || typeof value.state !== 'string') { throw unconfirmed(); }
-        if (record(value.form)?.name && record(value.form)?.name !== snapshot.form.name || value.window && value.window !== snapshot.form.windowTitle) { throw changed(); }
+        // get_active_window_data preserves trailing spaces in captions; get_active_form_element trims them.
+        const formName = record(value.form)?.name;
+        const window = value.window;
+        if (formName && formName !== snapshot.form.name || window && (typeof window !== 'string' || window.trimEnd() !== snapshot.form.windowTitle?.trimEnd())) { throw changed(); }
         const name = record(value.column)?.name || record(value.element)?.name;
         const table = record(value.table)?.name;
         const matches: string[] = [];

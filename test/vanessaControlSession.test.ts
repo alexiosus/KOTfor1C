@@ -11,6 +11,7 @@ import { createProjectDefinitionView } from '../src/projectDefinition';
 import { parseExportScenarios } from '../src/exportScenarioParser';
 import { prepareVanessaResultSources } from '../src/vanessaControlStepSources';
 import { isVanessaRunFeatureCopy } from '../src/vanessaRunFeatureCopy';
+import { applyVanessaContextRestore, planVanessaContextRestore } from '../src/vanessaControlContextRestore';
 
 const tools = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.45/tools.json', 'utf8')).tools;
 
@@ -387,6 +388,75 @@ function fake(call?: VanessaControlTransport['callTool']): VanessaControlTranspo
         }, dispose: async () => { instance.closes++; } };
     return instance;
 }
+
+test('context restoration executes selected numeric assignments in a temporary feature when text steps are unavailable', async () => {
+    const original = 'C:\\KOT\\original.feature';
+    const originalText = '# language: en\nFeature: Original\nScenario: Source\n    And target\n';
+    let active = original; let temporary: string | undefined; let currentLine = 4;
+    let rejectStep = false;
+    const commands: string[] = []; const live = new Map([['Other', 'preserved']]);
+    const reply = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
+    const wire = fake(async (name, args) => {
+        if (name === 'get_vanessa_automation_state') { return reply(JSON.stringify({ schemaVersion: '1.1', ok: true,
+            vaVersion: 'ver 1.2.043.54', isRunning: false, currentFeature: { fullPath: active } })); }
+        if (name === 'get_editor_state') {
+            const content = active === original ? originalText : fs.readFileSync(active, 'utf8');
+            return reply(`# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${active}\n\n## Активный документ\n- Строка: ${currentLine}\n\n### Содержимое\n\`\`\`gherkin\n${content}\n\`\`\``);
+        }
+        if (name === 'manage_variables') {
+            assert.equal(args.action, 'get', 'String-only MCP must not write numeric or logical variable types');
+            return reply('# Переменные контекста\n\n## Контекст ($var$)\n' + [...live].map(([key, value]) => `- \`${key}\` = ${value}`).join('\n'));
+        }
+        if (name === 'execute_feature_step') {
+            temporary = String(args.filePath); active = temporary; currentLine = Number(args.lineNumber);
+            assert.ok(isVanessaRunFeatureCopy(temporary));
+            assert.equal(args.details, true); assert.equal(args.reload, false);
+            const line = fs.readFileSync(temporary, 'utf8').split('\n')[currentLine - 1].trim();
+            commands.push(line);
+            if (currentLine === 4) { live.set('Timeout', '20'); }
+            else { live.set('Enabled', 'Нет'); }
+            return reply(`# Шаг выполнен\n- mode: Loaded\n- reloaded: true\n- requestedLine: ${currentLine}\n- executedLine: ${rejectStep ? currentLine + 1 : currentLine}\n- featureFile: ${temporary}\n- treeFile: ${temporary}`);
+        }
+        if (name === 'manage_editor') {
+            commands.push(String(args.action));
+            if (args.action === 'activate_tab') { assert.equal(args.filePath, original); active = original; }
+            else { assert.equal(args.filePath, temporary); assert.equal(args.saveChanges, false); }
+            return reply('OK');
+        }
+        return reply('');
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools
+        .filter((tool: { name: string }) => tool.name !== 'execute_step_from_text');
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876/mcp');
+    try {
+        assert.equal(session.snapshot.capabilities?.mxlOpen.supported, false);
+        assert.equal(session.supportsContextRestoreSteps, true);
+        const preview = await session.withVariableControl(variables => variables.list());
+        const sourceText = '# language: en\nFeature: Context\nScenario: Restore\n    And I save "20" in "Timeout" variable\n    And I save "False" in "Enabled" variable\n    And target';
+        const plan = planVanessaContextRestore({ filePath: original, sourceText, targetLineNumber: 6, runtimeVariables: preview,
+            canExecuteAssignmentStep: session.supportsContextRestoreSteps, variableValueTypes: session.snapshot.capabilities?.variablesWrite.valueTypes });
+        const outcome = await session.withVariableControl((variables, execute) => applyVanessaContextRestore(plan.items, preview, variables, execute, () => true),
+            undefined, { language: 'en', steps: plan.items.map(item => item.stepText) });
+        assert.equal(outcome.errors.length, 0);
+        assert.deepEqual(outcome.applied.map(item => [item.name, item.value]), [['Timeout', '20'], ['Enabled', 'Нет']]);
+        assert.deepEqual(commands, ['And I save "20" in "Timeout" variable', 'And I save "False" in "Enabled" variable', 'activate_tab', 'close_tab']);
+        assert.equal(live.get('Other'), 'preserved');
+        assert.equal(active, original);
+        assert.ok(temporary && !fs.existsSync(temporary));
+        assert.ok(!wire.calls.includes('run_scenario'));
+
+        rejectStep = true;
+        live.delete('Timeout'); live.delete('Enabled'); commands.length = 0;
+        const rejected = await session.withVariableControl((variables, execute) => applyVanessaContextRestore(plan.items, preview, variables, execute, () => true),
+            undefined, { language: 'en', steps: plan.items.map(item => item.stepText) });
+        assert.equal(rejected.applied.length, 0);
+        assert.equal(rejected.errors.length, 2);
+        assert.deepEqual(commands, ['And I save "20" in "Timeout" variable', 'activate_tab', 'close_tab']);
+        assert.equal(active, original);
+        assert.ok(temporary && !fs.existsSync(temporary));
+    } finally { await session.detach(); }
+});
 
 test('exact line execution follows the Vanessa version threshold and the advertised arguments', async () => {
     const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';

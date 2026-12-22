@@ -30,10 +30,12 @@ test('connection preferences are out of the Test Manager view title and automati
     assert.equal(properties['kotTestToolkit.vanessaControl.autoStart'].default, false);
     assert.equal(properties['kotTestToolkit.vanessaControl.formCompletions'].default, true);
 });
-test('the editor offers the settings action for compiled SPPR features', () => {
+test('the editor offers the settings action for compiled SPPR features and separates context restore from run actions', () => {
     const alias = 'kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings';
-    const entry = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === alias);
+    const entry = manifest.contributes.menus['kotTestToolkit.editorContext.execution'].find((row: any) => row.command === alias);
     assert.equal(entry.when, 'kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file');
+    const restore = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === 'kotTestToolkit.editorMenu.vanessaControl.restoreContext');
+    assert.equal(restore.group, '01b_context@0');
 });
 test('MXL comparison opens from the editor file menu and the Test Manager dropdown', () => {
     const command = 'kotTestToolkit.editorMenu.compareMxlWithFile';

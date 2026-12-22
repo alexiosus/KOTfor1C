@@ -41,6 +41,7 @@ export const agentUserCommands: Readonly<Record<string, string>> = {
     'agent.start': 'Starting the MCP server bootstraps access; run this from the native UI.',
     'agent.stop': 'Stopping this MCP server must not await its own active action.',
     'vanessaControl.applyCompiledSettings': 'Choosing which compiled settings to apply to a live session uses the native preview.',
+    'vanessaControl.restoreContext': 'Choosing which context variables to restore into a live session uses the native preview.',
     returnToRunningStep: 'Controls scrolling and auto-follow in the user’s active editor.',
     closeScenarioProperties: 'Dismisses automatic properties for the remainder of the user’s editing session until manually reopened.',
     newTemporaryScenario: 'Opens a user draft outside the project in the operating system temporary directory.',

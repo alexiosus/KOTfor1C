@@ -1,6 +1,6 @@
 import type { VanessaVariableValueType } from './vanessaControlVariables';
 
-export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
+export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'editorTabControl' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
     | 'clientProfilesRead' | 'clientProfilesWrite' | 'clientProfileGet' | 'clientProfileDelete' | 'clientConnect' | 'clientDisconnect' | 'clientClose'
     | 'variablesRead' | 'variablesWrite' | 'formTree' | 'formWindow' | 'formElement' | 'formWindows' | 'formActivateWindow' | 'recording' | 'formChecks' | 'formSuggestions'
     | 'environment' | 'runtimeSyntax' | 'runtimeSearch' | 'managerLog' | 'mcpTrace' | 'clientLog' | 'screenshotWindows' | 'screenshot' | 'screenshotDesktop'
@@ -124,6 +124,7 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         oneStep: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer' } },
         oneStepExact: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer', details: 'boolean', reload: 'boolean' },
             literals: { details: [true], reload: [false] } },
+        editorTabControl: { tool: 'manage_editor', fields: { action: 'string', filePath: 'string', saveChanges: 'boolean' }, literals: { action: ['activate_tab', 'close_tab'], saveChanges: [false] } },
         mxlOpen: { tool: 'execute_step_from_text', fields: { stepText: 'string' } },
         stop: { tool: 'stop_scenario', fields: {} },
         results: { tool: 'get_test_results', fields: { scenarioId: 'string' } },

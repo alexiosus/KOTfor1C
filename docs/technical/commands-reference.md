@@ -53,6 +53,7 @@
 | KOT - Выбрать MXL для сравнения | `kotTestToolkit.selectMxlForComparison` |
 | KOT - Сравнить MXL с выбранным | `kotTestToolkit.compareMxlWithSelected` |
 | KOT - Сравнить MXL… | `kotTestToolkit.compareMxlWithFile` |
+| KOT - Сравнить MXL с эталоном | `kotTestToolkit.vanessaControl.compareFailedMxl` |
 | KOT - Открыть файл | `kotTestToolkit.openFile` |
 | KOT - Показать файл в проводнике VS Code | `kotTestToolkit.revealFileInExplorer` |
 | KOT - Показать файл в системном проводнике | `kotTestToolkit.revealFileInOS` |
@@ -126,6 +127,8 @@
 | KOT - Переключить кнопки действий в редакторе | `kotTestToolkit.toggleEditorActionButtons` |
 | Открыть папку files текущего сценария | `kotTestToolkit.editorMenu.openCurrentScenarioFilesFolder` |
 | Открыть файл | `kotTestToolkit.editorMenu.openFile` |
+| Сравнить MXL… | `kotTestToolkit.editorMenu.compareMxlWithFile` |
+| Сравнить MXL с эталоном | `kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl` |
 | Показать файл в проводнике VS Code | `kotTestToolkit.editorMenu.revealFileInExplorer` |
 | Показать файл в системном проводнике | `kotTestToolkit.editorMenu.revealFileInOS` |
 | Создать вложенный сценарий | `kotTestToolkit.editorMenu.createNestedScenario` |
@@ -155,8 +158,8 @@
 | Найти вызовы текущего сценария | `kotTestToolkit.editorMenu.findCurrentFileReferences` |
 | Добавить открытый сценарий в избранное | `kotTestToolkit.editorMenu.addActiveScenarioToFavorites` |
 | Убрать открытый сценарий из избранного | `kotTestToolkit.editorMenu.removeActiveScenarioFromFavorites` |
-| Создать параметры запуска Vanessa (JSON) | `kotTestToolkit.editorMenu.generateFeatureJson` |
-| Запустить feature в Vanessa | `kotTestToolkit.editorMenu.runFeature` |
+| Создать параметры запуска (JSON) | `kotTestToolkit.editorMenu.generateFeatureJson` |
+| Запустить весь файл | `kotTestToolkit.editorMenu.runFeature` |
 | Управлять Vanessa из VS Code | `kotTestToolkit.vanessaControl` |
 | Запустить управляемую Vanessa | `kotTestToolkit.vanessaControl.start` |
 | Подключиться к запущенной Vanessa | `kotTestToolkit.vanessaControl.attach` |
@@ -170,26 +173,27 @@
 | Vanessa: Запустить с этого шага | `kotTestToolkit.vanessaControl.runFromLine` |
 | Vanessa: Выполнить сценарий с начала | `kotTestToolkit.vanessaControl.runScenario` |
 | Применить настройки собранного теста в Vanessa… | `kotTestToolkit.vanessaControl.applyCompiledSettings` |
-| KOT - Сравнить MXL с эталоном | `kotTestToolkit.vanessaControl.compareFailedMxl` |
-| Vanessa: Выполнить один шаг | `kotTestToolkit.editorMenu.vanessaControl.oneStep` |
-| Vanessa: Запустить с этого шага | `kotTestToolkit.editorMenu.vanessaControl.runFromLine` |
-| Vanessa: Выполнить сценарий с начала | `kotTestToolkit.editorMenu.vanessaControl.runScenario` |
-| Применить настройки собранного теста в Vanessa… | `kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings` |
+| Vanessa: Восстановить контекст до этого шага… | `kotTestToolkit.vanessaControl.restoreContext` |
+| Выполнить один шаг | `kotTestToolkit.editorMenu.vanessaControl.oneStep` |
+| Запустить с этого шага | `kotTestToolkit.editorMenu.vanessaControl.runFromLine` |
+| Запустить сценарий с начала | `kotTestToolkit.editorMenu.vanessaControl.runScenario` |
+| Применить настройки собранного теста… | `kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings` |
+| Восстановить переменные до этого шага… | `kotTestToolkit.editorMenu.vanessaControl.restoreContext` |
 | Переключить точку останова KOT | `kotTestToolkit.vanessaControl.toggleBreakpoint` |
-| Переключить точку останова KOT | `kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint` |
+| Переключить точку останова | `kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint` |
 | Точки останова Vanessa | `kotTestToolkit.vanessaControl.listBreakpoints` |
-| Точки останова Vanessa | `kotTestToolkit.editorMenu.vanessaControl.listBreakpoints` |
+| Список точек останова… | `kotTestToolkit.editorMenu.vanessaControl.listBreakpoints` |
 | Vanessa: Попробовать шаг YAML без сборки | `kotTestToolkit.vanessaControl.tryYamlStep` |
-| Vanessa: Попробовать шаг YAML без сборки | `kotTestToolkit.editorMenu.vanessaControl.tryYamlStep` |
+| Пробный запуск шага без сборки | `kotTestToolkit.editorMenu.vanessaControl.tryYamlStep` |
 | Vanessa: Переменные | `kotTestToolkit.vanessaControl.variables` |
 | Обновить переменные Vanessa | `kotTestToolkit.vanessaControl.variables.refresh` |
 | Записать строку | `kotTestToolkit.vanessaControl.variables.set` |
 | Удалить локальную переменную | `kotTestToolkit.vanessaControl.variables.delete` |
 | Vanessa: Выполнить выделенные шаги | `kotTestToolkit.vanessaControl.runSelection` |
-| Vanessa: Выполнить выделенные шаги | `kotTestToolkit.editorMenu.vanessaControl.runSelection` |
+| Выполнить выделенные шаги | `kotTestToolkit.editorMenu.vanessaControl.runSelection` |
 | Vanessa: Продолжить с точки остановки | `kotTestToolkit.vanessaControl.resume` |
 | Выполнить шаг YAML по карте сборки | `kotTestToolkit.vanessaControl.oneCompiledStep` |
-| Выполнить шаг YAML по карте сборки | `kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep` |
+| Выполнить скомпилированный шаг | `kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep` |
 | Начать запись действий | `kotTestToolkit.vanessaControl.recording.start` |
 | Остановить запись и вставить шаги | `kotTestToolkit.vanessaControl.recording.stop` |
 | Вставить полученные шаги сюда | `kotTestToolkit.vanessaControl.recording.insertHere` |

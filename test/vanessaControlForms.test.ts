@@ -22,7 +22,7 @@ const binding = { client: 'own-client-fingerprint', windowTitle: 'Own window', f
 test('MXL export resolves the actual element name on the confirmed client form without executing a test step', async () => {
     const formTree = tree.replace('Description [Description]', 'Printed form [SpreadsheetDocument]');
     const calls: { tool: string; args: Readonly<Record<string, unknown>> }[] = [];
-    const forms = new VanessaRuntimeForms({ identity: async () => binding, request: async (tool, args) => {
+    const forms = new VanessaRuntimeForms({ supportsActiveElement: true, identity: async () => binding, request: async (tool, args) => {
         calls.push({ tool, args });
         return reply(tool === 'get_form_analysis' ? formTree : 'Saved');
     } });
@@ -58,6 +58,21 @@ test('VA .47 observes focus changes inside the same form without rebuilding its 
     name = 'Save'; const next = await forms.refresh(first); assert.equal(next.form.activeElementPath, 'Form.Save');
     name = null; assert.equal((await forms.refresh(next)).form.activeElementPath, undefined);
     assert.equal(trees, 1);
+});
+
+test('active element caption may omit a trailing space from the actual Vanessa window caption', async () => {
+    const identity = { ...binding, windowTitle: 'Own window ' };
+    let window = 'Own window';
+    const forms = new VanessaRuntimeForms({ supportsActiveElement: true, identity: async () => identity, request: async tool => {
+        if (tool === 'get_form_analysis') { return reply(tree); }
+        return reply('# Активный элемент формы\n\n```json\n' + JSON.stringify({ state: 'focused',
+            window, form: { name: binding.formName }, element: { name: 'Description' } }) + '\n```');
+    } });
+    const snapshot = await forms.read();
+    assert.equal(snapshot.form.windowTitle, identity.windowTitle);
+    assert.equal(snapshot.form.activeElementPath, 'Form.Main.Description');
+    window = 'Other window';
+    await assert.rejects(forms.refresh(snapshot), /changed/u);
 });
 
 test('VA .47 retrieves native element suggestions without activation or another full form analysis', async () => {

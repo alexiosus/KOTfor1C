@@ -1701,25 +1701,36 @@
         "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
       },
       {
+        "command": "kotTestToolkit.vanessaControl.restoreContext",
+        "title": "%cmd.vanessaControl.restoreContext.title%",
+        "category": "%cmd.category%",
+        "enablement": "!inDebugMode"
+      },
+      {
         "command": "kotTestToolkit.editorMenu.vanessaControl.oneStep",
-        "title": "%cmd.vanessaControl.oneStep.title%",
+        "title": "%menu.vanessaControl.oneStep.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
-        "title": "%cmd.vanessaControl.runFromLine.title%",
+        "title": "%menu.vanessaControl.runFromLine.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
-        "title": "%cmd.vanessaControl.runScenario.title%",
+        "title": "%menu.vanessaControl.runScenario.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
-        "title": "%cmd.vanessaControl.applyCompiledSettings.title%",
+        "title": "%menu.vanessaControl.applyCompiledSettings.title%",
         "icon": "$(settings-gear)",
         "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+        "title": "%menu.vanessaControl.restoreContext.title%",
+        "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.vanessaControl.toggleBreakpoint",
@@ -1729,7 +1740,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
-        "title": "%cmd.vanessaControl.toggleBreakpoint.title%",
+        "title": "%menu.vanessaControl.toggleBreakpoint.title%",
         "enablement": "kotTestToolkit.vanessaControlConnected && !inDebugMode"
       },
       {
@@ -1740,7 +1751,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.listBreakpoints",
-        "title": "%cmd.vanessaControl.listBreakpoints.title%",
+        "title": "%menu.vanessaControl.listBreakpoints.title%",
         "enablement": "kotTestToolkit.vanessaControlConnected && !inDebugMode"
       },
       {
@@ -1751,7 +1762,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.tryYamlStep",
-        "title": "%cmd.vanessaControl.tryYamlStep.title%",
+        "title": "%menu.vanessaControl.tryYamlStep.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -1786,7 +1797,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runSelection",
-        "title": "%cmd.vanessaControl.runSelection.title%",
+        "title": "%menu.vanessaControl.runSelection.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -1803,7 +1814,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep",
-        "title": "%cmd.vanessaControl.oneCompiledStep.title%",
+        "title": "%menu.vanessaControl.oneCompiledStep.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -2821,6 +2832,10 @@
           "when": "false"
         },
         {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+          "when": "false"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
           "when": "false"
         },
@@ -2923,34 +2938,34 @@
           "group": "03_files@3"
         },
         {
-          "command": "kotTestToolkit.editorMenu.runFeature",
-          "when": "editorTextFocus && resourceExtname == .feature",
-          "group": "01_execution@0"
-        },
-        {
           "command": "kotTestToolkit.editorMenu.vanessaControl.oneStep",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
-          "group": "01_execution@2"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
-          "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
-          "group": "01_execution@3"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
-          "when": "resourceExtname == .feature && resourceScheme == file",
-          "group": "01_execution@4"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
-          "when": "kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file",
-          "group": "01_execution@5"
+          "group": "01_execution@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.runSelection",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml) && editorHasSelection",
           "group": "01_execution@1"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
+          "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
+          "group": "01_execution@2"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
+          "when": "resourceExtname == .feature && resourceScheme == file",
+          "group": "01_execution@3"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.runFeature",
+          "when": "editorTextFocus && resourceExtname == .feature",
+          "group": "01_execution@4"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+          "when": "(resourceExtname == .feature || resourceExtname == .yaml) && resourceScheme == file",
+          "group": "01b_context@0"
         },
         {
           "submenu": "kotTestToolkit.editorContext.execution",
@@ -2982,29 +2997,34 @@
       ],
       "kotTestToolkit.editorContext.execution": [
         {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
+          "when": "kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file",
+          "group": "01_session@0"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.generateFeatureJson",
           "when": "editorTextFocus && resourceExtname == .feature",
-          "group": "01_execution@0"
+          "group": "01_session@1"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml) && kotTestToolkit.vanessaControlConnected",
-          "group": "01_execution@1"
+          "group": "02_breakpoints@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.listBreakpoints",
           "when": "resourceExtname == .feature && kotTestToolkit.vanessaControlConnected",
-          "group": "01_execution@2"
+          "group": "02_breakpoints@1"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.tryYamlStep",
           "when": "resourceExtname == .yaml",
-          "group": "01_execution@3"
+          "group": "03_yaml@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep",
           "when": "resourceExtname == .yaml",
-          "group": "01_execution@4"
+          "group": "03_yaml@1"
         }
       ],
       "kotTestToolkit.editorContext.authoring": [
