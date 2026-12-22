@@ -388,14 +388,19 @@ test('discovery adds authored definitions without requiring runtime library root
     fileSystem.setFile('/workspace/tests/notes.feature', exportFeature('Authored export'));
     fileSystem.setFile('/workspace/tests/Steps.bsl', userStep('Custom test step'));
     fileSystem.setFile('/workspace/tests/generated/copy.feature', exportFeature('Generated export'));
+    const copyPath = '/workspace/tests/.notes.kot-run-12345678-1234-1234-1234-123456789abc.feature';
+    fileSystem.setFile(copyPath, exportFeature('Temporary export'));
     const service = createService(fileSystem, { watches: watchers });
     service.startProfile({ ...configuration('active'), libraryRootPaths: [], discoveryRootPaths: ['/workspace/tests'],
         discoveryExcludedPaths: ['/workspace/tests/generated'] });
     await service.waitForIdle();
     assert.deepEqual(service.getSnapshot()!.definitions.map(item => item.template).sort(), ['Authored export', 'Custom test step']);
     watchers.callbacks.get('/workspace/tests')!.create('/workspace/tests/generated/copy.feature');
+    watchers.callbacks.get('/workspace/tests')!.create(copyPath);
+    watchers.callbacks.get('/workspace/tests')!.change(copyPath);
     await service.waitForIdle();
     assert.equal(service.getSnapshot()!.definitions.length, 2);
+    assert.ok(!fileSystem.fileReads.includes(copyPath));
     service.dispose();
 });
 
@@ -463,6 +468,26 @@ test('routes an open file from an external configured library to its workspace p
 
     assert.equal(snapshot.workspaceFolderUri, localFileUri("/workspace"));
     assert.deepEqual(snapshot.definitions.map(item => item.template), ['External export']);
+});
+
+test('only KOT drafts in the temp directory inherit a single project, without becoming library sources', async t => {
+    const fileSystem = new MemoryFileSystem();
+    const service = createService(fileSystem);
+    t.after(() => service.dispose());
+    fileSystem.setFile('/workspace/active/exports.feature', exportFeature('Project export'));
+    const draft = path.join('kot-vanessa-draft-Abc123', 'draft.feature');
+    const resource = localFileUri(path.join(os.tmpdir(), draft));
+    service.startProfile(configuration('active'));
+    const snapshot = await service.ensureReady(resource);
+    assert.equal(service.getSnapshot(localFileUri(path.join(await fs.realpath(os.tmpdir()), draft))), snapshot);
+    assert.equal(service.getSnapshot(localFileUri(path.join(os.tmpdir(), 'external', draft))), null);
+    assert.equal(service.getSnapshot(localFileUri(path.join(os.tmpdir(), 'external', 'draft.feature'))), null);
+    assert.equal(service.getSnapshot(resource.replace('file:', 'untitled:')), null);
+    assert.deepEqual(snapshot.definitions.map(item => item.template), ['Project export']);
+    assert.equal(fileSystem.fileReads.some(file => file.endsWith('draft.feature')), false);
+    service.startProfile({ ...configuration('other', '/other/lib'), workspaceFolderPath: '/other', workspaceFolderUri: localFileUri('/other') });
+    assert.equal(service.getSnapshot(resource), null);
+    await assert.rejects(service.ensureReady(resource), /No project definition configuration/);
 });
 
 test('routes a restored compiled feature in an external FeatureFolder while project configuration loads', async t => {

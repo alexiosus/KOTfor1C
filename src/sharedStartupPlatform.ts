@@ -5,7 +5,7 @@ import { OneCInfobasePlatformError, runningOneCInfobasePlatform } from './oneCIn
 import { getSharedStartupInfobasePaths } from './startupInfobase';
 
 /** Every non-legacy consumer of the shared service IB uses the same platform policy. */
-export async function resolveSharedStartupPlatform(t: Translator): Promise<ConfiguredOneCPlatform | null> {
+export async function resolveSharedStartupPlatform(t: Translator, options?: { interactive?: boolean }): Promise<ConfiguredOneCPlatform | null> {
     const paths = getSharedStartupInfobasePaths();
     if (!paths) { throw new Error(t('Project folder must be opened.')); }
     let running: string | undefined;
@@ -16,5 +16,5 @@ export async function resolveSharedStartupPlatform(t: Translator): Promise<Confi
             : t('Could not determine the platform of the KOT service infobase. The operation was cancelled to avoid using a different 1C version.'));
     }
     return running ? { name: path.basename(path.dirname(path.dirname(running))), clientExePath: normalizeOneCClientExePath(running) }
-        : resolveOneCPlatformForLaunch(t, { promptUser: false });
+        : resolveOneCPlatformForLaunch(t, { promptUser: options?.interactive ? undefined : false });
 }

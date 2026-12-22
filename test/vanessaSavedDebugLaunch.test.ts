@@ -291,6 +291,7 @@ test('MCP runtime uses native library file search before VanessaExt is connected
     assert.equal(json.ИмяФайлаЛогВыполненияСценариев, path.join(f.root, 'runtime', 'logs', 'vanessa-mcp-9876.log').replace(/\\/gu, '/'));
     const second = await f.provider.writeVanessaManualDebugJson({}, { mode: 'scenario', clients: [] }, 'other-feature', f.root, 9876);
     assert.equal(JSON.parse(fs.readFileSync(second, 'utf8')).ИмяФайлаЛогВыполненияСценариев, json.ИмяФайлаЛогВыполненияСценариев);
+    assert.equal(JSON.parse(fs.readFileSync(second, 'utf8')).ИспользоватьКомпонентуVanessaExt, true);
     assert.equal(json.logtotext, true);
     assert.equal(original.logtotext, false);
     assert.equal(json.logstepstotext, true);

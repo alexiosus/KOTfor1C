@@ -44,14 +44,13 @@ test('project identities remain portable and scenario metadata follows its UID a
     await fs.cp(firstRoot, secondRoot, { recursive: true });
     const cloned = new ProjectLibraryStore(secondRoot);
     const originalSnapshot = await first.read();
-    const { order: _personal, ...sharedMetadata } = originalSnapshot.metadata[projectEntityKey(scenario)];
-    assert.deepEqual((await cloned.read()).metadata[projectEntityKey(scenario)], sharedMetadata);
+    assert.deepEqual((await cloned.read()).metadata[projectEntityKey(scenario)], originalSnapshot.metadata[projectEntityKey(scenario)]);
     const moved = { ...scenario, uid: 'abc-123', relativePath: 'tests/renamed/scen.yaml' };
     assert.equal(projectEntityKey(moved), projectEntityKey(scenario));
     await cloned.setMetadata(moved, { description: 'Updated' });
     const snapshot = await cloned.read();
     assert.equal(snapshot.metadata[projectEntityKey(moved)].groupId, group.id);
-    assert.equal(snapshot.metadata[projectEntityKey(moved)].order, undefined);
+    assert.equal(snapshot.metadata[projectEntityKey(moved)].order, 4);
     assert.equal(snapshot.identities[projectEntityKey(moved)].relativePath, moved.relativePath);
     await assert.rejects(fs.stat(cloned.metadataFilePath(scenario)), { code: 'ENOENT' });
     for (const identity of [moved, feature]) {
@@ -195,7 +194,7 @@ test('deleting a group preserves explicit ungrouped membership and unrelated met
     const group = await store.ensureGroup('Sales', 'main');
     await store.setMetadata(scenario, { groupId: group.id, description: 'Keep', category: 'Sales', order: 0 });
     await store.deleteGroup(group.id);
-    assert.deepEqual((await store.read()).metadata[projectEntityKey(scenario)], { groupId: '', description: 'Keep', category: 'Sales' });
+    assert.deepEqual((await store.read()).metadata[projectEntityKey(scenario)], { groupId: '', description: 'Keep', category: 'Sales', order: 0 });
     await store.setMetadata(scenario, { description: '', category: '', order: null });
     assert.deepEqual((await store.read()).metadata[projectEntityKey(scenario)], { groupId: '', description: '', category: '' });
 });

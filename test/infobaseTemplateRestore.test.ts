@@ -9,7 +9,7 @@ import * as confirmations from '../src/infobaseDestructiveConfirmation';
 import * as commandDisplay from '../src/processCommandDisplay';
 
 function harness(options: { templateCancelled?: boolean; confirmed?: boolean; fileCancelled?: boolean } = {}) {
-    const calls = { templateKinds: [] as string[], filePickers: 0, confirmations: [] as any[], commands: [] as string[][] };
+    const calls = { templateKinds: [] as string[], filePickers: 0, confirmations: [] as any[], commands: [] as string[][], notifications: [] as string[] };
     const state = new Map<string, any>();
     const translate = (message: string, ...args: string[]) => message.replace(/\{(\d+)\}/gu, (_, i) => args[Number(i)] ?? '');
     const target = { infobasePath: 'Srvr="qa-server";Ref="sales";', displayName: 'Sales QA', roles: ['vanessa'], launcherName: null };
@@ -29,6 +29,7 @@ function harness(options: { templateCancelled?: boolean; confirmed?: boolean; fi
                     calls.confirmations.push({ title, detail, confirm });
                     return options.confirmed ? confirm : undefined;
                 },
+                showInformationMessage: async (message: string) => { calls.notifications.push(message); },
                 withProgress: async (_options: unknown, run: () => unknown) => run(),
                 createOutputChannel: () => ({ appendLine() {}, append() {} })
             }
@@ -82,6 +83,7 @@ test('restores the selected demo template into the existing infobase through the
     assert.equal(command.includes('CREATEINFOBASE'), false);
     const metadata = h.state.get('infobaseManager.metadataByPath') as Record<string, { stateHint: string }>;
     assert.equal(Object.values(metadata)[0]?.stateHint, 'ready');
+    assert.deepEqual(h.calls.notifications, ['Infobase restored from DT: Sales QA']);
 });
 
 for (const options of [{ templateCancelled: true }, { confirmed: false }]) {
@@ -92,6 +94,7 @@ for (const options of [{ templateCancelled: true }, { confirmed: false }]) {
         assert.equal(h.calls.filePickers, 0);
         assert.equal(h.calls.confirmations.length, options.templateCancelled ? 0 : 1);
         assert.equal(h.calls.commands.length, 0);
+        assert.deepEqual(h.calls.notifications, []);
         assert.equal(h.state.size, 0);
     });
 }

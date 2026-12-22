@@ -1,5 +1,5 @@
 import { parseDocument } from 'yaml';
-import { ScenarioYamlDocument } from './scenarioYamlDocument';
+import { ScenarioYamlDocument, type SourceEdit } from './scenarioYamlDocument';
 import { applyPropertyCatalogPresentation } from './scenarioPropertiesCatalogPresentation';
 import type { ScenarioPropertiesCatalogs } from './scenarioPropertiesCatalogs';
 import type { ScenarioIdentityChangeResult } from './scenarioPropertyIdentity';
@@ -9,12 +9,13 @@ import { fillMissingCompilerProcessDefaults } from './compilerProcessDefaults';
 import { findLinkedScenarioSettings, selectScenarioSettings, type ScenarioPropertiesSource } from './scenarioPropertiesBindings';
 import {
     readScenarioProperties, applyScenarioPropertyEdit, addScenarioPropertyRecord, removeScenarioPropertyRecord,
-    moveScenarioPropertyRecord, applyYamlMapField
+    moveScenarioPropertyRecord, applyYamlMapField, scenarioParameterReferenceEdits
 } from './scenarioPropertiesModel';
 
-export interface ScenarioPropertiesDocument extends ScenarioPropertiesSource { readonly version: number; dirty: boolean; readonly scriptText?: string; readonly scriptUri?: string }
+export interface ScenarioPropertiesDocument extends ScenarioPropertiesSource { readonly version: number; dirty: boolean; readonly scriptText?: string; readonly scriptUri?: string; readonly scriptVersion?: number }
 type Model = ReturnType<typeof readScenarioProperties>;
-interface BoundDocument { uri: string; version: number; model: Model; scriptUri?: string }
+interface BoundDocument { uri: string; version: number; model: Model; scriptUri?: string; scriptVersion?: number }
+export class ParameterRenameCancelled extends Error {}
 export interface ScenarioVariantLimitWarning { readonly count: string; readonly limit: number }
 export interface ScenarioPropertiesState {
     source: BoundDocument | null;
@@ -32,6 +33,7 @@ export interface ScenarioPropertiesState {
     catalogs?: ScenarioPropertiesCatalogs;
     error?: string;
     mutationError?: boolean;
+    cancelledRename?: string;
     uriMoves?: ScenarioIdentityChangeResult['uriMoves'];
 }
 export interface ScenarioPropertiesHost {
@@ -39,7 +41,8 @@ export interface ScenarioPropertiesHost {
     loadCatalogs?(source: ScenarioPropertiesDocument, candidates: ScenarioPropertiesSource[], settings?: ScenarioPropertiesSource,
         parseCandidate?: (source: ScenarioPropertiesSource) => ScenarioYamlDocument): Promise<ScenarioPropertiesCatalogs>;
     readDocument(uri: string): Promise<ScenarioPropertiesDocument>;
-    replaceDocument(before: ScenarioPropertiesDocument, text: string): Promise<boolean>;
+    replaceDocument(before: ScenarioPropertiesDocument, text: string, scriptEdits?: readonly SourceEdit[],
+        rename?: { from: string; to: string }): Promise<boolean>;
     saveDocument(uri: string): Promise<boolean>;
     listSettings(source: ScenarioPropertiesDocument): Promise<ScenarioPropertiesSource[]>;
     /** Only adjacent settings; never wait for the recursive project inventory. */
@@ -98,9 +101,11 @@ export class ScenarioPropertiesSession {
             const document = await this.host.readDocument(uri);
             const model = readScenarioProperties(document.text, document.scriptText);
             if (model.kind !== 'scenario' && model.kind !== 'process') { throw new Error('Choose a scenario or process source.'); }
-            if (this.sourceUri !== uri) { this.state.selectedSettingsUri = null; }
-            this.sourceUri = uri;
-            if (this.actionError?.uri !== uri) { this.actionError = undefined; }
+            // VS Code can return an already open document with different path casing.
+            // Use its identity for both the session and the state sent to the webview.
+            if (this.sourceUri !== document.uri) { this.state.selectedSettingsUri = null; }
+            this.sourceUri = document.uri;
+            if (this.actionError?.uri !== document.uri) { this.actionError = undefined; }
             return this.load(immediate);
         });
     }
@@ -208,7 +213,7 @@ export class ScenarioPropertiesSession {
         }
         const initialDisplayOrder = !sameSource ? await this.host.readDisplayOrder?.(source, String(initialMetadata?.values.groupId ?? '')) : this.state.displayOrder;
         if (generation !== this.generation) { return this.state; }
-        this.state = { ...this.state, source: { uri: source.uri, version: source.version, model, scriptUri: source.scriptUri }, loading: true, variantLimitWarning,
+        this.state = { ...this.state, source: { uri: source.uri, version: source.version, model, scriptUri: source.scriptUri, scriptVersion: source.scriptVersion }, loading: true, variantLimitWarning,
             autoFill: presentation?.autoFill,
             ...(!sameSource ? { catalogs: undefined, settings: [], selectedSettingsUri: null, metadata: initialMetadata, groups: initialGroups ?? [], canCreateSettings: initiallyMain, displayOrder: initialDisplayOrder } : {}),
             dirty: source.dirty || sameSource && this.state.dirty };
@@ -291,11 +296,19 @@ export class ScenarioPropertiesSession {
         return this.serial(async () => {
             const message = object(value);
             delete this.state.uriMoves;
+            delete this.state.cancelledRename;
             const target = (message.edit ?? message.target ?? {}) as Record<string, unknown>;
             const key = JSON.stringify([message.command, message.documentUri, target.section, target.recordKey, target.stepUid, target.field ?? message.field ?? message.action]);
             let error: string | undefined;
             try { await this.perform(message); }
-            catch (reason) { error = reason instanceof Error ? reason.message : String(reason); }
+            catch (reason) {
+                if (reason instanceof ParameterRenameCancelled) {
+                    this.state.cancelledRename = string(target.recordKey);
+                    this.state.mutationError = true;
+                    return this.state;
+                }
+                error = reason instanceof Error ? reason.message : String(reason);
+            }
             if (error) { this.actionError = { uri: this.sourceUri, key, message: error }; }
             else if (this.actionError?.key === key) { this.actionError = undefined; delete this.state.error; }
             const navigation = message.command === 'action' && ['openSource', 'openFeature', 'openText', 'openSettings', 'openMetadata', 'openReference', 'copyPath', 'pin', 'dismissError'].includes(String(message.action));
@@ -347,9 +360,10 @@ export class ScenarioPropertiesSession {
         }
         return document;
     }
-    private async replace(document: ScenarioPropertiesDocument, text: string): Promise<void> {
-        if (text === document.text) { return; }
-        if (!await this.host.replaceDocument(document, text)) { throw new Error('The document changed before applying properties.'); }
+    private async replace(document: ScenarioPropertiesDocument, text: string, scriptEdits?: readonly SourceEdit[],
+        rename?: { from: string; to: string }): Promise<void> {
+        if (text === document.text && !scriptEdits?.length) { return; }
+        if (!await this.host.replaceDocument(document, text, scriptEdits, rename)) { throw new Error('The document changed before applying properties.'); }
         const edited = this.edited.get(this.sourceUri!) ?? new Set<string>();
         edited.add(document.uri); this.edited.set(this.sourceUri!, edited);
     }
@@ -378,7 +392,7 @@ export class ScenarioPropertiesSession {
         const resources = this.edited.get(previous); this.edited.delete(previous);
         if (resources) { this.edited.set(result.sourceUri, new Set(Array.from(resources, map))); }
         if (this.actionError?.uri === previous) { this.actionError.uri = result.sourceUri; }
-        this.state = { ...this.state, source: { uri: current.uri, version: current.version, model: after, scriptUri: current.scriptUri },
+        this.state = { ...this.state, source: { uri: current.uri, version: current.version, model: after, scriptUri: current.scriptUri, scriptVersion: current.scriptVersion },
             settings: this.state.settings.map(document => ({ ...document, uri: map(document.uri) })),
             selectedSettingsUri: this.state.selectedSettingsUri ? map(this.state.selectedSettingsUri) : null,
             metadata: this.state.metadata ? { ...this.state.metadata, uri: map(this.state.metadata.uri) } : null,
@@ -495,8 +509,19 @@ export class ScenarioPropertiesSession {
             if (document.uri === this.sourceUri && ['header', 'ДанныеСценария', 'ДанныеПроцесса'].includes(section) && action && ['rename', 'changeCode', 'systemFunction'].includes(action)) {
                 await this.runAction(action, document, string(target.value)); return;
             }
-            text = applyScenarioPropertyEdit(document.text, { section, stepUid, field: string(target.field), value: string(target.value),
-                ...(target.recordKey === undefined ? {} : { recordKey: string(target.recordKey) }) });
+            const edit = { section, stepUid, field: string(target.field), value: string(target.value),
+                ...(target.recordKey === undefined ? {} : { recordKey: string(target.recordKey) }) };
+            text = applyScenarioPropertyEdit(document.text, edit);
+            if (generated && section === 'ПараметрыСценария' && edit.field === 'Имя' && edit.recordKey && edit.recordKey !== edit.value) {
+                const bound = this.state.source!;
+                if (document.scriptUri !== bound.scriptUri || document.scriptVersion !== (message.scriptVersion ?? bound.scriptVersion)) {
+                    throw new Error('The document changed. Refresh the properties and retry the edit.');
+                }
+                const scriptEdits = document.scriptUri && document.scriptText !== undefined
+                    ? scenarioParameterReferenceEdits(document.scriptText, edit.recordKey, edit.value) : undefined;
+                await this.replace(document, text, scriptEdits, { from: edit.recordKey, to: edit.value });
+                return;
+            }
         } else if (command === 'addRecord') {
             text = addScenarioPropertyRecord(document.text, { section, stepUid });
         } else if (command === 'removeRecord') {

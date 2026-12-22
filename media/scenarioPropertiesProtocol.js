@@ -33,12 +33,12 @@
         base: 'Select infobase', users: 'Select users', addRecord: 'Add record', removeRecord: 'Remove record',
         addSteps: 'Add process step', addNested: 'Add nested scenario', openReference: 'Open referenced definition',
         moveUp: 'Move up', moveDown: 'Move down', dragRecord: 'Drag to reorder', dropAtEnd: 'Move record to the end',
-        groupId: 'Group', ungrouped: 'Ungrouped', order: 'Display order (local)', description: 'Description', category: 'Category',
+        groupId: 'Group', ungrouped: 'Ungrouped', order: 'Display order', description: 'Description', category: 'Category',
         newGroup: 'New group',
         files: 'Files', dropAttachments: 'Drop files anywhere in this panel to attach them to the test.',
         openAttachment: 'Open attachment', revealAttachments: 'Open folder', deleteAttachment: 'Delete attachment', renameAttachment: 'Rename attachment',
         addAttachments: 'Add files', insertAttachment: 'Insert file name',
-        parameterConsequences: 'Renaming updates declarations and bracket references in this scenario. Arguments in callers remain unchanged.',
+        parameterConsequences: 'Renaming updates references in this scenario. You can also update arguments in its callers.',
         nestingHint: 'Declarations do not change execution order. Edit calls and arguments in the scenario text.',
         processHint: 'Steps run in the listed order.', selectSettingsHint: 'Select a settings file to edit its values.',
         invalidState: 'Properties are unavailable. Open YAML to check the source.',
@@ -129,6 +129,8 @@
                     if (!document) { continue; }
                     message.documentUri = document.uri;
                     message.documentVersion = document.version;
+                    if (message.command === 'edit' && message.edit.section === 'ПараметрыСценария' && message.edit.field === 'Имя' &&
+                        revision(document.scriptVersion)) { message.scriptVersion = document.scriptVersion; }
                     if (message.command === 'fillProcessDefaults') { message.sourceVersion = state.source.version; }
                 }
                 active = true;

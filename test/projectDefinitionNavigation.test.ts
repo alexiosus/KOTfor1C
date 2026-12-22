@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { capturedLocation } from '../src/projectDefinition';
+import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { buildScenarioCatalog } from '../src/scenarioCatalog';
 
 interface DefinitionLocation {
     uri: string;
@@ -94,7 +96,7 @@ const vscode = {
     }
 };
 
-function loadNavigationModule(): Record<string, unknown> {
+function loadNavigationModule(nativeLocations: ReadonlyMap<string, DefinitionLocation> = new Map()): Record<string, unknown> {
     const ts = require(path.join(process.cwd(), 'node_modules', 'typescript')) as typeof import('typescript');
     const source = fs.readFileSync(
         path.join(process.cwd(), 'src', 'projectDefinitionNavigation.ts'),
@@ -115,6 +117,9 @@ function loadNavigationModule(): Record<string, unknown> {
             if (specifier === './kotInteraction') { return nativeInteraction; }
             if (specifier === 'vscode') { return vscode; }
             if (specifier === './featureNestedScenarioUtils') { return nestedModule.exports; }
+            if (specifier === './spprScenarioFiles.js') {
+                return { resolveScenarioScriptLocation: async (location: DefinitionLocation) => nativeLocations.get(location.uri) ?? location };
+            }
             return specifier === './projectDefinition' ? { capturedLocation } : {};
         },
         console
@@ -213,6 +218,39 @@ test('nested scenario navigation targets its YAML definition', async () => {
     assert.equal((links[0] as any).targetUri.toString(), 'file:///repo/tests/checkout.yaml');
     assert.equal((links[0] as any).originSelectionRange.start.character, 4);
     assert.equal((links[0] as any).originSelectionRange.end.character, 18);
+});
+
+test('F12 and opening a definition navigate to a called main scenario from native and compiled sources', async t => {
+    const target = 'file:///repo/first/meta.yaml';
+    const script = 'file:///repo/first/scen.feature';
+    const name = 'I_start_my_first_launch_templates';
+    const catalog = buildScenarioCatalog([
+        { name, yamlFileUri: vscode.Uri.parse(target) as any, relativePath: 'first', hasTestSettings: true },
+        { name: '0084_Monkey_tests', yamlFileUri: vscode.Uri.parse('file:///repo/monkey/meta.yaml') as any, relativePath: 'monkey', hasTestSettings: true }
+    ]);
+    const subscribe = () => ({ dispose() {} });
+    const resolver = new ProjectDefinitionResolver({
+        local: { getSnapshot: () => null, ensureReady: async () => { throw new Error('No local definitions'); }, onDidChangeSnapshot: subscribe },
+        scenarios: { getScenarioCatalog: () => catalog, ensureFreshScenarioCatalog: async () => catalog, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => resolver.dispose());
+    const exports = loadNavigationModule(new Map([[target, location(script, 1)]]));
+    const Provider = exports.ProjectDefinitionProvider as new (resolver: object) => { provideDefinition: (...args: any[]) => Promise<any[]> };
+    const provider = new Provider(resolver);
+    for (const [source, invocation] of [
+        ['file:///repo/monkey/scen.feature', `And ${name}`],
+        ['file:///repo/0084_Monkey_tests.feature', `    *And ${name}`]
+    ]) {
+        const document = { uri: vscode.Uri.parse(source), lineAt: () => ({ text: invocation }) };
+        const links = await provider.provideDefinition(document, new Position(0, 10), { isCancellationRequested: false });
+        assert.equal(links.length, 1);
+        assert.equal(links[0].targetUri.toString(), script);
+        assert.equal(links[0].targetSelectionRange.start.line, 1);
+    }
+    const open = exports.openProjectDefinitionHandler as (...args: any[]) => Promise<boolean>;
+    assert.equal(await open(`mainScenario:${target}`, vscode.Uri.parse('file:///repo/0084_Monkey_tests.feature'), resolver), true);
+    assert.equal(opened.at(-1)?.uri, script);
 });
 
 test('built-in definitions without source locations do not navigate', async () => {

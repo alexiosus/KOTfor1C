@@ -6,6 +6,20 @@ const placeholder = /(["'])\s*%(\d+)\s+[^"']*?\1/gu;
 const strip = (text: string) => text.replace(keyword, '$2');
 const fold = (text: string) => text.replace(/\s+/gu, ' ').toLocaleLowerCase();
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/\s+/gu, '\\s+');
+
+/** Generated checks already written in the requested language do not need a catalog lookup. */
+export function needsVanessaFormTranslation(text: string, language: 'en' | 'ru'): boolean {
+    const lines = text.split(/\r\n|\r|\n/u);
+    const scanned = scanCompilerLines(lines);
+    const foreign = language === 'en' ? /\p{Script=Cyrillic}/u : /[A-Za-z]/u;
+    return lines.some((line, index) => {
+        if (scanned[index].kind !== 'code') { return false; }
+        const invocation = keyword.exec(line);
+        if (!invocation) { return false; }
+        const literals = invocation[2].replace(/"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'/gu, '');
+        return foreign.test(invocation[1] + literals);
+    });
+}
 interface Pattern { expression: RegExp; prefix: string; indexes: number[]; target: string; docString?: { invoke: string; target: string } }
 const cache = new WeakMap<readonly BuiltInStepDefinition[], Map<'en' | 'ru', readonly Pattern[]>>();
 function patterns(steps: readonly BuiltInStepDefinition[], language: 'en' | 'ru'): readonly Pattern[] {

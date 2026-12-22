@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { VanessaControlSession } from '../src/vanessaControlSession';
+import { VanessaControlBusyError, withVanessaCommand } from '../src/vanessaControlLease';
 import { VanessaAuthoringError } from '../src/vanessaControlAuthoring';
 import type { VanessaControlTransport } from '../src/vanessaControlTransport';
 import { createProjectDefinitionView } from '../src/projectDefinition';
 import { parseExportScenarios } from '../src/exportScenarioParser';
 import { prepareVanessaResultSources } from '../src/vanessaControlStepSources';
+import { isVanessaRunFeatureCopy } from '../src/vanessaRunFeatureCopy';
+import { applyVanessaContextRestore, planVanessaContextRestore } from '../src/vanessaControlContextRestore';
 
 const tools = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.45/tools.json', 'utf8')).tools;
 
@@ -44,6 +50,64 @@ test('in-flight requests expose a safe tool label until completion, without requ
     assert.equal((session.snapshot as any).request?.tool, 'get_vanessa_automation_state');
     assert.equal(session.snapshot.request?.background, true);
     release(); await pending; assert.equal((session.snapshot as any).request, undefined); await session.detach();
+});
+
+test('failed MXL capture verifies the active profile and run with multiple connected clients', async () => {
+    const profiles = JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/profiles.live.json', 'utf8')).list.content[0].text.replaceAll('❌ не подключён', '✅ подключён');
+    const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
+    let profile = 'KOT Probe'; let runId = 'actual-run';
+    const captures: Record<string, unknown>[] = [];
+    const wire = fake(async (name, args) => {
+        if (name === 'get_vanessa_automation_state') { return text(JSON.stringify({ schemaVersion: '1.1', ok: true, isRunning: false, runId,
+            testClientConnected: true, testClientProfile: profile })); }
+        if (name === 'manage_test_client_profiles') { return text(profiles); }
+        if (name === 'get_active_window_data') { return text(args.type === 'window_caption' ? 'Own window' : 'Own.Form'); }
+        if (name === 'get_form_analysis') { return text('# Анализ текущей формы\n\n## Элементы формы\n```text\n- Own window [] {Тестируемое окно клиентского приложения} {Видимость:Да}\n-- Own form [Own.Form] {Тестируемая форма} {Видимость:Да}\n--- Spreadsheet [Spreadsheet] {ТестируемоеПолеФормы} {Видимость:Да}\n```'); }
+        if (name === 'get_active_form_element') { return text('# Активный элемент формы\n\n```json\n{"state":"no_focus","window":"Own window","form":{"name":"Own.Form"}}\n```'); }
+        if (name === 'save_table_document_to_file') { captures.push({ ...args }); return text('Saved'); }
+        return text('');
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.47/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession(); await session.attach(wire, 'http://localhost:9876');
+    const expected = { profile: 'KOT Probe', runId: 'actual-run' };
+    const save = () => session.withFormControl(forms => forms.saveTableDocument('Spreadsheet', 'C:\\temp\\actual.mxl'), undefined, expected);
+    await save();
+    assert.deepEqual(captures, [{ file_name: 'C:\\temp\\actual.mxl', form_element_name: 'Spreadsheet', format: 'mxl' }]);
+    profile = 'Этот клиент'; await assert.rejects(save(), /test client changed/u);
+    profile = 'KOT Probe'; runId = 'next-run'; await assert.rejects(save(), /test client changed/u);
+    assert.equal(captures.length, 1);
+    await session.detach();
+});
+
+test('VA .54 confirms an MXL failure after its one-step error while the running flag is briefly still set', async () => {
+    const file = 'C:\\Tests\\mxl.feature'; const step = 'Given "SpreadsheetDocument" spreadsheet document is equal to "Reference" by template';
+    const json = (value: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', ...value }) }] });
+    let executed = false; let polls = 0;
+    const wire = fake(async name => {
+        if (name === 'get_vanessa_automation_state') {
+            return json({ ok: true, vaVersion: 'ver 1.2.043.54', runId: executed ? 'new' : 'old', isRunning: executed && ++polls <= 2,
+                currentFeature: { fullPath: file }, currentStep: { lineNumber: 4, status: executed ? 'failed' : '' } });
+        }
+        if (name === 'get_test_results') {
+            return executed ? json({ ok: true, isRunning: polls <= 2, isComplete: true, runId: 'new', status: 'failed', featurePath: file,
+                failedStep: { lineNumber: 4, name: step }, steps: [{ lineNumber: 4, status: 'failed', name: step }], error: { message: 'MXL mismatch' } }) :
+                json({ ok: false, isRunning: false, runId: 'old' });
+        }
+        if (name === 'execute_feature_step') {
+            executed = true; return { isError: true, content: [{ type: 'text', text: 'ACTION_FAILED: [Failed] MXL mismatch' }] };
+        }
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: `# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${file}\n\n## Активный документ\n- Строка: 4` }] }; }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession(); await session.attach(wire, 'http://localhost:9876');
+    await session.run('oneStep', file, 4).catch(error => assert.match(String(error), /MXL mismatch/u));
+    assert.equal(session.snapshot.status, 'ready');
+    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.failure?.stepDescription, step);
+    assert.equal(wire.calls.filter(name => name === 'execute_feature_step').length, 1);
+    assert.ok(polls >= 3);
+    await session.detach();
 });
 
 test('client list polling is marked as background without hiding the request from session observers', async () => {
@@ -326,6 +390,75 @@ function fake(call?: VanessaControlTransport['callTool']): VanessaControlTranspo
     return instance;
 }
 
+test('context restoration executes selected numeric assignments in a temporary feature when text steps are unavailable', async () => {
+    const original = 'C:\\KOT\\original.feature';
+    const originalText = '# language: en\nFeature: Original\nScenario: Source\n    And target\n';
+    let active = original; let temporary: string | undefined; let currentLine = 4;
+    let rejectStep = false;
+    const commands: string[] = []; const live = new Map([['Other', 'preserved']]);
+    const reply = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
+    const wire = fake(async (name, args) => {
+        if (name === 'get_vanessa_automation_state') { return reply(JSON.stringify({ schemaVersion: '1.1', ok: true,
+            vaVersion: 'ver 1.2.043.54', isRunning: false, currentFeature: { fullPath: active } })); }
+        if (name === 'get_editor_state') {
+            const content = active === original ? originalText : fs.readFileSync(active, 'utf8');
+            return reply(`# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${active}\n\n## Активный документ\n- Строка: ${currentLine}\n\n### Содержимое\n\`\`\`gherkin\n${content}\n\`\`\``);
+        }
+        if (name === 'manage_variables') {
+            assert.equal(args.action, 'get', 'String-only MCP must not write numeric or logical variable types');
+            return reply('# Переменные контекста\n\n## Контекст ($var$)\n' + [...live].map(([key, value]) => `- \`${key}\` = ${value}`).join('\n'));
+        }
+        if (name === 'execute_feature_step') {
+            temporary = String(args.filePath); active = temporary; currentLine = Number(args.lineNumber);
+            assert.ok(isVanessaRunFeatureCopy(temporary));
+            assert.equal(args.details, true); assert.equal(args.reload, false);
+            const line = fs.readFileSync(temporary, 'utf8').split('\n')[currentLine - 1].trim();
+            commands.push(line);
+            if (currentLine === 4) { live.set('Timeout', '20'); }
+            else { live.set('Enabled', 'Нет'); }
+            return reply(`# Шаг выполнен\n- mode: Loaded\n- reloaded: true\n- requestedLine: ${currentLine}\n- executedLine: ${rejectStep ? currentLine + 1 : currentLine}\n- featureFile: ${temporary}\n- treeFile: ${temporary}`);
+        }
+        if (name === 'manage_editor') {
+            commands.push(String(args.action));
+            if (args.action === 'activate_tab') { assert.equal(args.filePath, original); active = original; }
+            else { assert.equal(args.filePath, temporary); assert.equal(args.saveChanges, false); }
+            return reply('OK');
+        }
+        return reply('');
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools
+        .filter((tool: { name: string }) => tool.name !== 'execute_step_from_text');
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876/mcp');
+    try {
+        assert.equal(session.snapshot.capabilities?.mxlOpen.supported, false);
+        assert.equal(session.supportsContextRestoreSteps, true);
+        const preview = await session.withVariableControl(variables => variables.list());
+        const sourceText = '# language: en\nFeature: Context\nScenario: Restore\n    And I save "20" in "Timeout" variable\n    And I save "False" in "Enabled" variable\n    And target';
+        const plan = planVanessaContextRestore({ filePath: original, sourceText, targetLineNumber: 6, runtimeVariables: preview,
+            canExecuteAssignmentStep: session.supportsContextRestoreSteps, variableValueTypes: session.snapshot.capabilities?.variablesWrite.valueTypes });
+        const outcome = await session.withVariableControl((variables, execute) => applyVanessaContextRestore(plan.items, preview, variables, execute, () => true),
+            undefined, { language: 'en', steps: plan.items.map(item => item.stepText) });
+        assert.equal(outcome.errors.length, 0);
+        assert.deepEqual(outcome.applied.map(item => [item.name, item.value]), [['Timeout', '20'], ['Enabled', 'Нет']]);
+        assert.deepEqual(commands, ['And I save "20" in "Timeout" variable', 'And I save "False" in "Enabled" variable', 'activate_tab', 'close_tab']);
+        assert.equal(live.get('Other'), 'preserved');
+        assert.equal(active, original);
+        assert.ok(temporary && !fs.existsSync(temporary));
+        assert.ok(!wire.calls.includes('run_scenario'));
+
+        rejectStep = true;
+        live.delete('Timeout'); live.delete('Enabled'); commands.length = 0;
+        const rejected = await session.withVariableControl((variables, execute) => applyVanessaContextRestore(plan.items, preview, variables, execute, () => true),
+            undefined, { language: 'en', steps: plan.items.map(item => item.stepText) });
+        assert.equal(rejected.applied.length, 0);
+        assert.equal(rejected.errors.length, 2);
+        assert.deepEqual(commands, ['And I save "20" in "Timeout" variable', 'activate_tab', 'close_tab']);
+        assert.equal(active, original);
+        assert.ok(temporary && !fs.existsSync(temporary));
+    } finally { await session.detach(); }
+});
+
 test('exact line execution follows the Vanessa version threshold and the advertised arguments', async () => {
     const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
     const idle = fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8');
@@ -369,45 +502,174 @@ test('a whole run keeps the early failure even when the latest scenario passed',
     await session.detach();
 });
 
-test('only the window-mask precheck is retried, and the flag is restored before the next run', async () => {
+for (const [key, settingPath, syntaxError] of [
+    ['MCPCheckSpaceBeforeStarInWindowTitle', 'MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна', 'Перед последним символом * не должно быть пробела.'],
+    ['MCPCheckEmptyStepGroups', 'MCPПроверятьПустыеГруппыШагов', 'Обнаружена пустая группа шагов в тексте сценария. Пустых групп быть не должно.']
+]) {
+    test(`${key} is retried after a syntax rejection and restored before the next run`, async () => {
+        const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+        const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
+        let current = 'true'; let revision = 0; let runs = 0; let modeRequiresMask = true;
+        const writes: string[] = [];
+        const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
+        const wire = fake(async (name, args) => {
+            if (name === 'get_vanessa_automation_state') { return idle; }
+            if (name === 'get_va_settings' || name === 'manage_va_settings') {
+                assert.equal(args.key, key);
+                const write = name === 'manage_va_settings';
+                if (write) {
+                    assert.equal(args.expected_revision, revision); assert.equal(args.expected_current_value, current);
+                    current = String(args.value); writes.push(current); revision++;
+                }
+                return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
+                    applied: write ? [settingPath] : [], item: { path: settingPath, current, settable: true } }));
+            }
+            if (name !== 'run_scenario') { return reply(''); }
+            runs++;
+            if (!modeRequiresMask) { return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nНе найден шаг', true); }
+            return current === 'true' ? reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\n' + syntaxError, true)
+                : reply('Выполнение сценариев закончено. Ошибок нет.');
+        });
+        wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        try {
+            await session.run('runFeature', 'C:\\KOT\\mask.feature', 1);
+            assert.equal(runs, 2);
+            assert.deepEqual(writes, ['false', 'true']);
+            modeRequiresMask = false;
+            await assert.rejects(session.run('runFeature', 'C:\\KOT\\other.feature', 1), /Не найден шаг/u);
+            assert.equal(runs, 3);
+            assert.deepEqual(writes, ['false', 'true']);
+        } finally { await session.detach(); }
+    });
+}
+
+test('syntax retry handles both known checks and restores them after a different rejection', async () => {
     const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
     const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
-    const key = 'MCPCheckSpaceBeforeStarInWindowTitle';
-    const settingPath = 'MCPПроверятьПробелПередЗвездочкойВЗаголовкеОкна';
-    let current = 'true'; let revision = 0; let runs = 0; let modeRequiresMask = true;
-    const writes: string[] = [];
+    const flags = new Map([
+        ['MCPCheckSpaceBeforeStarInWindowTitle', 'true'],
+        ['MCPCheckEmptyStepGroups', 'true']
+    ]);
+    let revision = 0; let runs = 0;
     const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
     const wire = fake(async (name, args) => {
         if (name === 'get_vanessa_automation_state') { return idle; }
         if (name === 'get_va_settings' || name === 'manage_va_settings') {
-            assert.equal(args.key, key);
+            const key = String(args.key);
+            assert.ok(flags.has(key));
             const write = name === 'manage_va_settings';
             if (write) {
-                assert.equal(args.expected_revision, revision); assert.equal(args.expected_current_value, current);
-                current = String(args.value); writes.push(current); revision++;
+                assert.equal(args.expected_revision, revision);
+                assert.equal(args.expected_current_value, flags.get(key));
+                flags.set(key, String(args.value)); revision++;
             }
             return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
-                applied: write ? [settingPath] : [], item: { path: settingPath, current, settable: true } }));
+                applied: write ? [key] : [], item: { path: key, current: flags.get(key), settable: true } }));
         }
         if (name !== 'run_scenario') { return reply(''); }
         runs++;
-        if (!modeRequiresMask) { return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nНе найден шаг', true); }
-        return current === 'true' ? reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nПеред последним символом * не должно быть пробела.', true)
-            : reply('Выполнение сценариев закончено. Ошибок нет.');
+        const error = flags.get('MCPCheckEmptyStepGroups') === 'true' ? 'Обнаружена пустая группа шагов'
+            : flags.get('MCPCheckSpaceBeforeStarInWindowTitle') === 'true' ? 'Перед последним символом * не должно быть пробела'
+                : 'Не найден шаг';
+        return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\n' + error, true);
     });
     wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
     const session = new VanessaControlSession();
     await session.attach(wire, 'http://localhost:9876');
     try {
-        await session.run('runFeature', 'C:\\KOT\\mask.feature', 1);
-        assert.equal(runs, 2);
-        assert.deepEqual(writes, ['false', 'true']);
-        modeRequiresMask = false;
-        await assert.rejects(session.run('runFeature', 'C:\\KOT\\other.feature', 1), /Не найден шаг/u);
+        await assert.rejects(session.run('runFeature', 'C:\\KOT\\both.feature', 1), /Не найден шаг/u);
         assert.equal(runs, 3);
-        assert.deepEqual(writes, ['false', 'true']);
+        assert.deepEqual([...flags.values()], ['true', 'true']);
+        assert.equal(revision, 4);
     } finally { await session.detach(); }
 });
+
+for (const variant of ['empty group', 'empty tree', 'external parser', 'no local scenario', 'valid syntax but empty tree',
+    'tree lost before selection', 'selected run rejects syntax'] as const) {
+    test(`run scenario checks tree readiness and reports or repairs ${variant}`, async () => {
+        const fixtures = 'test/fixtures/vanessa-control/1.2.043.52/';
+        const idle = JSON.parse(fs.readFileSync(fixtures + 'idle.ru.live.json', 'utf8')).get_vanessa_automation_state;
+        const file = 'C:\\KOT\\tree.feature';
+        const source = variant === 'no local scenario' ? 'Feature: Check\n' : 'Feature: Check\nScenario: Check\n    And Delay 0\n';
+        const settingPath = 'MCPПроверятьПустыеГруппыШагов';
+        const parserPath = 'ИспользоватьПарсерGherkinИзКомпонентыVanessaExt';
+        let parserEnabled = variant === 'external parser' || variant === 'no local scenario' || variant === 'valid syntax but empty tree';
+        let enabled = true; let revision = 0; let cursor = 1;
+        let scenarioCount = variant === 'tree lost before selection' || variant === 'selected run rejects syntax' ? 1 : 0;
+        const calls: string[] = [];
+        const reply = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) });
+        const wire = fake(async (name, args) => {
+            if (name === 'get_vanessa_automation_state') { return idle; }
+            if (name === 'get_editor_state') {
+                return reply(`# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${file}\n\n## Активный документ\n- Строка: ${cursor}\n\n### Всего сценариев в файле: ${scenarioCount}\n\n### Содержимое\n\`\`\`gherkin\n${source}\n\`\`\``);
+            }
+            if (name === 'check_syntax') {
+                assert.equal(args.filePath, file); calls.push('check');
+                const problem = variant === 'empty tree' || variant === 'no local scenario' || variant === 'external parser' && parserEnabled ? 'В feature файле нет сценариев.'
+                    : variant === 'empty group' && enabled ? 'Обнаружена пустая группа шагов в тексте сценария.' : undefined;
+                scenarioCount = problem || variant === 'valid syntax but empty tree' && parserEnabled ? 0 : 1;
+                return reply('# Проверка синтаксиса Gherkin\n\n- Файл: ' + file +
+                    '\n- Синтаксис корректен: ' + (problem ? 'нет\n- Количество проблем: 1\n\n## Найденные проблемы\n\n1. ' + problem : 'да\n- Количество проблем: 0'));
+            }
+            if (name === 'get_va_settings' || name === 'manage_va_settings') {
+                const parser = args.key === parserPath;
+                if (!parser) { assert.equal(args.key, 'MCPCheckEmptyStepGroups'); }
+                const write = name === 'manage_va_settings';
+                if (write) {
+                    assert.equal(args.expected_revision, revision);
+                    assert.equal(args.expected_current_value, String(parser ? parserEnabled : enabled));
+                    if (parser) { parserEnabled = args.value === 'true'; calls.push(parserEnabled ? 'restore parser' : 'disable parser'); }
+                    else { enabled = args.value === 'true'; calls.push(enabled ? 'restore' : 'disable'); }
+                    revision++;
+                }
+                const path = parser ? parserPath : settingPath;
+                return reply(JSON.stringify({ ok: true, revision, errors: [], warnings: [], ignored: [], out_of_scope: [], changed: [],
+                    applied: write ? [path] : [], item: { path, current: String(parser ? parserEnabled : enabled), settable: true } }));
+            }
+            if (name === 'select_step') {
+                calls.push('select');
+                if (variant === 'tree lost before selection' && calls.filter(call => call === 'select').length === 1) {
+                    scenarioCount = 0;
+                    return reply('ACTION_FAILED: Дерево фич не соответствует активной вкладке. Дерево фич пустое. Загрузите фичу активной вкладки через open_feature_file или check_syntax и повторите select_step.', true);
+                }
+                assert.equal(scenarioCount, 1);
+                cursor = Number(args.lineNumber);
+            }
+            if (name === 'run_scenario') {
+                assert.deepEqual(args, { mode: 'selected' }); calls.push('run');
+                if (variant === 'selected run rejects syntax' && enabled) {
+                    scenarioCount = 0;
+                    return reply('ACTION_FAILED: ## Обнаружены ошибки проверки синтаксиса файла\nОбнаружена пустая группа шагов.', true);
+                }
+                if (variant === 'empty group' || variant === 'selected run rejects syntax') { assert.equal(enabled, false); }
+                return capturedReply('run-passed.live.ru.md');
+            }
+            return reply('');
+        });
+        wire.listTools = async () => JSON.parse(fs.readFileSync(fixtures + 'tools.live.json', 'utf8')).tools;
+        const session = new VanessaControlSession(async () => source);
+        await session.attach(wire, 'http://localhost:9876');
+        try {
+            if (variant === 'empty tree' || variant === 'no local scenario' || variant === 'external parser' || variant === 'valid syntax but empty tree') {
+                await assert.rejects(session.run('runScenario', file, 3, source), variant === 'valid syntax but empty tree'
+                    ? /could not build the feature tree/u : /не смогла построить дерево фич.*нет сценариев/su);
+                assert.deepEqual(calls, ['check']);
+                assert.ok(!wire.calls.some(name => name === 'get_va_settings' || name === 'manage_va_settings'));
+                assert.equal(parserEnabled, variant !== 'empty tree');
+            } else {
+                await session.run('runScenario', file, 4, source);
+                assert.deepEqual(calls, variant === 'empty group'
+                    ? ['check', 'disable', 'check', 'select', 'run', 'restore']
+                    : variant === 'selected run rejects syntax'
+                        ? ['select', 'run', 'disable', 'check', 'select', 'run', 'restore']
+                        : ['select', 'check', 'select', 'run']);
+                assert.equal(enabled, true);
+            }
+        } finally { await session.detach(); }
+    });
+}
 
 test('a feature edited on disk during preparation never reaches run_scenario', async () => {
     const file = 'C:\\KOT\\disk.feature';
@@ -736,6 +998,10 @@ test(`external VA progress only highlights confirmed steps in the matching saved
     phase = 'finished'; await session.refreshState(); await session.refreshState();
     const expected = !modern ? [3, 4] : variant === 'fast' ? [3] : [];
     assert.deepEqual(session.snapshot.execution?.steps ?? [], expected.map(lineNumber => ({ lineNumber, status: 'passed' })));
+    if (modern && variant !== 'dirty editor') {
+        assert.equal(session.snapshot.execution?.runId, 'external');
+        assert.equal(session.snapshot.execution?.status, variant === 'fast' ? 'passed' : 'unknown');
+    }
     assert.equal(session.executionMatchesSource(file, source), variant !== 'dirty editor');
     assert.equal(session.executionMatchesSource(file, source + '# changed locally'), false);
     assert.equal(resultReads, variant === 'dirty editor' ? 0 : variant === 'legacy transition' ? 2 : 1);
@@ -747,6 +1013,38 @@ test('continue requires a freshly confirmed breakpoint stop, never a detached, f
     const session = new VanessaControlSession();
     await session.attach(fake(), 'http://localhost:9876');
     await assert.rejects(session.run('resume', 'C:\\own.feature', 4), /confirmed breakpoint/u);
+});
+
+test('editor actions wait for a local variable read but cannot outlive the source or attachment', async () => {
+    for (const change of ['none', 'source', 'reconnect'] as const) {
+        const pending = deferred<{ content: Array<{ type: 'text'; text: string }> }>();
+        const wire = fake(async name => name === 'manage_variables' ? pending.promise : state());
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        const read = session.withVariableControl(variables => variables.list());
+        let current = true;
+        let entries = 0;
+        const command = withVanessaCommand(session, () => current, async () => { entries++; });
+        assert.equal(entries, 0);
+        if (change === 'source') { current = false; }
+        if (change === 'reconnect') { await session.attach(fake(), 'http://localhost:9999'); }
+        pending.resolve({ content: [{ type: 'text', text: '# Переменные контекста\n\n## Контекст ($var$)\n- `X` = 1\n\n## Сохраняемый контекст ($$var$$)' }] });
+        if (change === 'reconnect') { await assert.rejects(read); } else { await read; }
+        if (change === 'none') { await command; } else { await assert.rejects(command, /changed/u); }
+        assert.equal(entries, change === 'none' ? 1 : 0);
+        await session.detach();
+    }
+});
+
+test('editor actions do not queue behind an active run or replay a started operation', async () => {
+    const session = { snapshot: { generation: 1, status: 'ready' as const, runActive: true }, busy: true };
+    let entries = 0;
+    const command = () => withVanessaCommand(session, () => true, async () => { entries++; throw new VanessaControlBusyError(); });
+    await assert.rejects(command(), /busy/u);
+    assert.equal(entries, 0);
+    session.snapshot.runActive = session.busy = false;
+    await assert.rejects(command(), /busy/u);
+    assert.equal(entries, 1);
 });
 
 test('runtime variables use the session lock, exclude values from shared state and reject old-session results', async () => {
@@ -911,6 +1209,9 @@ test(`${mode} keeps its run active after a passed step and a failed state poll`,
     try {
         reply={content:[{type:'text',text:state(true).content[0].text.replace('status: Running','status: Success')}]};
         await session.refreshState();assert.ok(session.snapshot.execution?.steps?.some(step=>step.status==='passed'));
+        reply = state(true);
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.steps?.some(step => step.lineNumber === 12), false, 're-entering a step clears its old result');
         failPoll=true;await assert.rejects(session.refreshState(),/Could not read Vanessa state/u);
         assert.equal(session.snapshot.status,'unknown');
         assert.equal(session.snapshot.runActive,true,'the first passed step and lost status do not finish the run');
@@ -947,7 +1248,7 @@ test('external running state blocks local execution and all lines must be positi
 test('a failed initial state request clears capabilities and observations after disposing the connection', async () => {
     const wire = fake(async () => { throw new Error('offline'); });
     const session = new VanessaControlSession();
-    await assert.rejects(session.attach(wire, 'http://localhost:9876'));
+    await assert.rejects(session.attach(wire, 'http://localhost:9876'), /get_vanessa_automation_state, failed/u);
     assert.equal(wire.closes, 1);
     assert.equal(session.snapshot.capabilities, undefined);
     assert.equal(session.snapshot.observed, undefined);
@@ -990,6 +1291,230 @@ test('failed and stopped steps require matching remote file and line, never an u
     await session.run('oneStep', 'C:\\Tests\\sales.feature', 12);
     assert.equal(session.snapshot.execution?.status, 'failed');
 });
+
+test('Stop while preparing a feature cancels locally and the next run starts exactly once', async () => {
+    const preparing = deferred<void>();
+    const file = 'C:\\Tests\\sales.feature';
+    const source = 'Feature: purchases\nScenario: first\n    And Delay 1';
+    const session = new VanessaControlSession();
+    const resolver = session.useResultSourceResolver(async (_file, _text, signal) => {
+        preparing.resolve();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return undefined;
+    });
+    const wire = fake(async name => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 3\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') { return { content: [{ type: 'text', text: '## Result of script execution: all scripts executed successfully\n\nScript name: first\nScenario execution result: Success' }] }; }
+        return state();
+    });
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', file, 3, source);
+    await preparing.promise;
+    await session.stop();
+    await running;
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.snapshot.status, 'ready');
+    assert.equal(session.snapshot.runActive, false);
+    assert.equal(session.failure, undefined);
+    assert.equal(wire.calls.includes('stop_scenario'), false);
+    assert.equal(wire.calls.includes('run_scenario'), false);
+    resolver.dispose();
+    await session.run('runFromLine', file, 3, source);
+    assert.equal(session.snapshot.execution?.status, 'passed');
+    assert.equal(wire.calls.filter(name => name === 'run_scenario').length, 1);
+    await session.detach();
+});
+
+test('Stop during the initial results read keeps the lock until the read settles and skips execution', async () => {
+    const pending = deferred<ReturnType<typeof state>>();
+    const started = deferred<void>();
+    const wire = fake(async name => {
+        if (name === 'get_test_results') { started.resolve(); return pending.promise; }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', 'C:\\Tests\\sales.feature', 20);
+    await started.promise;
+    await session.stop();
+    assert.equal(session.snapshot.status, 'stopping');
+    assert.equal(session.busy, true);
+    pending.resolve(state());
+    await running;
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.busy, false);
+    assert.ok(!wire.calls.some(name => name === 'run_scenario' || name === 'stop_scenario'));
+    await session.detach();
+});
+
+test('only an explicit cancellation of the outstanding run plus idle confirms a user stop', async () => {
+    for (const kind of ['stopped', 'other error', 'no stop'] as const) {
+        const done = deferred<void>(); const started = deferred<void>();
+        const wire = fake(async name => {
+            if (name === 'run_scenario') {
+                started.resolve(); await done.promise;
+                return { isError: true, content: [{ type: 'text', text: kind === 'other error' ? 'ACTION_FAILED: Unexpected error'
+                    : 'ACTION_FAILED: Выполнение остановлено пользователем. Активное окно: example' }] };
+            }
+            return state();
+        });
+        const session = new VanessaControlSession();
+        await session.attach(wire, 'http://localhost:9876');
+        const running = session.run('runFromLine', 'C:\\Tests\\sales.feature', 12);
+        await started.promise;
+        if (kind !== 'no stop') { await session.stop(); }
+        done.resolve();
+        if (kind === 'stopped') {
+            await running;
+            assert.equal(session.snapshot.execution?.status, 'stopped');
+            assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 12, status: 'stopped' }]);
+            assert.equal(session.failure, undefined);
+        } else { await assert.rejects(running, /ACTION_FAILED/u); }
+        assert.equal(session.snapshot.runActive, false);
+        await session.detach();
+    }
+});
+
+for (const variant of ['last step', 'edited library', 'return to caller'] as const) {
+test('VA .54 confirms an exported step only from all children of the unchanged library: ' + variant, async () => {
+    const file = 'C:\\Tests\\draft.feature';
+    const resume = variant === 'return to caller';
+    const source = '# language: en\nFeature: Draft\nScenario: Try steps\n    And Delay 0\n    Then "Cash registers" window is opened and ready for input \n' +
+        (resume ? '    And Later\n' : '');
+    let library = '# language: en\n@ExportScenarios\nFeature: Library\n\n\n\n\n\nScenario: "WindowName" window is opened and ready for input\n\n' +
+        '    Then "WindowName" window is opened\n    And Delay "0.3"\n';
+    const definitions = createProjectDefinitionView('exports', parseExportScenarios(library, {
+        sourceUri: 'file:///KOT/library.feature', workspaceFolderUri: 'file:///KOT', profileId: '', libraryRootUri: 'file:///KOT', sourceLabel: 'Library', defaultLanguage: 'en'
+    }).definitions);
+    const last = { lineNumber: 12, name: 'And Delay "0.3"', status: 'success' };
+    const later = { lineNumber: 6, name: 'And Later', status: 'success' };
+    const started = deferred<void>(); const finish = deferred<void>();
+    let ran = false; let running = false; let returned = false; let stale = false;
+    const json = (data: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1',
+        runId: ran ? 'own' : '', ok: true, isRunning: running, ...data }) }] });
+    const wire = fake(async name => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 4\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') {
+            ran = true;
+            if (variant === 'edited library') { library += '\n    And More\n'; }
+            if (resume) { running = true; started.resolve(); await finish.promise; running = false; }
+            return capturedReply('run-passed.live.ru.md');
+        }
+        if (name === 'get_vanessa_automation_state') {
+            const current = stale ? { name: 'And Delay 0', lineNumber: 4, status: 'running' } : returned ? later : last;
+            return json(ran ? { currentFeature: { fullPath: file }, currentStep: { ...current, status: running ? 'running' : current.status } } : {});
+        }
+        if (name === 'get_test_results') {
+            return json(ran ? { featurePath: file, isComplete: !running, status: running ? 'running' : 'success', scenarioName: 'Try steps',
+                steps: [{ lineNumber: 4, name: 'And Delay 0', status: 'success' },
+                    { lineNumber: 11, name: 'Then "Cash registers" window is opened', status: 'success' }, last,
+                    ...(returned && !running ? [later] : [])] } : { ok: false, isComplete: false });
+        }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    session.useResultSourceResolver(async (_file, text) => prepareVanessaResultSources(text, definitions, async () => library));
+    await session.attach(wire, 'http://localhost:9876');
+    const run = session.run('runFromLine', file, 4, source);
+    if (resume) {
+        await started.promise;
+        stale = true;
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 4);
+        const call = session.logExportCall(file, 11, 'Then "Cash registers" window is opened');
+        assert.equal(call?.lineNumber, 5);
+        session.followRunLog(file, call!.lineNumber!, new Set([4]));
+        assert.equal(session.snapshot.execution?.currentLineNumber, 5);
+        assert.ok(!session.snapshot.execution?.steps?.length);
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 5, 'a late poll cannot repaint the first line');
+        assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 4, status: 'passed' }]);
+        stale = false;
+        returned = true;
+        await session.refreshState();
+        assert.equal(session.snapshot.execution?.currentLineNumber, 6);
+        assert.deepEqual(session.snapshot.execution?.steps, [{ lineNumber: 4, status: 'passed' }, { lineNumber: 5, status: 'passed' }]);
+        finish.resolve();
+    }
+    await run;
+    assert.equal(session.snapshot.execution?.status, 'passed');
+    assert.equal(session.snapshot.execution?.currentLineNumber, resume ? 6 : 5);
+    const expected = resume ? [4, 5, 6] : variant === 'edited library' ? [4] : [4, 5];
+    assert.deepEqual(session.snapshot.execution?.steps, expected.map(lineNumber => ({ lineNumber, status: 'passed' })));
+    await session.detach();
+});
+}
+
+for (const variant of ['during wait', 'only after stop', 'foreign run', 'Vanessa button', 'Vanessa cancellation reply'] as const) {
+test(`run from line 5 retains only confirmed earlier steps when VA .54 stops on line 7: ${variant}`, async () => {
+    const file = 'C:\\Tests\\draft.feature';
+    const source = '# language: en\nFeature: Draft\nScenario: Try steps\n    And Delay 0\n    And First\n    And Second\n    And Wait for window\n    And Later\n';
+    const started = deferred<void>();
+    const cancelled = deferred<void>();
+    let phase: 'ready' | 'running' | 'stopped' = 'ready';
+    const json = (data: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', vaVersion: 'ver 1.2.043.54',
+        runId: phase === 'ready' ? '' : 'current', ok: true, isRunning: phase === 'running', ...data }) }] });
+    const wire = fake(async (name, _args, signal) => {
+        if (name === 'get_editor_state') { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ' + file +
+            '\n\n## Active document\n- Line: 5\n\n### Contents\n```gherkin\n' + source + '\n```' }] }; }
+        if (name === 'run_scenario') {
+            phase = 'running'; started.resolve();
+            if (variant === 'Vanessa cancellation reply') {
+                await cancelled.promise;
+                return { isError: true, content: [{ type: 'text', text: 'ACTION_FAILED: Выполнение остановлено пользователем.' }] };
+            }
+            return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
+        }
+        if (name === 'stop_scenario') { phase = 'stopped'; }
+        if (name === 'get_vanessa_automation_state') {
+            return json(phase === 'ready' ? {} : { currentFeature: { fullPath: file },
+                currentStep: { lineNumber: 7, status: phase === 'running' ? 'running' : variant === 'Vanessa cancellation reply' ? 'pending' : 'broken' } });
+        }
+        if (name === 'get_test_results') {
+            if (phase === 'ready') { return json({ ok: false, reason: 'no_results', isComplete: false }); }
+            return json({ runId: variant === 'foreign run' ? 'other' : 'current', featurePath: file, isComplete: false,
+                steps: [{ lineNumber: 4, name: 'And Delay 0', status: 'success' }, { lineNumber: 5, name: 'And First', status: 'success' },
+                    { lineNumber: 6, name: 'And Second', status: 'success' },
+                    { lineNumber: 7, name: 'And Wait for window', status: phase === 'running' ? 'running' : 'broken' },
+                    { lineNumber: 8, name: 'And Different source', status: 'success' }] });
+        }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    const running = session.run('runFromLine', file, 5, source);
+    await started.promise;
+    const passed = variant === 'foreign run' ? [] : [{ lineNumber: 5, status: 'passed' }, { lineNumber: 6, status: 'passed' }];
+    if (variant === 'Vanessa button' || variant === 'Vanessa cancellation reply') {
+        await session.refreshState();
+        assert.deepEqual(session.snapshot.execution?.steps ?? [], [], 'no intermediate results before stopping in Vanessa');
+    } else if (variant !== 'only after stop') {
+        await session.refreshState(); await session.refreshState(); await session.refreshState();
+        assert.equal(wire.calls.filter(call => call === 'get_test_results').length, 2, 'one baseline and one read for the waiting step');
+        assert.deepEqual(session.snapshot.execution?.steps ?? [], passed);
+        assert.equal(session.snapshot.execution?.status, 'running');
+    }
+    if (variant === 'Vanessa button' || variant === 'Vanessa cancellation reply') {
+        phase = 'stopped';
+        if (variant === 'Vanessa cancellation reply') { cancelled.resolve(); }
+        else { await session.refreshState(); }
+        assert.equal(wire.calls.includes('stop_scenario'), false);
+    } else {
+        await session.stop();
+        await session.refreshState();
+    }
+    await running;
+    assert.deepEqual(session.snapshot.execution?.steps, [...passed, { lineNumber: 7, status: 'stopped' }]);
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.snapshot.runActive, false);
+    assert.equal(session.snapshot.execution?.currentLineNumber, 7);
+    await session.detach();
+});
+}
 
 test('confirmed idle Broken after Stop cancels only the pending run request and releases its lock', async () => {
     const session = new VanessaControlSession();
@@ -1042,8 +1567,9 @@ test(`a rejected .47 ${mode} cannot adopt a previous failure with the same runId
 }
 }
 
-for (const mismatch of ['none', 'fresh', 'unobserved', 'old run', 'other results', 'other feature'] as const) {
+for (const mismatch of ['none', 'fresh', 'unobserved', 'old run', 'other results', 'other feature', 'user stop', 'Vanessa stop'] as const) {
 test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, async () => {
+    const cancelledByUser = mismatch === 'user stop' || mismatch === 'Vanessa stop';
     const file = 'C:\\Tests\\own.feature';
     const json = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', ...data }) }] });
     let running = false; let started = false; let runId = 'owned'; let resultRunId = 'owned'; let observedFile = file;
@@ -1056,12 +1582,15 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
         }
         if (name === 'get_vanessa_automation_state') {
             return json({ ok: true, isRunning: running, runId, currentFeature: { fullPath: observedFile },
-                currentStep: { lineNumber: running ? 3 : 8, status: running ? 'running' : 'failed' } });
+                currentStep: { lineNumber: running ? 3 : 8, status: running ? 'running' : 'failed' },
+                ...(mismatch === 'none' && !running ? { projectDirectory: 'C:\\Tests', currentScenario: { name: 'Own', index: 0,
+                    startedAt: '2026-10-01T09:00:00', finishedAt: '2026-10-01T09:00:01', failedStep: { name: 'And "Report" spreadsheet document is equal to "Reference" by template' } } } : {}) });
         }
         if (name === 'get_test_results') {
             if (!started) { return json({ ok: false, runId: mismatch === 'fresh' ? '' : 'previous', isRunning: false }); }
             return json({ ok: true, runId: resultRunId, isRunning: false, isComplete: true, status: 'failed', featurePath: file,
-                failedStep: { lineNumber: 8 }, steps: [{ lineNumber: 8, status: 'failed' }], error: { message: 'Hidden control' } });
+                failedStep: { lineNumber: 8 }, steps: [{ lineNumber: 8, status: 'failed' }],
+                error: { message: cancelledByUser ? 'Выполнение остановлено пользователем.' : 'Hidden control' } });
         }
         return { content: [] };
     });
@@ -1072,19 +1601,34 @@ test(`a pending .47 run settles only on its own complete failure: ${mismatch}`, 
     if (mismatch !== 'unobserved') { running = true; await session.refreshState(); }
     if (mismatch === 'other results') { resultRunId = 'foreign'; }
     if (mismatch === 'other feature') { observedFile = 'C:\\Tests\\foreign.feature'; }
+    if (mismatch === 'user stop') { await session.stop(); }
     running = false; await session.refreshState();
-    assert.equal(runSignal?.aborted, mismatch === 'none' || mismatch === 'fresh');
-    if (mismatch !== 'none' && mismatch !== 'fresh') {
+    const confirmed = mismatch === 'none' || mismatch === 'fresh' || cancelledByUser;
+    assert.equal(runSignal?.aborted, confirmed);
+    if (!confirmed) {
         assert.equal(session.snapshot.runActive, true, 'unrelated evidence must not release the pending run');
         runId = resultRunId = 'owned'; observedFile = file;
         running = true; await session.refreshState(); running = false; await session.refreshState();
     }
     await executing;
-    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.snapshot.execution?.status, cancelledByUser ? 'stopped' : 'failed');
     assert.equal(session.snapshot.execution?.currentLineNumber, 8);
-    assert.equal(session.failure?.message, 'Hidden control');
+    assert.equal(session.failure?.message, cancelledByUser ? undefined : 'Hidden control');
     assert.equal(session.snapshot.runActive, false);
     assert.equal(session.snapshot.status, 'ready');
+    if (mismatch === 'none') {
+        const failure = session.failure!;
+        const before = wire.calls.length;
+        const context = await session.readFailedMxlContext(failure);
+        assert.equal(context.projectDirectory, 'C:\\Tests');
+        assert.equal(context.scenarioName, 'Own');
+        assert.equal(context.stepText, 'And "Report" spreadsheet document is equal to "Reference" by template');
+        assert.equal(session.failure, failure, 'reading from the failed run preserves its result');
+        assert.ok(!wire.calls.slice(before).some(name => ['select_step', 'execute_feature_step', 'execute_step_from_text', 'run_scenario'].includes(name)));
+        observedFile = 'C:\\Tests\\foreign.feature';
+        await assert.rejects(session.readFailedMxlContext(failure), /failed Vanessa step has changed/u);
+        observedFile = file;
+    }
     await session.withTestClientControl(async () => undefined);
     assert.equal(wire.closes, 0, 'the shared MCP connection remains usable');
     await session.detach();
@@ -1414,4 +1958,335 @@ test('a remote tab switch during stale-source breakpoint capture aborts before r
     const session = new VanessaControlSession(); await session.attach(wire,'http://localhost:9876');
     await assert.rejects(session.synchronizeBreakpoints('C:\\own.feature',[4],()=>true,saved));
     assert.equal(opened,0); await session.detach();
+});
+
+test('runFromLine creates an adjacent copy, maps tracking and exports, and cleans up after a failure', async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-adjacent-run-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'large.feature');
+    const prefix = Array.from({ length: 15 }, (_, i) => `    And Setup step ${i + 1}`);
+    const source = [
+        '# language: en',
+        '@tree',
+        'Feature: Large',
+        'Scenario: Main',
+        ...prefix,
+        '    * Target group',
+        '        And Start step',
+        '        And Export call',
+        '        And Failing step',
+        ''
+    ].join('\n');
+    fs.writeFileSync(file, source);
+    fs.mkdirSync(path.join(directory, 'files'));
+    fs.writeFileSync(path.join(directory, 'files', 'input.json'), '{}');
+    const library = '# language: en\n@ExportScenarios\nFeature: Lib\nScenario: Export call\n    And Library child step\n    And Start step\n';
+    const libraryFile = path.join(directory, 'lib.feature');
+    const libraryUri = pathToFileURL(libraryFile).toString();
+    const rootUri = pathToFileURL(directory).toString();
+    const definitions = createProjectDefinitionView('exports', parseExportScenarios(library, {
+        sourceUri: libraryUri, workspaceFolderUri: rootUri, profileId: '', libraryRootUri: rootUri, sourceLabel: 'Lib', defaultLanguage: 'en'
+    }).definitions);
+    const startOriginalLine = 21; // "        And Start step"
+    let activeFile = '';
+    let activeText = '';
+    let cursor = 1;
+    let phase: 'ready' | 'running' | 'failed' = 'ready';
+    const openedFiles: string[] = [];
+    const started = deferred<void>();
+    const finish = deferred<void>();
+    const json = (data: object) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ schemaVersion: '1.1', vaVersion: 'ver 1.2.043.54',
+        runId: phase === 'ready' ? '' : 'trimmed-run', ok: true, isRunning: phase === 'running', ...data }) }] });
+    let currentStepPayload: object = {};
+    const wire = fake(async (name, args) => {
+        if (name === 'open_feature_file') {
+            activeFile = String(args.filePath);
+            openedFiles.push(activeFile);
+            activeText = fs.readFileSync(activeFile, 'utf8');
+            return { content: [{ type: 'text', text: 'opened' }] };
+        }
+        if (name === 'get_editor_state') {
+            if (!activeFile) { return { content: [{ type: 'text', text: '# Editor state\n\n## Open tabs\nQuantity: 0' }] }; }
+            return { content: [{ type: 'text', text: `# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ${activeFile}\n\n## Active document\n- Line: ${cursor}\n` +
+                (args.includeContent ? `\n### Contents\n\`\`\`gherkin\n${activeText}\n\`\`\`` : '') }] };
+        }
+        if (name === 'select_step') { cursor = Number(args.lineNumber); return { content: [{ type: 'text', text: 'selected' }] }; }
+        if (name === 'run_scenario') {
+            assert.deepEqual(args, { mode: 'fromCurrentStep' });
+            phase = 'running';
+            currentStepPayload = { lineNumber: 6, name: 'And Start step', status: 'running', stepFile: activeFile };
+            started.resolve();
+            await finish.promise;
+            phase = 'failed';
+            currentStepPayload = { lineNumber: 8, name: 'And Failing step', status: 'failed' };
+            return { isError: true, content: [{ type: 'text', text: '## Result of script execution: there were errors\n\nScript name: Main\nScenario execution result: Failed\nНомер строки упавшего шага в feature файле: 8\nError text: Boom' }] };
+        }
+        if (name === 'get_vanessa_automation_state') {
+            return json(phase === 'ready' ? {} : { currentFeature: { fullPath: activeFile }, currentStep: currentStepPayload });
+        }
+        if (name === 'get_test_results') {
+            if (phase === 'ready') { return json({ ok: false, reason: 'no_results', isComplete: false }); }
+            return json({
+                featurePath: activeFile,
+                isComplete: phase === 'failed',
+                status: phase === 'failed' ? 'failed' : 'running',
+                ...(phase === 'failed' ? { failedStep: { lineNumber: 8, name: 'And Failing step' }, error: { message: 'Boom' } } : {}),
+                steps: [
+                    { lineNumber: 6, name: 'And Start step', status: 'success', stepFile: activeFile },
+                    { lineNumber: 5, name: 'And Library child step', status: 'success', stepFile: libraryFile },
+                    { lineNumber: 6, name: 'And Start step', status: 'success', stepFile: libraryFile },
+                    ...(phase === 'failed' ? [{ lineNumber: 8, name: 'And Failing step', status: 'failed' }] : [])
+                ]
+            });
+        }
+        return { content: [] };
+    });
+    wire.listTools = async () => JSON.parse(fs.readFileSync('test/fixtures/vanessa-control/1.2.043.52/tools.live.json', 'utf8')).tools;
+    const session = new VanessaControlSession();
+    session.useResultSourceResolver(async (resolvedFile, text) => {
+        assert.equal(resolvedFile, file, 'project definitions resolve against the original feature path');
+        assert.ok(!text.includes('Setup step 1'), 'export expansion scans only the trimmed suffix');
+        return prepareVanessaResultSources(text, definitions, async () => library);
+    });
+    await session.attach(wire, 'http://localhost:9876');
+    assert.equal(session.willTrimRunFromLine(source, startOriginalLine), true);
+    const run = session.run('runFromLine', file, startOriginalLine, source);
+    await started.promise;
+    assert.equal(openedFiles.length, 1);
+    assert.notEqual(openedFiles[0], file, 'Vanessa opens the trimmed temp copy rather than the full feature');
+    assert.equal(path.dirname(openedFiles[0]), directory);
+    assert.ok(isVanessaRunFeatureCopy(openedFiles[0]));
+    assert.equal(fs.readFileSync(path.join(path.dirname(openedFiles[0]), 'files', 'input.json'), 'utf8'), '{}');
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    assert.equal(cursor, 6, 'select_step uses the trimmed line number');
+    assert.equal(session.snapshot.execution?.filePath, file);
+    assert.equal(session.snapshot.execution?.lineNumber, startOriginalLine);
+    assert.deepEqual(session.resolveRunLogLocation(file, activeFile, 6), { featurePath: file, lineNumber: 21 });
+    assert.equal(session.resolveRunLogLocation(file, 'C:\\Tests\\other.feature', 6), undefined);
+    // A direct step and a library child share the same runtime line and name. A bare log entry is ambiguous.
+    assert.equal(session.logExportCall(file, 6, 'And Start step')?.lineNumber, undefined);
+    const firstChild = session.logExportCall(file, 5, 'And Library child step', undefined, 21);
+    assert.equal(firstChild?.lineNumber, 22);
+    const secondChild = session.logExportCall(file, 6, 'And Start step', firstChild?.child);
+    assert.equal(secondChild?.lineNumber, 22);
+    assert.equal(secondChild?.lastChild, true);
+
+    await session.refreshState();
+    assert.equal(session.snapshot.execution?.currentLineNumber, 21);
+
+    currentStepPayload = { lineNumber: 5, name: 'And Library child step', status: 'running', stepFile: libraryFile };
+    await session.refreshState();
+    assert.equal(session.snapshot.execution?.currentLineNumber, 22, 'export child inside trimmed run maps to original caller line');
+
+    currentStepPayload = { lineNumber: 6, name: 'And Start step', status: 'running', stepFile: libraryFile };
+    await session.refreshState();
+    assert.equal(session.snapshot.execution?.currentLineNumber, 22, 'explicit library step file disambiguates a shared line and name');
+
+    finish.resolve();
+    await run;
+    assert.equal(session.snapshot.execution?.status, 'failed');
+    assert.equal(session.snapshot.execution?.filePath, file);
+    assert.equal(session.snapshot.execution?.currentLineNumber, 23);
+    assert.equal(session.failure?.filePath, file);
+    assert.equal(session.failure?.lineNumber, 23);
+    assert.equal(session.failure?.message, 'Boom');
+    assert.deepEqual(session.snapshot.execution?.steps, [
+        { lineNumber: 21, status: 'passed' },
+        { lineNumber: 22, status: 'passed' },
+        { lineNumber: 23, status: 'failed' }
+    ]);
+    assert.equal(fs.existsSync(activeFile), false, 'a completed run removes only its temporary copy');
+    await session.detach();
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+});
+
+for (const action of ['resume', 'detach', 'fallback'] as const) {
+test(action === 'fallback' ? 'runFromLine preserves original breakpoints when creating an adjacent copy fails' : `trimmed runFromLine preserves breakpoints and the adjacent copy until ${action}`, async t => {
+    const fallback = action === 'fallback';
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-adjacent-breakpoint-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'bp-large.feature');
+    const prefix = Array.from({ length: 15 }, (_, i) => `    And Before ${i + 1}`);
+    const source = ['# language: en', 'Feature: Large', 'Scenario: Main', ...prefix, '    And Start', '    And Stop here', '    And Finish', ''].join('\n');
+    fs.writeFileSync(file, source);
+    if (fallback) {
+        const open = fs.promises.open;
+        t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+            if (isVanessaRunFeatureCopy(String(args[0]))) { throw new Error('Permission denied'); }
+            return open(...args);
+        });
+    }
+    let activeFile = file;
+    let activeText = source;
+    let cursor = 1;
+    let points: number[] = [];
+    const pointsByFile = new Map<string, number[]>();
+    let phase: 'ready' | 'running' | 'paused' | 'done' = 'ready';
+    let continuing = false;
+    const opened: string[] = [];
+    const loaded: string[] = [];
+    const wire = fake(async (name, args) => {
+        if (name === 'open_feature_file') {
+            activeFile = String(args.filePath);
+            opened.push(activeFile);
+            activeText = activeFile === file ? source : fs.readFileSync(activeFile, 'utf8');
+            points = pointsByFile.get(activeFile) ?? [];
+            return { content: [{ type: 'text', text: 'opened' }] };
+        }
+        if (name === 'load_features') {
+            const target = String(args.path);
+            loaded.push(target);
+            pointsByFile.set(target, []);
+            if (target === activeFile) { points = []; }
+            return { content: [{ type: 'text', text: 'loaded' }] };
+        }
+        if (name === 'get_editor_state') {
+            return { content: [{ type: 'text', text: `# Состояние редактора\n\n## Открытые вкладки\nКоличество: 1\n\n- **→** ${activeFile}\n\n## Активный документ\n- Строка: ${cursor}` +
+                (args.includeContent ? `\n\n### Содержимое\n\`\`\`gherkin\n${activeText}\n\`\`\`` : '') }] };
+        }
+        if (name === 'select_step') { cursor = Number(args.lineNumber); return { content: [{ type: 'text', text: 'selected' }] }; }
+        if (name === 'manage_breakpoints') {
+            if (args.action === 'toggle') {
+                const line = Number(args.line);
+                points = points.includes(line) ? points.filter(n => n !== line) : [...points, line];
+                pointsByFile.set(activeFile, points);
+            }
+            return { content: [{ type: 'text', text: points.length ? `# Точки останова\n\nКоличество: ${points.length}\n${points.map(n => `- ${n}`).join('\n')}` : '# Точки останова\n\nТочек останова нет.' }] };
+        }
+        if (name === 'get_vanessa_automation_state') {
+            if (phase === 'running') {
+                return { content: [{ type: 'text', text: state(true).content[0].text.replace('C:\\Tests\\sales.feature', activeFile).replace('lineNumber: 12', `lineNumber: ${cursor}`) }] };
+            }
+            if (phase === 'paused') {
+                return { content: [{ type: 'text', text: state(false).content[0].text.replace('C:\\Tests\\sales.feature', activeFile).replace('lineNumber: 12', `lineNumber: ${cursor}`).replace('- status: Running', '') }] };
+            }
+            return { content: [{ type: 'text', text: state(false).content[0].text.replace('C:\\Tests\\sales.feature', activeFile).replace('lineNumber: 12', 'lineNumber: 6') }] };
+        }
+        if (name === 'run_scenario') {
+            assert.deepEqual(args, { mode: 'fromCurrentStep' });
+            if (continuing) {
+                phase = 'done';
+                cursor = 6;
+                return { content: [{ type: 'text', text: '## Результат выполнения сценариев: все сценарии выполнены успешно\n\nИмя сценария: Main\nРезультат прохождения сценария: Success\n' }] };
+            }
+            assert.deepEqual(points, fallback ? [10, 20] : [5], 'breakpoints belong to the feature being run');
+            phase = 'running';
+            await session.refreshState();
+            phase = 'paused';
+            cursor = fallback ? 20 : 5;
+            return { content: [{ type: 'text', text: '## Результат выполнения сценариев: все сценарии выполнены успешно\n\nИмя сценария: Main\nИмя сценария: Main' }] };
+        }
+        return { content: [] };
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    // Set one breakpoint before start (line 10) and one after start (line 20).
+    await session.synchronizeBreakpoints(file, [10, 20], () => true, source);
+    // Switching Vanessa to another tab and probing with openIfAbsent=false must not reopen the full file.
+    activeFile = 'C:\\Tests\\unrelated.feature';
+    activeText = '# language: en\nFeature: Other\nScenario: Other\n    And Delay 0\n';
+    opened.length = 0;
+    const probed = await session.synchronizeBreakpoints(file, undefined, () => true, source, false);
+    assert.deepEqual(probed, [10, 20]);
+    assert.deepEqual(opened, [], 'openIfAbsent=false skips opening the full feature');
+
+    await session.run('runFromLine', file, 19, source);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0] === file, fallback);
+    assert.equal(session.snapshot.execution?.status, 'stopped');
+    assert.equal(session.snapshot.execution?.stopReason, 'breakpoint');
+    assert.equal(session.snapshot.execution?.currentLineNumber, 20);
+    assert.deepEqual(session.snapshot.breakpoints?.lines, [10, 20], 'original feature breakpoints remain untouched');
+    assert.equal(path.dirname(loaded[0]), directory);
+    assert.equal(fs.existsSync(loaded[0]), true, 'the temporary feature must survive a breakpoint');
+
+    if (action === 'resume') {
+        const loadCountBeforeResume = loaded.length;
+        const openCountBeforeResume = opened.length;
+        continuing = true;
+        await session.run('resume', file, 20, source);
+        assert.equal(session.snapshot.execution?.status, 'passed');
+        assert.equal(loaded.length, loadCountBeforeResume);
+        assert.equal(opened.length, openCountBeforeResume);
+        assert.equal(fs.existsSync(loaded[0]), false);
+    }
+    await session.detach();
+    assert.equal(fs.existsSync(loaded[0]), fallback);
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+});
+}
+
+for (const local of [false, true]) {
+test(local ? 'runFromLine falls back to the original when the adjacent copy cannot be written' : 'runFromLine does not create a local trimmed copy for remote Vanessa endpoints', async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-unwritable-adjacent-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'original.feature');
+    const source = ['# language: en', 'Feature: Remote', 'Scenario: Main', ...Array.from({ length: 15 }, (_, i) => `    And Step ${i + 1}`), '    And Target', ''].join('\n');
+    fs.writeFileSync(file, source);
+    const open = fs.promises.open;
+    let attemptedCopy = false;
+    t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+        if (isVanessaRunFeatureCopy(String(args[0]))) {
+            attemptedCopy = true;
+            throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        }
+        return open(...args);
+    });
+    const opened: string[] = [];
+    let cursor = 19;
+    const wire = fake(async (name, args) => {
+        if (name === 'open_feature_file') { opened.push(String(args.filePath)); return { content: [{ type: 'text', text: 'opened' }] }; }
+        if (name === 'get_editor_state') {
+            return { content: [{ type: 'text', text: `# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ${file}\n\n## Active document\n- Line: ${cursor}\n\n### Contents\n\`\`\`gherkin\n${source}\n\`\`\`` }] };
+        }
+        if (name === 'select_step') { cursor = Number(args.lineNumber); return { content: [{ type: 'text', text: 'selected' }] }; }
+        if (name === 'manage_breakpoints') { return { content: [{ type: 'text', text: '# Точки останова\n\nТочек останова нет.' }] }; }
+        if (name === 'run_scenario') { assert.equal(args.filePath, file); return capturedReply('run-passed.live.ru.md'); }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, local ? 'http://localhost:9876' : 'http://192.168.1.50:9876', true);
+    assert.equal(session.willTrimRunFromLine(source, 19), local);
+    await session.run('runFromLine', file, 19, source);
+    assert.deepEqual(opened, [file]);
+    assert.equal(attemptedCopy, local);
+    assert.equal(session.snapshot.execution?.status, 'passed');
+    await session.detach();
+    assert.deepEqual(fs.readdirSync(directory), ['original.feature']);
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+});
+}
+
+test('an unconfirmed execution keeps its adjacent feature until the session is detached', async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kot-unconfirmed-adjacent-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'original.feature');
+    const source = ['# language: en', 'Feature: Large', 'Scenario: Main', ...Array.from({ length: 15 }, (_, i) => `    And Step ${i + 1}`), '    And Target', ''].join('\n');
+    fs.writeFileSync(file, source);
+    const otherCopy = path.join(directory, '.original.kot-run-12345678-1234-1234-1234-123456789abc.feature');
+    fs.writeFileSync(otherCopy, source);
+    let activeFile = file;
+    let cursor = 1;
+    let dispatched = false;
+    const wire = fake(async (name, args) => {
+        if (name === 'open_feature_file') { activeFile = String(args.filePath); return { content: [{ type: 'text', text: 'opened' }] }; }
+        if (name === 'get_editor_state') {
+            const contents = fs.readFileSync(activeFile, 'utf8');
+            return { content: [{ type: 'text', text: `# Editor state\n\n## Open tabs\nQuantity: 1\n\n- **→** ${activeFile}\n\n## Active document\n- Line: ${cursor}\n\n### Contents\n\`\`\`gherkin\n${contents}\n\`\`\`` }] };
+        }
+        if (name === 'select_step') { cursor = Number(args.lineNumber); return { content: [{ type: 'text', text: 'selected' }] }; }
+        if (name === 'run_scenario') { dispatched = true; throw new Error('Lost response'); }
+        return state();
+    });
+    const session = new VanessaControlSession();
+    await session.attach(wire, 'http://localhost:9876');
+    await assert.rejects(session.run('runFromLine', file, 19, source), /not confirmed/u);
+    assert.equal(dispatched, true);
+    assert.notEqual(activeFile, otherCopy);
+    assert.ok(isVanessaRunFeatureCopy(activeFile));
+    assert.equal(fs.existsSync(activeFile), true);
+    await session.detach();
+    assert.equal(fs.existsSync(activeFile), false);
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    assert.equal(fs.readFileSync(otherCopy, 'utf8'), source);
 });

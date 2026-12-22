@@ -19,6 +19,8 @@
         sortMenuOpen: false,
         launchPlatformMenuOpen: false
     };
+    const selectedIds = new Set();
+    let editing = false;
     const dragState = {
         draggedPath: '',
         targetPath: '',
@@ -255,7 +257,7 @@
         vscode.setState({
             showClientOverview, flatClients, clientOrder, clientSort, clientDescending,
             clientSearchQuery: clientSearch?.value || '',
-            searchQuery: uiState.searchQuery,
+            searchQuery: state.registrationKnown ? '' : uiState.searchQuery,
             technicalExpanded: uiState.technicalExpanded,
             paneSizes: uiState.paneSizes
         });
@@ -454,6 +456,7 @@
         if (sourceKey === 'runtime') {
             return loc.runtime || 'Runtime';
         }
+        if (sourceKey === 'imported') { return loc.imported; }
         if (sourceKey === 'manual') {
             return loc.manual || 'Manual';
         }
@@ -522,7 +525,7 @@
     }
 
     function isManualDragEnabled() {
-        return isManualSortMode() && !state.pendingAction;
+        return !editing && isManualSortMode() && !state.pendingAction;
     }
 
     function clearDropIndicator() {
@@ -546,9 +549,96 @@
     function runtimeLabel(record) {
         return (record.runtimeModes || []).map(mode => mode === 'enterprise' ? loc.enterpriseMode || 'Enterprise' : mode === 'designer' ? loc.designerMode || 'Designer' : mode === 'vanessa' ? (loc.vanessaMode || 'Vanessa') : mode).join(' · ');
     }
+    const bulkTools = document.getElementById('bulkTools');
+    const checkResults = document.getElementById('checkResults');
+    const editList = document.getElementById('editListBtn');
+    const settingsBtn = document.getElementById('settingsBtn');
+    const restoreExcluded = document.getElementById('restoreExcluded');
+    const clearHistory = document.getElementById('clearHistory');
+
+    function updateSelection() {
+        if (!bulkTools) { return; }
+        const busy = Boolean(state.pendingAction);
+        bulkTools.hidden = !editing;
+        const mode = document.getElementById('listMode');
+        mode.textContent = state.registrationKnown ? loc.automaticList : loc.manualList;
+        editList.title = editing ? loc.done : loc.editList;
+        editList.setAttribute('aria-label', editList.title);
+        editList.setAttribute('aria-pressed', String(editing));
+        editList.firstElementChild.className = editing ? 'codicon codicon-check' : 'codicon codicon-edit';
+        editList.disabled = settingsBtn.disabled = busy;
+        restoreExcluded.classList.toggle('hidden', !state.registrationKnown);
+        clearHistory.classList.toggle('hidden', !!state.registrationKnown);
+        if (!editing) { return; }
+        const visible = getVisibleInfobases();
+        const selected = visible.filter(base => selectedIds.has(base.id));
+        const results = visible.filter(matchesSearch);
+        const checked = results.filter(base => selectedIds.has(base.id)).length;
+        checkResults.checked = results.length > 0 && checked === results.length;
+        checkResults.indeterminate = checked > 0 && checked < results.length;
+        checkResults.disabled = !results.length || busy;
+        document.getElementById('selectedCount').textContent = loc.selectedCount + ' ' + selected.length;
+        for (const button of bulkTools.querySelectorAll('[data-batch]')) {
+            const action = button.dataset.batch;
+            const unregister = action === 'unregister';
+            button.classList.toggle('hidden', ((action === 'import' || action === 'unpin') && !state.registrationKnown) || (unregister && !state.launcherAvailable));
+            button.disabled = busy || !selected.length || (unregister && state.registrationKnown && selected.some(base => !base.launcherRegistered))
+                || (action === 'import' && selected.every(base => base.personal || !base.launcherRegistered))
+                || (action === 'unpin' && selected.every(base => !base.personal || !base.launcherRegistered))
+                || (action === 'delete' && selected.some(base => base.infobaseKind !== 'file'
+                    || !base.markerExists || !base.exists || base.running || base.roles.includes('startup')));
+        }
+    }
+
+    function changeSelection(action) {
+        if (state.pendingAction) { return; }
+        if (action === 'clear') { selectedIds.clear(); }
+        else {
+            for (const base of getVisibleInfobases().filter(matchesSearch)) {
+                if (action === 'invert' ? selectedIds.has(base.id) : !checkResults.checked) { selectedIds.delete(base.id); }
+                else { selectedIds.add(base.id); }
+            }
+        }
+        for (const input of refs.infobaseList.querySelectorAll('input[data-id]')) { input.checked = selectedIds.has(input.dataset.id); }
+        updateSelection();
+    }
+
+    function toggleEditing() {
+        editing = !editing;
+        selectedIds.clear();
+        closeRowContextMenu();
+        renderList();
+    }
+    settingsBtn?.addEventListener('click', () => vscode.postMessage({ command: 'configureLauncher' }));
+    restoreExcluded?.addEventListener('click', () => {
+        toggleSortMenu(false);
+        vscode.postMessage({ command: 'restoreExcluded' });
+    });
+    clearHistory?.addEventListener('click', () => {
+        toggleSortMenu(false);
+        vscode.postMessage({ command: 'clearHistory' });
+    });
+    editList?.addEventListener('click', toggleEditing);
+    checkResults?.addEventListener('change', () => changeSelection('results'));
+    document.getElementById('invertSelection')?.addEventListener('click', () => changeSelection('invert'));
+    document.getElementById('clearSelection')?.addEventListener('click', () => changeSelection('clear'));
+    bulkTools?.addEventListener('click', event => {
+        const operation = event.target instanceof Element ? event.target.closest('[data-batch]')?.dataset.batch : undefined;
+        if (operation && selectedIds.size && !state.pendingAction) {
+            vscode.postMessage({ command: 'batch', operation, ids: [...selectedIds] });
+        }
+    });
+    refs.infobaseList?.addEventListener('change', event => {
+        if (!editing || !event.target.dataset.id || state.pendingAction) { return; }
+        const { id } = event.target.dataset;
+        if (event.target.checked) { selectedIds.add(id); } else { selectedIds.delete(id); }
+        updateSelection();
+    });
+
     let lastListSignature;
     function renderList() {
-        const signature = JSON.stringify([state.infobases, state.selectedInfobasePath, state.sortMode, state.showHidden, state.pendingAction, uiState.searchQuery]);
+        updateSelection();
+        const signature = JSON.stringify([editing, state.infobases, state.selectedInfobasePath, state.sortMode, state.showHidden, state.pendingAction, uiState.searchQuery]);
         if (lastListSignature === signature) { return; } lastListSignature = signature;
         if (!(refs.infobaseList instanceof HTMLElement)) {
             return;
@@ -571,6 +661,13 @@
         }
 
         refs.infobaseList.innerHTML = visibleInfobases.map(record => {
+            if (editing) {
+                const note = state.registrationKnown && record.personal ? ` · ${escapeHtml(loc.inManualMode || 'In manual mode')}` : '';
+                return `<label class="ib-check-row">
+                    <input type="checkbox" data-id="${escapeHtml(record.id)}" ${selectedIds.has(record.id) ? 'checked' : ''} ${state.pendingAction ? 'disabled' : ''}>
+                    <span><strong>${escapeHtml(record.displayName)}</strong><small>${escapeHtml(record.locationLabel || record.infobasePath)}${note}</small></span>
+                </label>`;
+            }
             const isSelected = record.infobasePath === state.selectedInfobasePath;
             return `
                 <button class="infobase-item${isSelected ? ' is-selected' : ''}${manualDragEnabled ? ' is-draggable' : ''}${record.hidden ? ' is-hidden-infobase' : ''}" type="button" data-path="${escapeHtml(record.infobasePath)}" draggable="${manualDragEnabled ? 'true' : 'false'}">
@@ -773,7 +870,7 @@
         const clients = hasSelection ? state.vanessaClients : null;
         clientPanel?.render(clients, selected?.infobasePath || '');
         refs.startVanessaAction?.classList.toggle('hidden', !clients?.rows.length);
-        const signature = JSON.stringify([selected, state.platforms, state.pendingAction]);
+        const signature = JSON.stringify([selected, state.platforms, state.pendingAction, state.launcherAvailable, state.registrationKnown]);
         if (lastDetailsSignature === signature && state.clientFocusRequest <= lastClientFocusRequest) { return; }
         lastDetailsSignature = signature;
         if (hasSelection && state.vanessaClients && state.clientFocusRequest > lastClientFocusRequest) {
@@ -823,7 +920,7 @@
             refs.activityBadge.hidden = !activity; refs.activityBadge.textContent = activity; refs.activityBadge.title = activity;
         }
         if (refs.launcherStatus instanceof HTMLElement) {
-            refs.launcherStatus.textContent = selected.launcherRegistered
+            refs.launcherStatus.textContent = !state.registrationKnown ? loc.unchecked : selected.launcherRegistered
                 ? (loc.launcherRegistered || 'Registered in 1C launcher')
                 : (loc.launcherNotRegistered || 'Not registered in 1C launcher');
         }
@@ -837,7 +934,7 @@
             refs.startupParametersValue.textContent = getStartupParametersLabel(selected);
         }
         if (refs.launcherValue instanceof HTMLElement) {
-            refs.launcherValue.textContent = selected.launcherRegistered
+            refs.launcherValue.textContent = !state.registrationKnown ? loc.unchecked : selected.launcherRegistered
                 ? (selected.launcherName || (loc.launcherRegistered || 'Registered in 1C launcher'))
                 : (loc.launcherNotRegistered || 'Not registered in 1C launcher');
         }
@@ -857,16 +954,19 @@
             refs.markerValue.textContent = selected.markerExists ? (loc.present || 'Present') : (loc.absent || 'Absent');
         }
         if (refs.addToLauncherAction instanceof HTMLElement) {
-            refs.addToLauncherAction.classList.toggle('hidden', selected.launcherRegistered);
+            refs.addToLauncherAction.classList.toggle('hidden', !state.launcherAvailable || selected.launcherRegistered);
         }
         if (refs.removeFromLauncherAction instanceof HTMLElement) {
-            refs.removeFromLauncherAction.classList.toggle('hidden', !selected.launcherRegistered);
+            refs.removeFromLauncherAction.classList.toggle('hidden', !state.launcherAvailable || (state.registrationKnown && !selected.launcherRegistered));
         }
         if (refs.forgetManualAction instanceof HTMLElement) {
-            refs.forgetManualAction.classList.toggle('hidden', !!selected.hidden);
+            refs.forgetManualAction.classList.remove('hidden');
+            document.getElementById('importPersonalAction')?.classList.toggle('hidden', !state.registrationKnown || selected.personal || !selected.launcherRegistered);
+            document.getElementById('unpinPersonalAction')?.classList.toggle('hidden', !state.registrationKnown || !selected.personal || !selected.launcherRegistered);
         }
         if (refs.toggleHiddenActionLabel instanceof HTMLElement) {
-            refs.toggleHiddenActionLabel.closest('button')?.classList.toggle('hidden', !selected.hidden);
+            const icon = refs.toggleHiddenAction?.querySelector('.codicon');
+            if (icon) { icon.className = selected.hidden ? 'codicon codicon-eye' : 'codicon codicon-eye-closed'; }
             refs.toggleHiddenActionLabel.textContent = selected.hidden
                 ? (loc.unhideInfobase || 'Unhide infobase')
                 : (loc.hideInfobase || 'Hide infobase');
@@ -1260,6 +1360,7 @@
 
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape') {
+            if (editing && !state.pendingAction) { toggleEditing(); }
             closeRowContextMenu();
             toggleMoreActions(false);
             toggleSortMenu(false);
@@ -1277,11 +1378,27 @@
 
     window.addEventListener('message', event => {
         const message = event.data || {};
+        if (message.command === 'clearBatchSelection') {
+            selectedIds.clear();
+            for (const input of refs.infobaseList?.querySelectorAll('input[data-id]') ?? []) { input.checked = false; }
+            updateSelection();
+            return;
+        }
         if (message.command !== 'renderState') {
             return;
         }
 
+        if (message.state && !!state.registrationKnown !== !!message.state.registrationKnown) {
+            editing = false;
+            selectedIds.clear();
+            closeRowContextMenu();
+            toggleSortMenu(false);
+            uiState.searchQuery = '';
+            persistUiState();
+        }
         state = message.state || state;
+        const visibleIds = new Set(getVisibleInfobases().map(base => base.id));
+        for (const id of selectedIds) { if (!visibleIds.has(id)) { selectedIds.delete(id); } }
         render();
     });
 

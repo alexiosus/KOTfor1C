@@ -156,6 +156,9 @@ function createHarness(initial: ManagedInfobaseSnapshot = snapshot(1, [record('o
         updateConfiguration: async (value: ManagedInfobaseRecord) => runOperation('updateConfiguration', value),
         edit: async (value: ManagedInfobaseRecord) => runOperation('edit', value),
         addToLauncher: async (value: ManagedInfobaseRecord) => runOperation('addToLauncher', value),
+        forgetPersonal: async (value: ManagedInfobaseRecord) => runOperation('forgetPersonal', value),
+        importPersonal: async (value: ManagedInfobaseRecord) => runOperation('importPersonal', value),
+        unpinPersonal: async (value: ManagedInfobaseRecord) => runOperation('unpinPersonal', value),
         removeFromLauncher: async (value: ManagedInfobaseRecord) => runOperation('removeFromLauncher', value),
         reveal: async (value: ManagedInfobaseRecord) => runOperation('reveal', value),
         logs: async (value: ManagedInfobaseRecord) => runOperation('logs', value),
@@ -292,6 +295,7 @@ test('rejects unknown IDs and actions while routing every allowed action exactly
         { command: 'maintenance', infobaseId: 'one', action: 'edit' },
         { command: 'maintenance', infobaseId: 'one', action: 'addToLauncher' },
         { command: 'maintenance', infobaseId: 'one', action: 'removeFromLauncher' },
+        { command: 'maintenance', infobaseId: 'one', action: 'forgetPersonal' },
         { command: 'maintenance', infobaseId: 'one', action: 'reveal' },
         { command: 'maintenance', infobaseId: 'one', action: 'logs' },
         { command: 'maintenance', infobaseId: 'one', action: 'exportDt' },
@@ -305,10 +309,10 @@ test('rejects unknown IDs and actions while routing every allowed action exactly
 
     assert.deepEqual(harness.calls.map(call => call.action), [
         'enterprise', 'designer', 'formExplorer', 'copy', 'recreate', 'updateConfiguration', 'edit',
-        'addToLauncher', 'removeFromLauncher', 'reveal', 'logs',
+        'addToLauncher', 'removeFromLauncher', 'forgetPersonal', 'reveal', 'logs',
         'exportDt', 'importDt', 'restoreFromTemplate', 'exportCf', 'importCf'
     ]);
-    assert.equal(harness.refreshCalls, 16);
+    assert.equal(harness.refreshCalls, harness.calls.length);
     const pending = harness.view.webview.messages.filter(value => (value as { command: string }).command === 'pending') as Array<{ infobaseId: string | null }>;
     assert.equal(pending.every(message => message.infobaseId === 'one' || message.infobaseId === null), true);
 });
@@ -391,4 +395,23 @@ test('blocks exclusive maintenance but keeps launch available for a running info
     await send(harness, { command: 'openEnterprise', infobaseId: 'one' });
 
     assert.deepEqual(harness.calls, [{ action: 'enterprise', id: 'one' }]);
+});
+
+test('sidebar routes remove, import, unpin and remove again for the same launcher identity', async () => {
+    const base = { ...record('one'), launcherRegistered: true };
+    const personal = snapshot(1, [{ ...base, sources: ['launcher', 'imported'] }]);
+    const launcher = snapshot(2, [{ ...base, sources: ['launcher'] }]);
+    const harness = createHarness(personal);
+    await send(harness, { command: 'ready' });
+    for (const [action, next] of [
+        ['unpinPersonal', launcher],
+        ['importPersonal', personal],
+        ['forgetPersonal', launcher]
+    ] as const) {
+        harness.setSnapshot(next);
+        await send(harness, { command: 'maintenance', infobaseId: 'one', action });
+        const state = harness.view.webview.messages.at(-1) as { items: { personal: boolean }[] };
+        assert.equal(state.items[0].personal, next === personal);
+    }
+    assert.deepEqual(harness.calls.map(call => call.action), ['unpinPersonal', 'importPersonal', 'forgetPersonal']);
 });

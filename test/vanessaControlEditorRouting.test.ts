@@ -24,6 +24,7 @@ test('running from a mapped YAML step applies the compiled settings and keeps it
             createTextEditorDecorationType: noop, onDidChangeVisibleTextEditors: noop, withProgress: async (_options: unknown, work: () => Promise<void>) => work() } };
     const module = { exports: {} as any }; const ts = require('typescript');
     const deps: Record<string, unknown> = { vscode, './kotInteraction': nativeInteraction, './scenarioNativeDocumentSnapshot': sourceSnapshot,
+        './vanessaControlLease': lease,
         './vanessaControlYaml': { VanessaYamlControl: class { constructor(readonly ports: yaml.VanessaYamlControlPorts) {} } },
         './vanessaControlSession': { sameVanessaFeaturePath: (a: string, b: string) => a === b },
         './vanessaControlSourceMapping': {}, './vanessaControlHighlighting': { VanessaExecutionHighlighter: class { render() {} } } };
@@ -45,11 +46,15 @@ test('running from a mapped YAML step applies the compiled settings and keeps it
                 events.push('prepare');
                 return { proceed, offerRestore: proceed ? () => events.push('restore') : undefined };
             }
+        }, undefined, (file: string) => {
+            assert.equal(file, target.filePath);
+            events.push('track');
+            return async () => { events.push('finish'); };
         });
     await control.ports.perform('runFromLine', target);
     vscode.window.activeTextEditor = editor; proceed = false;
     await control.ports.perform('runFromLine', target);
-    assert.deepEqual(events, ['prepare', 'runFromLine:4', 'restore', 'prepare']);
+    assert.deepEqual(events, ['prepare', 'track', 'runFromLine:4', 'finish', 'restore', 'prepare']);
 });
 
 for (const name of ['own.feature', 'scen.feature']) {
@@ -78,9 +83,23 @@ test(`${name} control keeps the visible native source when Properties has focus 
         { module, exports: module.exports, Error, require: (name: string) => name === './kotInteraction' ? nativeInteraction : (name === 'vscode' ? vscode : name.endsWith('Highlighting')
             ? { VanessaExecutionHighlighter: class { render() {} } } : name.endsWith('Feature') ? feature : name.endsWith('Yaml') ? yaml
                 : name.endsWith('Lease') ? lease : name.endsWith('DocumentSnapshot') ? sourceSnapshot : require(name)) });
-    const session = { snapshot: { status: 'ready', capabilities: { oneStep: { supported: true }, editorContent: { supported: true }, openFeature: { supported: true },
-        breakpoints: { supported: false } } },
-        onDidChange: noop, run: async (...args: unknown[]) => { calls.push(args.slice(0, 3)); } };
+    let contend = false;
+    const sequence: string[] = [];
+    const backgroundRead = () => {
+        session.busy = true;
+        setImmediate(() => { session.busy = false; sequence.push('read finished'); });
+    };
+    const session = { busy: false, snapshot: { status: 'ready', capabilities: { oneStep: { supported: true }, editorContent: { supported: true }, openFeature: { supported: true },
+        breakpoints: { supported: false }, loadFeature: { supported: true }, editor: { supported: true }, runCurrent: { supported: true } } },
+        onDidChange: noop, synchronizeBreakpoints: async () => {
+            if (session.busy) { throw new lease.VanessaControlBusyError(); }
+            sequence.push('breakpoints'); backgroundRead();
+        },
+        run: async (...args: unknown[]) => {
+            if (session.busy) { throw new lease.VanessaControlBusyError(); }
+            if (contend) { sequence.push('run'); }
+            calls.push(args.slice(0, 3));
+        } };
     const settings = { parameters: '{"stoponerror":true}', basePath: root };
     const compiled = name === 'own.feature' ? {
         read: async (_target: typeof uri, explicit: boolean) => {
@@ -90,19 +109,23 @@ test(`${name} control keeps the visible native source when Properties has focus 
         prepareCompiledRunSettings: async (resolved: typeof settings, isCurrent: () => boolean) => {
             assert.equal(resolved, settings); assert.equal(isCurrent(), true);
             settingsEvents.push('prepare');
+            if (contend && proceed) { sequence.push('apply'); backgroundRead(); }
             return { proceed, ...(proceed ? { offerRestore: () => settingsEvents.push('restore') } : {}) };
         },
         applyCompiledSettings: async (resolved: typeof settings, isCurrent: () => boolean) => {
             assert.equal(resolved, settings); assert.equal(isCurrent(), true); settingsEvents.push('apply only');
         }
     } : undefined;
-    module.exports.registerVanessaControlCommands({ subscriptions: [], workspaceState: { get: () => true } }, session, undefined, undefined, undefined, undefined, undefined, compiled);
+    const runs: string[] = [];
+    module.exports.registerVanessaControlCommands({ subscriptions: [], workspaceState: { get: () => true } }, session, undefined, undefined,
+        (target: string) => { runs.push(target); return async () => { runs.push('finish'); }; }, undefined, undefined, compiled);
     vscode.window.activeTextEditor = undefined;
     await handlers.get('kotTestToolkit.vanessaControl.oneStep')!();
     assert.deepEqual(errors, []); assert.deepEqual(calls, [['oneStep', file, 3]]);
     vscode.window.activeTextEditor = other;
     await handlers.get('kotTestToolkit.vanessaControl.oneStep')!(uri);
     assert.deepEqual(errors, []); assert.deepEqual(calls, [['oneStep', file, 3], ['oneStep', file, 3]]);
+    assert.deepEqual(runs, []);
     editor.selection.active.line = 1;
     const runScenario = handlers.get('kotTestToolkit.vanessaControl.runScenario')!;
     await runScenario();
@@ -118,7 +141,10 @@ test(`${name} control keeps the visible native source when Properties has focus 
     if (compiled) {
         editor.selection.active.line = 2;
         const fromLine = handlers.get('kotTestToolkit.vanessaControl.runFromLine')!;
+        contend = session.snapshot.capabilities.breakpoints.supported = true;
         await fromLine(uri);
+        assert.deepEqual(sequence, ['apply', 'read finished', 'breakpoints', 'read finished', 'run']);
+        assert.equal(errors.length, 1, 'the earlier stale-source error must be the only error');
         assert.deepEqual(calls.at(-1), ['runFromLine', file, 3]);
         assert.deepEqual(settingsEvents.slice(-3), ['read for run', 'prepare', 'restore']);
         proceed = false;
@@ -126,9 +152,16 @@ test(`${name} control keeps the visible native source when Properties has focus 
         await runScenario(uri, { line: 3, version: editor.document.version });
         assert.deepEqual(settingsEvents.slice(-4), ['read for run', 'prepare', 'read for run', 'prepare']);
         assert.equal(calls.length, 5);
+        assert.deepEqual(runs, [file, 'finish', file, 'finish', file, 'finish']);
         await handlers.get('kotTestToolkit.vanessaControl.applyCompiledSettings')!(uri, editor.document.version);
         assert.deepEqual(settingsEvents.slice(-2), ['read explicit', 'apply only']);
         assert.equal(calls.length, 5);
+        editor.selection.active.line = 2;
+        backgroundRead();
+        await handlers.get('kotTestToolkit.vanessaControl.oneStep')!(uri);
+        assert.equal(errors.length, 1);
+        assert.deepEqual(sequence.slice(-2), ['read finished', 'run']);
+        assert.equal(calls.length, 6);
     }
 });
 }
@@ -205,4 +238,17 @@ test('a late failed-step error updates its hover without repainting unrelated fa
     session.failure = { ...session.failure, details: '\nTechnical details' }; update();
     assert.equal(painted.length, 3);
     assert.match(painted[2].find(line => line.range === 2).hoverMessage.value, /Technical details/u);
+    session.snapshot.execution = { filePath: '/own.feature', lineNumber: 3, currentLineNumber: 4, status: 'running',
+        steps: [{ lineNumber: 4, status: 'passed' }] };
+    update();
+    assert.equal(painted.at(-1)![0].status, 'passed');
+    assert.equal(painted.at(-1)![0].confirmedCurrent, true);
+    session.snapshot.execution = { filePath: '/own.feature', lineNumber: 3, currentLineNumber: 4, status: 'passed',
+        steps: [{ lineNumber: 3, status: 'passed' }] };
+    update();
+    assert.equal(painted.at(-1)!.length, 1);
+    assert.equal(painted.at(-1)![0].range, 2);
+    session.snapshot.execution = { filePath: '/own.feature', mode: 'runFromLine', lineNumber: 3, status: 'running' };
+    update();
+    assert.equal(painted.at(-1)!.length, 0, 'the requested starting line is not a confirmed active step');
 });

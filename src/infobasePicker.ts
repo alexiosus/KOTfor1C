@@ -1,4 +1,5 @@
-import { kotWindow } from './kotInteraction';
+import { launcherAvailable, launcherEnabled, launcherVisibleIn } from './infobaseMode';
+import { hasKotInteraction, kotWindow } from './kotInteraction';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -7,7 +8,8 @@ import * as vscode from 'vscode';
 import type { Translator } from './localization';
 import {
     buildInfobaseConnectionArgument,
-    coerceInfobaseConnection,
+    parseInfobaseConnectionString,
+    replaceFileInfobasePath,
     describeInfobaseConnection,
     normalizeInfobaseConnectionIdentity,
     normalizeInfobaseReference,
@@ -83,7 +85,8 @@ function parseV8iInfobaseEntries(content: string, sourceFilePath: string): Launc
         }
 
         const connectionString = connectMatch[1].trim();
-        const connection = coerceInfobaseConnection(connectionString);
+        const connection = parseInfobaseConnectionString(connectionString);
+        if (!connection) { continue; }
         const infobasePath = normalizeInfobaseReference(connectionString);
         if (!infobasePath.trim()) {
             continue;
@@ -231,20 +234,47 @@ function buildUniqueLauncherInfobaseName(preferredName: string, existingNames: I
 }
 
 function rewriteLauncherSectionHeader(sectionBlock: string, nextSectionName: string): string {
-    return sectionBlock.replace(/^\s*\[[^\]]+\]\s*$/m, `[${nextSectionName}]`);
+    return sectionBlock.replace(/^([ \t]*)\[[^\]]+\]([ \t]*)(?=\r?$)/m,
+        (_header, before, after) => before + '[' + nextSectionName + ']' + after);
 }
 
-function rewriteLauncherSectionConnect(sectionBlock: string, infobaseReference: string): string {
-    const nextConnectLine = `Connect=${buildInfobaseConnectionArgument(infobaseReference, { trailingSemicolon: true })}`;
-    if (/^\s*Connect\s*=.+$/im.test(sectionBlock)) {
-        return sectionBlock.replace(/^\s*Connect\s*=.+$/im, nextConnectLine);
-    }
-
-    const newline = detectPreferredNewline(sectionBlock);
-    return `${sectionBlock}${newline}${nextConnectLine}`;
+function rewriteLauncherSectionConnect(sectionBlock: string, filePath: string): string {
+    return sectionBlock.replace(/^([ \t]*Connect[ \t]*=[ \t]*)([^\r\n]+)/im,
+        (_line, prefix, connection) => prefix + replaceFileInfobasePath(connection, filePath));
 }
 
 export async function discoverLauncherInfobases(): Promise<LauncherInfobaseInfo[]> {
+    return readLauncherList(false);
+}
+
+// The temporary launcher list is kept out of agent-routed prompts and the shared snapshot.
+export async function pickLauncherEntries(t: Translator, options?: {
+    personal: ReadonlySet<string>;
+    restore?: (path: string) => boolean;
+}): Promise<LauncherInfobaseInfo[]> {
+    if (hasKotInteraction()) { return []; }
+    const allEntries = await readLauncherList(true);
+    if (!allEntries.length) {
+        void vscode.window.showInformationMessage(options?.restore ? t('No excluded launcher entries.') : t('No launcher entries found.'));
+        return [];
+    }
+    const entries = options?.restore
+        ? allEntries.filter(entry => options.restore!(entry.infobasePath))
+        : allEntries.filter(entry => !options?.personal.has(normalizeInfobaseConnectionIdentity(entry.infobasePath)));
+    if (!entries.length) {
+        void vscode.window.showInformationMessage(options?.restore ? t('No excluded launcher entries.') : t('All 1C launcher infobases are already in KOT.'));
+        return [];
+    }
+    const selected = await vscode.window.showQuickPick(entries.map(entry => ({
+        label: entry.name, description: entry.locationLabel, entry
+    })), { title: options?.restore ? t('Restore excluded infobases…') : t('Add selected infobases from 1C'), canPickMany: true, ignoreFocusOut: true, matchOnDescription: true,
+        placeHolder: t('Search by name, path or server') });
+    return selected?.map(item => item.entry) ?? [];
+}
+
+async function readLauncherList(explicitImport: boolean): Promise<LauncherInfobaseInfo[]> {
+    const permitted = explicitImport ? launcherAvailable : launcherEnabled;
+    if (!permitted()) { return []; }
     const candidateFiles = getLauncherInfobaseFileCandidates();
     if (candidateFiles.length === 0) {
         return [];
@@ -258,6 +288,7 @@ export async function discoverLauncherInfobases(): Promise<LauncherInfobaseInfo[
 
         let content = '';
         try {
+            if (!permitted()) { return []; }
             content = await readUtf8File(candidateFilePath);
         } catch {
             continue;
@@ -271,6 +302,7 @@ export async function discoverLauncherInfobases(): Promise<LauncherInfobaseInfo[
         }
     }
 
+    if (!permitted()) { return []; }
     const entries = Array.from(dedupe.values());
     entries.sort((left, right) => {
         const byName = left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
@@ -296,9 +328,11 @@ export async function resolveLauncherInfobaseNameByPath(infobasePath: string): P
 
 export async function registerInfobaseInLauncher(
     infobasePath: string,
-    preferredName: string
+    preferredName: string,
+    permission?: 'confirmed' | 'agent'
 ): Promise<RegisterLauncherInfobaseResult> {
-    const candidateFiles = getLauncherInfobaseFileCandidates();
+    const permitted = permission === 'confirmed' ? launcherAvailable : permission === 'agent' ? () => launcherVisibleIn('agent') : launcherEnabled;
+    const candidateFiles = permitted() ? getLauncherInfobaseFileCandidates() : [];
     if (candidateFiles.length === 0) {
         return {
             status: 'unsupported',
@@ -308,7 +342,7 @@ export async function registerInfobaseInLauncher(
     }
 
     const normalizedTargetPath = normalizeInfobaseConnectionIdentity(infobasePath);
-    const existingEntries = await discoverLauncherInfobases();
+    const existingEntries = await readLauncherList(permission === 'confirmed');
     const existingEntry = existingEntries.find(entry => normalizeInfobaseConnectionIdentity(entry.infobasePath) === normalizedTargetPath);
     const preferredExistingName = existingEntry?.name?.trim() || preferredName;
     let firstTouchedFilePath: string | null = existingEntry?.sourceFilePath || null;
@@ -316,6 +350,7 @@ export async function registerInfobaseInLauncher(
     let updatedFilesCount = 0;
 
     for (const candidateFilePath of candidateFiles) {
+        if (!permitted()) { break; }
         await fs.promises.mkdir(path.dirname(candidateFilePath), { recursive: true });
 
         let existingBuffer = Buffer.alloc(0);
@@ -323,9 +358,8 @@ export async function registerInfobaseInLauncher(
         try {
             existingBuffer = await fs.promises.readFile(candidateFilePath);
             existingContent = existingBuffer.toString('utf8');
-        } catch {
-            existingBuffer = Buffer.alloc(0);
-            existingContent = '';
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
         }
 
         const fileEntries = parseV8iInfobaseEntries(existingContent, candidateFilePath);
@@ -350,6 +384,7 @@ export async function registerInfobaseInLauncher(
         const appendText = existingBuffer.length > 0
             ? `${bufferEndsWithNewline(existingBuffer) ? newline : `${newline}${newline}`}${sectionText}${newline}`
             : `${sectionText}${newline}`;
+        if (!permitted()) { break; }
         await fs.promises.writeFile(candidateFilePath, Buffer.concat([
             existingBuffer,
             Buffer.from(appendText, 'utf8')
@@ -374,7 +409,14 @@ export async function registerInfobaseInLauncher(
 export async function unregisterInfobaseFromLauncher(
     infobasePath: string
 ): Promise<UnregisterLauncherInfobaseResult> {
-    const candidateFiles = getLauncherInfobaseFileCandidates();
+    return unregisterInfobasesFromLauncher([infobasePath]);
+}
+
+export async function unregisterInfobasesFromLauncher(
+    paths: readonly string[], confirmedOnce = false
+): Promise<UnregisterLauncherInfobaseResult> {
+    const permitted = confirmedOnce ? launcherAvailable : launcherEnabled;
+    const candidateFiles = permitted() ? getLauncherInfobaseFileCandidates() : [];
     if (candidateFiles.length === 0) {
         return {
             status: 'unsupported',
@@ -382,47 +424,29 @@ export async function unregisterInfobaseFromLauncher(
         };
     }
 
-    const normalizedTargetPath = normalizeInfobaseConnectionIdentity(infobasePath);
+    const targets = new Set(paths.map(value => normalizeInfobaseConnectionIdentity(value)));
     const removedFromFilePaths: string[] = [];
 
     for (const candidateFilePath of candidateFiles) {
-        if (!(await pathExists(candidateFilePath))) {
-            continue;
-        }
-
-        let existingBuffer = Buffer.alloc(0);
-        let existingContent = '';
+        if (!permitted()) { break; }
+        let existingBuffer: Buffer;
         try {
             existingBuffer = await fs.promises.readFile(candidateFilePath);
-            existingContent = existingBuffer.toString('utf8');
-        } catch {
-            continue;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
+            throw error;
         }
-
-        const sections = splitV8iSections(existingContent);
-        const keptSections = sections.filter(sectionBlock => {
-            const parsedEntries = parseV8iInfobaseEntries(sectionBlock, candidateFilePath);
-            if (parsedEntries.length === 0) {
-                return true;
-            }
-
-            return !parsedEntries.some(entry =>
-                normalizeInfobaseConnectionIdentity(entry.infobasePath) === normalizedTargetPath
-            );
-        });
-
-        if (keptSections.length === sections.length) {
-            continue;
+        const existingContent = existingBuffer.toString('utf8');
+        const sections = existingContent.replace(/^\uFEFF/, '').split(/(?=^\[)/m);
+        const keptSections = sections.filter(block => !parseV8iInfobaseEntries(block, candidateFilePath)
+            .some(entry => targets.has(normalizeInfobaseConnectionIdentity(entry.infobasePath))));
+        if (keptSections.length === sections.length) { continue; }
+        const rewritten = (bufferHasUtf8Bom(existingBuffer) ? '\uFEFF' : '') + keptSections.join('');
+        if (!permitted()) { break; }
+        await backupLauncherFile(candidateFilePath, existingBuffer);
+        if (await replaceLauncherFile(candidateFilePath, Buffer.from(rewritten, 'utf8'), permitted)) {
+            removedFromFilePaths.push(candidateFilePath);
         }
-
-        const newline = detectPreferredNewline(existingContent);
-        const hasBom = bufferHasUtf8Bom(existingBuffer);
-        const rewrittenContent = keptSections.length > 0
-            ? `${keptSections.join(`${newline}${newline}`)}${newline}`
-            : '';
-        const rewrittenBuffer = Buffer.from(`${hasBom ? '\uFEFF' : ''}${rewrittenContent}`, 'utf8');
-        await fs.promises.writeFile(candidateFilePath, rewrittenBuffer);
-        removedFromFilePaths.push(candidateFilePath);
     }
 
     return {
@@ -431,44 +455,71 @@ export async function unregisterInfobaseFromLauncher(
     };
 }
 
-export async function updateInfobaseInLauncher(
-    infobasePath: string,
-    options?: {
-        nextInfobasePath?: string | null;
-        preferredName?: string | null;
+async function backupLauncherFile(file: string, original: Buffer): Promise<void> {
+    await fs.promises.writeFile(file + '.' + randomUUID() + '.bak', original, { flag: 'wx', mode: 0o600 });
+}
+
+async function replaceLauncherFile(file: string, next: Buffer, permitted: () => boolean): Promise<boolean> {
+    if (!permitted()) { return false; }
+    const temp = file + '.' + randomUUID() + '.tmp';
+    await fs.promises.writeFile(temp, next, { flag: 'wx', mode: 0o600 });
+    try {
+        if (!permitted()) { return false; }
+        await fs.promises.rename(temp, file);
+        return true;
+    } finally {
+        await fs.promises.rm(temp, { force: true });
     }
+}
+
+interface LauncherUpdateOptions {
+    nextInfobasePath?: string | null;
+    preferredName?: string | null;
+    confirmedOnce?: boolean;
+    translate?: Translator;
+}
+
+export async function updateInfobaseInLauncher(
+    infobasePath: string, options?: LauncherUpdateOptions
 ): Promise<UpdateLauncherInfobaseResult> {
-    const candidateFiles = getLauncherInfobaseFileCandidates();
+    const apply = await prepareLauncherUpdate(infobasePath, options);
+    return apply();
+}
+
+// Check every launcher list and back it up before the caller moves a directory.
+export async function prepareLauncherUpdate(
+    infobasePath: string, options?: LauncherUpdateOptions
+): Promise<() => Promise<UpdateLauncherInfobaseResult>> {
+    const t = options?.translate ?? ((message: string) => message);
+    const permitted = options?.confirmedOnce ? launcherAvailable : launcherEnabled;
+    const candidateFiles = permitted() ? getLauncherInfobaseFileCandidates() : [];
     if (candidateFiles.length === 0) {
-        return {
-            status: 'unsupported',
-            updatedFilePaths: [],
-            registeredName: null
-        };
+        return async () => ({ status: 'unsupported', updatedFilePaths: [], registeredName: null });
     }
 
     const normalizedTargetPath = normalizeInfobaseConnectionIdentity(infobasePath);
-    const nextInfobasePath = options?.nextInfobasePath?.trim()
-        ? normalizeInfobaseReference(options.nextInfobasePath.trim())
+    const shouldRewriteConnect = Boolean(options?.nextInfobasePath?.trim());
+    const nextInfobasePath = shouldRewriteConnect
+        ? normalizeInfobaseReference(options!.nextInfobasePath!.trim())
         : normalizeInfobaseReference(infobasePath);
-    const updatedFilePaths: string[] = [];
+    const destination = shouldRewriteConnect ? normalizeInfobaseConnectionIdentity(nextInfobasePath) : null;
+    const changes: { file: string; original: Buffer; next: Buffer }[] = [];
+    const assertPermitted = () => {
+        if (!permitted()) { throw new Error(t('1C launcher integration is disabled.')); }
+    };
     let registeredName: string | null = null;
 
     for (const candidateFilePath of candidateFiles) {
-        if (!(await pathExists(candidateFilePath))) {
-            continue;
-        }
-
-        let existingBuffer = Buffer.alloc(0);
-        let existingContent = '';
+        assertPermitted();
+        let existingBuffer: Buffer;
         try {
             existingBuffer = await fs.promises.readFile(candidateFilePath);
-            existingContent = existingBuffer.toString('utf8');
-        } catch {
-            continue;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
+            throw error;
         }
-
-        const sections = splitV8iSections(existingContent);
+        const existingContent = existingBuffer.toString('utf8');
+        const sections = existingContent.replace(/^\uFEFF/, '').split(/(?=^\[)/m);
         if (sections.length === 0) {
             continue;
         }
@@ -476,6 +527,10 @@ export async function updateInfobaseInLauncher(
         const matchingIndices: number[] = [];
         for (let index = 0; index < sections.length; index += 1) {
             const parsedEntries = parseV8iInfobaseEntries(sections[index], candidateFilePath);
+            if (destination && destination !== normalizedTargetPath
+                && parsedEntries.some(entry => normalizeInfobaseConnectionIdentity(entry.infobasePath) === destination)) {
+                throw new Error(t('The target folder is already registered in the 1C launcher. Choose another folder or use the existing entry.'));
+            }
             if (parsedEntries.some(entry => normalizeInfobaseConnectionIdentity(entry.infobasePath) === normalizedTargetPath)) {
                 matchingIndices.push(index);
             }
@@ -485,8 +540,9 @@ export async function updateInfobaseInLauncher(
             continue;
         }
 
-        const usedSectionNames = collectV8iSectionNames(existingContent)
-            .filter((_, index) => !matchingIndices.includes(index));
+        const usedSectionNames = sections
+            .filter((_, index) => !matchingIndices.includes(index))
+            .flatMap(block => collectV8iSectionNames(block));
         let nextRegisteredName = options?.preferredName?.trim() || null;
 
         for (const index of matchingIndices) {
@@ -500,7 +556,9 @@ export async function updateInfobaseInLauncher(
                 registeredName = headerMatch?.[1]?.trim() || registeredName;
             }
 
-            nextSection = rewriteLauncherSectionConnect(nextSection, nextInfobasePath);
+            if (shouldRewriteConnect) {
+                nextSection = rewriteLauncherSectionConnect(nextSection, nextInfobasePath);
+            }
             sections[index] = nextSection;
         }
 
@@ -508,18 +566,44 @@ export async function updateInfobaseInLauncher(
             registeredName = nextRegisteredName;
         }
 
-        const newline = detectPreferredNewline(existingContent);
-        const hasBom = bufferHasUtf8Bom(existingBuffer);
-        const rewrittenContent = `${sections.join(`${newline}${newline}`)}${newline}`;
-        const rewrittenBuffer = Buffer.from(`${hasBom ? '\uFEFF' : ''}${rewrittenContent}`, 'utf8');
-        await fs.promises.writeFile(candidateFilePath, rewrittenBuffer);
-        updatedFilePaths.push(candidateFilePath);
+        const rewrittenContent = `${bufferHasUtf8Bom(existingBuffer) ? '\uFEFF' : ''}${sections.join('')}`;
+        changes.push({ file: candidateFilePath, original: existingBuffer, next: Buffer.from(rewrittenContent, 'utf8') });
     }
 
-    return {
-        status: updatedFilePaths.length > 0 ? 'updated' : 'notFound',
-        updatedFilePaths,
-        registeredName
+    for (const change of changes) {
+        assertPermitted();
+        await backupLauncherFile(change.file, change.original);
+    }
+
+    return async () => {
+        const applied: typeof changes = [];
+        const replace = async (file: string, expected: Buffer, next: Buffer) => {
+            assertPermitted();
+            if (!(await fs.promises.readFile(file)).equals(expected)) {
+                throw new Error(t('The 1C launcher list changed during the operation. Refresh the list and try again.'));
+            }
+            if (!await replaceLauncherFile(file, next, permitted)) {
+                throw new Error(t('1C launcher integration is disabled.'));
+            }
+        };
+        try {
+            for (const change of changes) {
+                await replace(change.file, change.original, change.next);
+                applied.push(change);
+            }
+        } catch (error) {
+            // Never overwrite concurrent edits while undoing a partial multi-file update.
+            const failed: string[] = [];
+            for (const change of applied.reverse()) {
+                try { await replace(change.file, change.next, change.original); }
+                catch { failed.push(change.file); }
+            }
+            if (failed.length) {
+                throw new Error(t('Could not restore all launcher lists. Check the .bak copies next to these files: {0}', failed.join(', ')));
+            }
+            throw error;
+        }
+        return { status: changes.length ? 'updated' : 'notFound', updatedFilePaths: changes.map(item => item.file), registeredName };
     };
 }
 
@@ -527,7 +611,7 @@ export async function pickTargetInfobasePath(
     t: Translator,
     options?: { allowBuildOnly?: boolean; placeHolder?: string; preferredInfobasePath?: string | null }
 ): Promise<string | null | undefined> {
-    const launcherEntries = await discoverLauncherInfobases();
+    const launcherEntries = !hasKotInteraction() && launcherVisibleIn('picker') ? await discoverLauncherInfobases() : [];
     const allowBuildOnly = options?.allowBuildOnly !== false;
     const preferredInfobasePath = (options?.preferredInfobasePath || '').trim();
     const quickPickItems: Array<vscode.QuickPickItem & { kindKey: 'none' | 'manual' | 'launcher'; infobasePath?: string }> = [

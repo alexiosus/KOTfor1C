@@ -17,18 +17,21 @@ import {
     buildCallableDefinitionText,
     buildProjectDefinitionInsertion,
     buildProjectDefinitionSnippetData,
-    buildYamlLoopSnippet
+    buildYamlLoopSnippet,
+    preserveTypedStepArguments
 } from './projectDefinitionSnippet';
-import { getGherkinInsertionContext } from './gherkinInsertionContext';
+import { conditionalBranchContext, getGherkinInsertionContext } from './gherkinInsertionContext';
 
 const VARIABLE_REFERENCE_PREFIX_REGEX = /^[A-Za-zА-Яа-яЁё0-9_]*$/;
 const SCENARIO_BRACKET_PARAMETER_PREFIX_REGEX = /(^|[^\\])\[([A-Za-zА-Яа-яЁё0-9_-]*)$/;
 const SEMANTIC_STEP_PREFIX = '!';
 const FORM_EXPLORER_INITIAL_SUGGEST_COMMAND = 'editor.action.triggerSuggest';
 const FORM_EXPLORER_ADVANCE_ARGUMENT_COMMAND = 'kotTestToolkit.completion.advanceFormExplorerArgument';
+const CONDITIONAL_BRANCHES = [
+    { en: 'Else', ru: 'Иначе', preprocessor: '#Иначе', descriptionEn: 'Alternative branch of an If block.', descriptionRu: 'Альтернативная ветка блока Если.' },
+    { en: 'ElseIf', ru: 'ИначеЕсли', preprocessor: '#ИначеЕсли', descriptionEn: 'Additional condition of an If block.', descriptionRu: 'Дополнительное условие блока Если.' }
+] as const;
 const CONTROL_FLOW_COMPLETIONS = [
-    { en: 'Else', ru: 'Иначе', descriptionEn: 'Alternative branch of an If block.', descriptionRu: 'Альтернативная ветка блока Если.' },
-    { en: 'ElseIf', ru: 'ИначеЕсли', condition: true, descriptionEn: 'Additional condition of an If block.', descriptionRu: 'Дополнительное условие блока Если.' },
     { en: 'Try', ru: 'Попытка', descriptionEn: 'Begin a block with exception handling.', descriptionRu: 'Начать блок с обработкой исключений.' },
     { en: 'Except', ru: 'Исключение', descriptionEn: 'Handle an exception from a Try block.', descriptionRu: 'Обработать исключение из блока Попытка.' },
     { en: 'EndIf', ru: 'КонецЕсли', yamlOnly: true, descriptionEn: 'Close an If block in YAML scenario text.', descriptionRu: 'Закрыть блок Если в тексте YAML-сценария.' },
@@ -142,6 +145,7 @@ export interface SavedVariableDefinition {
     name: string;
     value: string;
     source: VariableCompletionSource;
+    runtime?: boolean;
 }
 
 export interface VariableReferenceToken {
@@ -574,7 +578,8 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
 
     constructor(
         context: vscode.ExtensionContext,
-        private readonly definitionResolver: ProjectDefinitionResolver
+        private readonly definitionResolver: ProjectDefinitionResolver,
+        private readonly readRuntimeVariables?: (token: vscode.CancellationToken) => Promise<readonly import('./vanessaControlVariables').VanessaRuntimeVariable[]>
     ) {
         this.context = context;
         this.context.subscriptions.push(
@@ -684,7 +689,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                     ? 'User Step (1C)'
                     : definition.kind === 'exportScenario'
                         ? 'Export Scenario (1C)'
-                        : 'Nested Scenario (1C)';
+                        : definition.id.startsWith('mainScenario:') ? 'Main Scenario (1C)' : 'Nested Scenario (1C)';
             item.detail = `${kindLabel} - ${language === 'ru' ? 'Russian' : 'English'} · ${definition.sourceLabel}`;
             item.insertText = snippet.hasPlaceholders
                 ? new vscode.SnippetString(snippet.snippetText)
@@ -751,8 +756,9 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
         const body = nativeMetadata ? { lines: document.getText().split(/\r\n|\r|\n/u), startLine: 0 }
             : !isFeatureDocument ? getCompilerScenarioBody(document.getText()) : null;
         const bodyIndex = body ? position.line - body.startLine : -1;
-        if (body && bodyIndex >= 0 && bodyIndex < body.lines.length
-            && scanCompilerLines(body.lines)[bodyIndex].kind !== 'comment') {
+        const compiler = body && bodyIndex >= 0 && bodyIndex < body.lines.length
+            ? { lines: body.lines, line: bodyIndex, scanned: scanCompilerLines(body.lines) } : undefined;
+        if (compiler && compiler.scanned[bodyIndex].kind !== 'comment') {
             const bracket = this.getScenarioBracketParameterContext(document.lineAt(position.line).text.slice(0, position.character));
             if (bracket) { return this.buildScenarioParameterCompletionList(document, position, bracket); }
         }
@@ -772,7 +778,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
 
         const variableReferenceContext = this.getVariableReferenceContext(linePrefix);
         if (variableReferenceContext) {
-            return await this.buildSavedVariableCompletionList(document, position, variableReferenceContext);
+            return await this.buildSavedVariableCompletionList(document, position, variableReferenceContext, token);
         }
 
         const scenarioBracketParameterContext = !isFeatureDocument
@@ -807,7 +813,10 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             return new vscode.CompletionList([], false);
         }
 
-        const resolvedCatalog = await this.definitionResolver.getView(document.uri);
+        const completionList = new vscode.CompletionList();
+        completionList.items.push(...this.buildControlFlowCompletions(document, position, insertionContext, compiler));
+        if (/^\s*#/u.test(linePrefix)) { return completionList; }
+        const resolvedCatalog = await this.definitionResolver.getView(document.uri, { includeMainScenarios: !!compiler });
         if (!isFeatureDocument && body && bodyIndex >= 0) {
             const bindingCompletions = this.buildCompilerParameterCompletions(document, position, body.lines, bodyIndex, resolvedCatalog);
             if (bindingCompletions) { return bindingCompletions; }
@@ -816,12 +825,6 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             `${resolvedCatalog.identity}:${isFeatureDocument ? 'feature' : 'yaml'}`,
             () => this.buildGherkinCompletionState(resolvedCatalog, !isFeatureDocument)
         );
-
-        // Создаем список автодополнения
-        const completionList = new vscode.CompletionList();
-        completionList.items.push(...this.buildControlFlowCompletions(
-            document, position, insertionContext, isFeatureDocument
-        ));
 
         // Ищем отступы и ключевые слова в начале строки (регистронезависимо)
         const lineStartPattern = /^(\s*)(?:\*\s*)?(and|but|then|when|given|if|и|тогда|когда|если|допустим|дано|к тому же|но)?\s*/i;
@@ -845,6 +848,8 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
         const userTextAfterKeyword = linePrefix.substring(gherkinPrefixInLine.length);
         const rawTextToMatch = keywordInLine ? userTextAfterKeyword : userTextAfterIndentation;
         const textToMatchAgainst = rawTextToMatch.replace(/^\*\s*/, '');
+        const typedStep = linePrefix.slice(indentation.length);
+        const hasTypedArguments = /"[^"]*"|'[^']*'|\[[\p{L}\p{N}_-]+\]|(?:^|\s)[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?=\s|$)/u.test(typedStep);
         const scenarioLanguage = getScenarioLanguageForDocument(document);
         const scenarioCallKeyword = getScenarioCallKeyword(scenarioLanguage);
         const semanticQuery = this.extractSemanticStepQuery(textToMatchAgainst);
@@ -889,7 +894,11 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             // Если не ввел, сопоставляем весь введенный текст после отступа с текстом шага после его ключевого слова.
             const itemTextForMatching = itemTextAfterKeywordInItem;
 
-            const matchResult = this.fuzzyMatch(itemTextForMatching, textToMatchAgainst);
+            const preservesArguments = hasTypedArguments && baseItem.insertText instanceof vscode.SnippetString
+                && preserveTypedStepArguments(baseItem.insertText.value, typedStep) !== undefined;
+            const literalPrefix = typeof baseItem.insertText === 'string' && itemTextForMatching.toLocaleLowerCase().startsWith(textToMatchAgainst.toLocaleLowerCase());
+            if (hasTypedArguments && ((!preservesArguments && !literalPrefix) || lineText.slice(position.character).trim())) { return; }
+            const matchResult = preservesArguments ? { matched: true, score: 1 } : this.fuzzyMatch(itemTextForMatching, textToMatchAgainst);
             if (matchResult.matched) {
                 const completionText = isCallableScenario
                     ? buildCallableDefinitionText(itemFullText, typedKeywordInLine, scenarioCallKeyword)
@@ -934,6 +943,13 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                                 !isFeatureDocument
                             )
                             : this.cloneCompletionInsertText(baseItem.insertText, itemFullText);
+                if (preservesArguments) {
+                    if (!(completionItem.insertText instanceof vscode.SnippetString)) { return; }
+                    const preserved = preserveTypedStepArguments(completionItem.insertText.value, typedStep);
+                    if (preserved === undefined) { return; }
+                    completionItem.insertText = new vscode.SnippetString(preserved);
+                    completionItem.filterText = typedStep;
+                }
                 if (completionItem.insertText instanceof vscode.SnippetString) {
                     completionItem.command = {
                         title: vscode.l10n.t('Suggest'),
@@ -1887,17 +1903,26 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
     private async buildSavedVariableCompletionList(
         document: vscode.TextDocument,
         position: vscode.Position,
-        context: VariableReferenceContext
+        context: VariableReferenceContext,
+        token?: vscode.CancellationToken
     ): Promise<vscode.CompletionList> {
         const completionList = new vscode.CompletionList<vscode.CompletionItem>([], false);
         const scenarioLocalVariables = this.collectScenarioVariableDefinitionsBeforeLine(document, position.line, 'saved');
         const scenarioGlobalVariables = this.collectScenarioVariableDefinitionsBeforeLine(document, position.line, 'global');
-        const managerGlobalVariables = await this.collectGlobalVariableDefinitions();
-        const globalVariables = this.mergeVariableDefinitions(scenarioGlobalVariables, managerGlobalVariables);
+        const [managerGlobalVariables, runtimeRows] = await Promise.all([
+            this.collectGlobalVariableDefinitions(),
+            token && this.readRuntimeVariables ? this.readRuntimeVariables(token).catch(() => []) : []
+        ]);
+        if (token?.isCancellationRequested) { return completionList; }
+        const runtimeVariables: SavedVariableDefinition[] = runtimeRows.map(row => ({
+            name: row.name, value: row.representation, source: row.scope === 'global' ? 'global' : 'saved', runtime: true
+        }));
+        const globalVariables = this.mergeVariableDefinitions(runtimeVariables.filter(row => row.source === 'global'),
+            this.mergeVariableDefinitions(scenarioGlobalVariables, managerGlobalVariables));
         const allVariables = context.mode === 'globalOnly'
             ? globalVariables
             : this.mergeVariableDefinitions(
-                this.mergeVariableDefinitions(scenarioLocalVariables, scenarioGlobalVariables),
+                this.mergeVariableDefinitions(runtimeVariables.filter(row => row.source === 'saved'), scenarioLocalVariables),
                 globalVariables
             );
 
@@ -1923,9 +1948,10 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             const variableName = variable.name;
             const variableReference = buildVariableReferenceText(variableName, variable.source);
             const completionItem = new vscode.CompletionItem(variableName, vscode.CompletionItemKind.Variable);
-            const displayValue = formatVariableValueForDisplay(variable.value, variable.source);
+            const displayValue = variable.runtime ? variable.value : formatVariableValueForDisplay(variable.value, variable.source);
             const preview = buildVariableValuePreview(displayValue);
-            completionItem.detail = variable.source === 'global'
+            completionItem.detail = variable.runtime ? vscode.l10n.t('Current Vanessa context')
+                : variable.source === 'global'
                 ? vscode.l10n.t('Global variable')
                 : vscode.l10n.t('Saved variable');
             completionItem.insertText = variableReference;
@@ -2769,7 +2795,7 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
         document: vscode.TextDocument,
         position: vscode.Position,
         insertionContext: NonNullable<ReturnType<typeof getGherkinInsertionContext>>,
-        isFeatureDocument: boolean
+        compiler?: { lines: string[]; line: number; scanned: ReturnType<typeof scanCompilerLines> }
     ): vscode.CompletionItem[] {
         const line = document.lineAt(position.line).text;
         const match = /^([ \t]*)(#?[A-Za-zА-Яа-яЁё]*)$/u.exec(line.slice(0, position.character));
@@ -2777,34 +2803,42 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
             return [];
         }
 
-        // Feature insertion context excludes docstrings. YAML block scalars also contain
-        // Gherkin docstrings, whose contents must not receive control-flow suggestions.
-        if (!isFeatureDocument) {
-            const lines = document.getText().split(/\r\n|\r|\n/u);
-            let inScenario = false;
-            let delimiter = '';
-            for (let index = 0; index <= position.line; index += 1) {
-                if (!inScenario) {
-                    inScenario = /^\s*ТекстСценария\s*:\s*[|>]/iu.test(lines[index]);
-                    continue;
-                }
-                const marker = /^\s*("""|```)/u.exec(lines[index])?.[1];
-                if (index === position.line && (delimiter || marker)) {
-                    return [];
-                }
-                if (marker && (!delimiter || marker === delimiter)) {
-                    delimiter = delimiter ? '' : marker;
-                }
-            }
-        }
-
         const prefix = match[2].toLowerCase();
         const suffixLength = /^[A-Za-zА-Яа-яЁё]*/u.exec(line.slice(position.character))?.[0].length ?? 0;
         const range = new vscode.Range(position.line, match[1].length, position.line, position.character + suffixLength);
         const missingIndent = !line.trim() ? insertionContext.indentation.slice(match[1].length) : '';
         const items: vscode.CompletionItem[] = [];
-        if (!isFeatureDocument) {
-            for (const label of ['#Если', '#ИначеЕсли', '#Иначе', '#КонецЕсли', 'Return', 'Возврат']) {
+        const directive = prefix.startsWith('#');
+        const candidates = CONDITIONAL_BRANCHES.filter(entry => (directive ? [entry.preprocessor] : [entry.en, entry.ru])
+            .some(label => label.toLowerCase().startsWith(prefix)));
+        if (candidates.length) {
+            const branch = compiler
+                ? conditionalBranchContext(compiler.lines, compiler.line, false, compiler.scanned)
+                : conditionalBranchContext(document.getText().split(/\r\n|\r|\n/u), position.line, true);
+            if (branch && directive === (branch.dialect === 'preprocessor')) {
+                // Auto-indentation normally puts the cursor one level deeper than the If.
+                const realign = branch.indentation !== match[1];
+                const indent = realign ? branch.indentation : '';
+                const english = branch.dialect === 'en';
+                for (const entry of candidates) {
+                    const label = entry[branch.dialect];
+                    if (!label.toLowerCase().startsWith(prefix) || (entry.en === 'Else' && !branch.allowElse)) { continue; }
+                    const item = new vscode.CompletionItem(label, vscode.CompletionItemKind.Keyword);
+                    item.range = realign ? new vscode.Range(position.line, 0, position.line, position.character + suffixLength) : range;
+                    item.sortText = `00!${label}`;
+                    item.documentation = directive
+                        ? vscode.l10n.t('Build-time preprocessor directive. The condition is evaluated by the 1C compiler.')
+                        : english ? entry.descriptionEn : entry.descriptionRu;
+                    item.insertText = entry.en === 'ElseIf'
+                        ? new vscode.SnippetString(`${indent}${label} \${1:${english ? 'condition' : 'условие'}} ${english ? 'Then' : 'Тогда'}`)
+                        : `${indent}${label}`;
+                    items.push(item);
+                }
+            }
+        }
+        if (compiler) {
+            const labels = directive ? ['#Если', '#КонецЕсли'] : ['Return', 'Возврат'];
+            for (const label of labels) {
                 if (!label.toLowerCase().startsWith(prefix)) { continue; }
                 const item = new vscode.CompletionItem(label, vscode.CompletionItemKind.Keyword);
                 item.range = range;
@@ -2812,16 +2846,14 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                 item.documentation = vscode.l10n.t(label.startsWith('#')
                     ? 'Build-time preprocessor directive. The condition is evaluated by the 1C compiler.'
                     : 'Set the output variable name for a parameter of the preceding nested scenario.');
-                item.insertText = label === '#Если' || label === '#ИначеЕсли'
-                    ? new vscode.SnippetString(`${missingIndent}${label} \${1:условие} Тогда`)
-                    : /^(?:Return|Возврат)$/u.test(label)
-                        ? new vscode.SnippetString(`${missingIndent}${label} \${1:Parameter}`)
-                        : `${missingIndent}${label}`;
+                item.insertText = label === '#Если'
+                    ? new vscode.SnippetString('#Если ${1:условие} Тогда\n    $0\n#КонецЕсли')
+                    : directive ? label : new vscode.SnippetString(`${missingIndent}${label} \${1:Parameter}`);
                 items.push(item);
             }
         }
         for (const entry of CONTROL_FLOW_COMPLETIONS) {
-            if ('yamlOnly' in entry && isFeatureDocument) {
+            if ('yamlOnly' in entry && !compiler) {
                 continue;
             }
             for (const language of ['en', 'ru'] as const) {
@@ -2833,9 +2865,15 @@ export class DriveCompletionProvider implements vscode.CompletionItemProvider {
                 item.range = range;
                 item.documentation = language === 'ru' ? entry.descriptionRu : entry.descriptionEn;
                 item.sortText = `00${language === insertionContext.language ? '0' : '1'}${label}`;
-                item.insertText = 'condition' in entry
-                    ? new vscode.SnippetString(`${missingIndent}${label} \${1:${language === 'ru' ? 'условие' : 'condition'}} ${language === 'ru' ? 'Тогда' : 'Then'}`)
-                    : `${missingIndent}${label}`;
+                if (entry.en === 'Try' && compiler) {
+                    const branch = language === 'ru' ? 'Исключение' : 'Except';
+                    const closing = getBlockClosingKeyword('Try', language);
+                    item.insertText = new vscode.SnippetString(
+                        `${missingIndent}${label}\n${missingIndent}    $1\n${missingIndent}${branch}\n${missingIndent}    $0\n${missingIndent}${closing}`
+                    );
+                } else {
+                    item.insertText = `${missingIndent}${label}`;
+                }
                 items.push(item);
             }
         }

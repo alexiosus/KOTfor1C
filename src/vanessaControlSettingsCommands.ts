@@ -3,9 +3,9 @@ import * as vscode from 'vscode';
 import path from 'node:path';
 import type { VanessaControlSession } from './vanessaControlSession';
 import { VanessaSettingsReport } from './vanessaControlSettingsReport';
-import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport } from './vanessaControlSettingsImport';
+import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport,
+    vanessaSettingsFailureMessage, withConfirmedVanessaSettings, withVanessaGlobals, withVanessaSettings } from './vanessaControlSettingsImport';
 import type { VanessaSetting } from './vanessaControlSettings';
-import { supportsVanessaVariableValue, type VanessaVariableValue } from './vanessaControlVariables';
 import type { VanessaParameterDefinition } from './vanessaParameterParser';
 
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
@@ -63,21 +63,23 @@ function normalizeSessionNumber(value: string): string | undefined {
 
 /** Ties the inline editor to the session and revision from which the rows were read. */
 export class VanessaParametersSession {
+    private disposed = false;
     private captured?: { generation: number; revision: number; rows: SessionSetting[]; globalWrite: boolean };
     private readonly report: VanessaSettingsReport;
     constructor(context: vscode.ExtensionContext, private readonly session: VanessaControlSession, private readonly connect: () => Promise<boolean>, owner?: vscode.WebviewPanel) {
         this.report = new VanessaSettingsReport(context, session, owner);
     }
-    dispose(): void { this.captured = undefined; this.report.dispose(); }
+    dispose(): void { this.disposed = true; this.captured = undefined; this.report.dispose(); }
+    failureMessage(error: unknown): string { return vscode.l10n.t(vanessaSettingsFailureMessage(error)); }
 
     async read(connect = false, launchParameters: readonly VanessaParameterDefinition[] = []) {
         if (connect && !await this.connect()) { return; }
         const { generation, capabilities, status } = this.session.snapshot;
         if (!capabilities || status !== 'ready') { this.captured = undefined; return; }
-        const current = () => this.session.snapshot.generation === generation;
-        const list = capabilities.settingsRead?.supported ? await this.session.withSettingsControl(settings => settings.list('', true), current) : undefined;
+        const current = () => !this.disposed && this.session.snapshot.generation === generation;
+        const list = capabilities.settingsRead?.supported ? await withVanessaSettings(this.session, current, settings => settings.list('', true)) : undefined;
         if (list && (!list.ok || list.errors.length || !Array.isArray(list.items))) { throw new Error('Unconfirmed Vanessa settings response.'); }
-        const globals = capabilities.variablesRead.supported ? await this.session.withVariableControl(variables => variables.list(), current).catch(() => undefined) : undefined;
+        const globals = capabilities.variablesRead.supported ? await withVanessaGlobals(this.session, current, variables => variables.list()).catch(() => undefined) : undefined;
         const globalWrite = !!(globals && capabilities.variablesWrite.supported);
         const rows: SessionSetting[] = [];
         const launchKeys = new Map<string, string>();
@@ -134,11 +136,12 @@ export class VanessaParametersSession {
         const row = snapshot.rows.find(row => `${row.scope}:${row.key}` === key);
         if (!row?.editable || typeof value !== 'string' || value.length > 100_000) { throw new Error('Invalid Vanessa setting.'); }
         if (row.value === value) { return; }
-        const current = () => this.session.snapshot.generation === snapshot.generation;
+        const current = () => this.captured === snapshot && this.session.snapshot.generation === snapshot.generation;
         if (row.scope === 'global') {
-            await this.session.withVariableControl(variables => variables.set('global', row.key, value, row.value), current);
+            await withVanessaGlobals(this.session, current, variables => variables.set('global', row.key, value, row.value));
         } else {
-            const result = await this.session.withSettingsControl(settings => settings.set(row.key, value, snapshot.revision, row.source!.current), current);
+            const result = await withConfirmedVanessaSettings(this.session, current, snapshot.revision,
+                settings => settings.set(row.key, value, snapshot.revision, row.source!.current));
             const confirmed = result.ok && !result.errors.length && result.applied.includes(row.key);
             if (!confirmed || result.warnings.length) { this.report.show(result, [row.source!], 'result'); }
             if (!confirmed) { throw new Error('Unconfirmed Vanessa settings response.'); }
@@ -152,8 +155,8 @@ export class VanessaParametersSession {
         if (!name) { return; }
         const value = await kotUi.showInputBox({ title: vscode.l10n.t('Set string value: {0}', name), ignoreFocusOut: true });
         if (value === undefined) { return; }
-        await this.session.withVariableControl(variables => variables.set('global', name.trim(), value, undefined),
-            () => this.session.snapshot.generation === snapshot.generation);
+        await withVanessaGlobals(this.session, () => this.captured === snapshot && this.session.snapshot.generation === snapshot.generation,
+            variables => variables.set('global', name.trim(), value, undefined));
     }
 
     private settingValue(item: VanessaSetting): string | undefined {
@@ -187,31 +190,27 @@ export class VanessaParametersSession {
 
     async applyProfile(parameters: string, basePath: string, globals: Readonly<Record<string, unknown>>, isCurrent: () => boolean, preserveCiFlags = false): Promise<number> {
         if (!await this.connect() || !isCurrent()) { return 0; }
-        const { generation, capabilities } = this.session.snapshot;
-        const current = () => this.session.snapshot.generation === generation && isCurrent();
-        const globalEntries = Object.entries(globals);
-        const writableGlobals = capabilities?.variablesRead.supported && capabilities?.variablesWrite.supported
-            ? globalEntries.filter((entry): entry is [string, VanessaVariableValue] => supportsVanessaVariableValue(entry[1], capabilities.variablesWrite.valueTypes)) : [];
-        const skipped = globalEntries.length - writableGlobals.length;
+        const { generation } = this.session.snapshot;
+        const current = () => !this.disposed && this.session.snapshot.generation === generation && isCurrent();
+        const plan = await previewVanessaGlobals(this.session, globals, current);
+        if (plan?.review.unavailable === 'unconfirmed') { throw new Error('Unconfirmed Vanessa globals.'); }
+        const skipped = Object.keys(globals).length - (plan?.updates.length ?? 0);
         if (Object.keys(JSON.parse(parameters)).length) {
-            const list = await this.session.withSettingsControl(settings => settings.list(), current);
+            const list = await withVanessaSettings(this.session, current, settings => settings.list());
             if (!list.ok || list.errors.length) { throw new Error('Unconfirmed Vanessa settings response.'); }
-            const preview = await this.session.withSettingsControl(settings => settings.apply(parameters, basePath, list.revision, true, preserveCiFlags), current);
+            const preview = await withVanessaSettings(this.session, current, settings => settings.apply(parameters, basePath, list.revision, true, preserveCiFlags));
             if (!await this.report.confirm(preview, list.items ?? [], current) || !current()) { return 0; }
-            const report = await this.session.withSettingsControl(settings => settings.apply(parameters, basePath, preview.revision, false, preserveCiFlags), current);
+            const report = await withConfirmedVanessaSettings(this.session, current, preview.revision,
+                settings => settings.apply(parameters, basePath, preview.revision, false, preserveCiFlags));
             this.report.show(report, list.items, 'result');
             if (!report.ok || report.errors.length) { throw new Error('Unconfirmed Vanessa settings response.'); }
-        } else if (writableGlobals.length) {
+        } else if (plan?.review.changed.length) {
             const apply = vscode.l10n.t('Apply');
             const answer = await kotUi.showWarningMessage(vscode.l10n.t('Apply global variables to the current Vanessa session?'), { modal: true }, apply);
             if (answer !== apply || !current()) { return 0; }
         }
-        if (writableGlobals.length) {
-            await this.session.withVariableControl(async variables => {
-                const baseline = new Map((await variables.list()).filter(row => row.scope === 'global')
-                    .map(row => [row.name.toLocaleLowerCase(), row.representation]));
-                for (const [key, value] of writableGlobals) { await variables.set('global', key, value, baseline.get(key.toLocaleLowerCase())); }
-            }, current);
+        if (plan?.review.changed.length && !(await applyVanessaGlobals(this.session, plan, current)).ok) {
+            throw new Error('Unconfirmed Vanessa globals.');
         }
         return skipped;
     }
@@ -242,7 +241,7 @@ export function registerVanessaSettingsCommands(context: vscode.ExtensionContext
             if (action.action === 'profile') {
                 await vscode.commands.executeCommand('kotTestToolkit.openYamlParametersManager', 'additional'); return;
             }
-            const list = await session.withSettingsControl(settings => settings.list(), current);
+            const list = await withVanessaSettings(session, current, settings => settings.list());
             if (!list.ok) { reportView.show(list); return; }
             if (action.action === 'apply' || action.action === 'applyProfile') {
                 let parameters: string; let base: string;
@@ -261,12 +260,13 @@ export function registerVanessaSettingsCommands(context: vscode.ExtensionContext
                 const hasSettings = input.parameters !== '{}';
                 const empty = emptyVanessaSettingsReply(list.revision);
                 const preview = hasSettings
-                    ? await session.withSettingsControl(settings => settings.apply(input.parameters, base, list.revision, true), current) : empty;
+                    ? await withVanessaSettings(session, current, settings => settings.apply(input.parameters, base, list.revision, true)) : empty;
                 const globalsPlan = await previewVanessaGlobals(session, input.globals, current);
                 const selection = await reportView.select(preview, list.items ?? [], current, { settings: hasSettings, globals: globalsPlan?.review });
                 if (!selection || !current()) { return; }
                 const report = selection.settings
-                    ? await session.withSettingsControl(settings => settings.apply(input.parameters, base, preview.revision, false), current) : empty;
+                    ? await withConfirmedVanessaSettings(session, current, preview.revision,
+                        settings => settings.apply(input.parameters, base, preview.revision, false)) : empty;
                 const settingsOk = report.ok && !report.errors.length;
                 const globals = selection.globals && globalsPlan && settingsOk && current()
                     ? await applyVanessaGlobals(session, globalsPlan, current) : undefined;
@@ -279,16 +279,20 @@ export function registerVanessaSettingsCommands(context: vscode.ExtensionContext
                 detail: `${row.key} — ${row.hint ?? ''}`, key: row.key
             })), { title: vscode.l10n.t('Vanessa settings'), matchOnDescription: true, matchOnDetail: true });
             if (!selected || !current()) { return; }
-            const original = await session.withSettingsControl(settings => settings.get(selected.key), current);
+            const original = await withVanessaSettings(session, current, settings => settings.get(selected.key));
             const item = original.item;
             if (!original.ok || !item || !item.settable || item.editable === false || !session.snapshot.capabilities?.settingsWrite?.supported) { reportView.show(original); return; }
             const value = await kotUi.showInputBox({ title: item.synonym || item.key, value: item.current,
                 prompt: item.hint, password: item.password_mode, ignoreFocusOut: true });
             if (value === undefined || value === item.current || !current()) { return; }
-            const report = await session.withSettingsControl(settings => settings.set(item.path || item.key, value, original.revision, item.current), current);
+            const report = await withConfirmedVanessaSettings(session, current, original.revision,
+                settings => settings.set(item.path || item.key, value, original.revision, item.current));
             if (!report.ok || report.errors.length || report.warnings.length) { reportView.show(report, list.items, 'result'); }
             else { void kotUi.showInformationMessage(vscode.l10n.t('Vanessa setting applied.')); }
-        } catch { reportView.unconfirmed(); void kotUi.showErrorMessage(vscode.l10n.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.')); }
+        } catch (error) {
+            reportView.unconfirmed();
+            void kotUi.showErrorMessage(vscode.l10n.t(vanessaSettingsFailureMessage(error)));
+        }
         finally { working = false; }
     }));
 }

@@ -217,7 +217,7 @@ export async function findCurrentFileReferencesHandler(
             return;
         }
 
-        const view = await definitionResolver.getView(document.uri);
+        const view = await definitionResolver.getView(document.uri, { includeMainScenarios: true });
         const targetName = definitionIds
             .map(definitionId => view.byId.get(definitionId)?.template)
             .filter((value): value is string => !!value)

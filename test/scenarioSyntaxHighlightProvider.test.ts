@@ -74,3 +74,37 @@ test('variable decoration ranges follow semantic tokens in feature and YAML with
         assert.deepEqual([...actual], ['$Local$', '$$Global$$', '$Cell$', '$Payload$']);
     }
 });
+
+test('apostrophes in prose do not start single-quoted strings in semantic tokens or TextMate grammar', () => {
+    const feature = [
+        '# language: en',
+        'Feature: Payments',
+        'Scenario: Retail',
+        '    *And I check Retail customer\'s payment method',
+        '    And I check customer\'s and supplier\'s payment method',
+        '    And I click \'Buyer\'s order\'',
+        '    | \'Counterparty\' |',
+        '    | \'Retail customer\' |'
+    ].join('\n');
+    const strings = tokens(document('/payments.feature', feature))
+        .filter(token => token.type === 'gherkinString')
+        .map(({ line, text }) => ({ line, text }));
+    assert.deepEqual(strings, [
+        { line: 5, text: '\'Buyer\'s order\'' },
+        { line: 6, text: '\'Counterparty\'' },
+        { line: 7, text: '\'Retail customer\'' }
+    ]);
+
+    const grammar = JSON.parse(fs.readFileSync('syntaxes/feature.tmLanguage.json', 'utf8'));
+    const singleRule = grammar.repository.strings.patterns.find((rule: any) => rule.name === 'string.quoted.single.feature');
+    const doubleRule = grammar.repository.strings.patterns.find((rule: any) => rule.name === 'string.quoted.double.feature');
+    const singleBegin = new RegExp(singleRule.begin, 'u');
+    const doubleBegin = new RegExp(doubleRule.begin, 'u');
+    assert.equal(singleBegin.test('    *And I check Retail customer\'s payment method'), false);
+    assert.equal(singleBegin.test('    And I check customer\'s and supplier\'s payment method'), false);
+    assert.equal(singleBegin.test('    And I check \'unclosed'), false);
+    assert.equal(singleBegin.test('    And I click \'Buyer\'s order\''), true);
+    assert.equal(singleBegin.test('    | \'Counterparty\' |'), true);
+    assert.equal(doubleBegin.test('    And I check "unclosed'), false);
+    assert.equal(doubleBegin.test('    And I click "Sales"'), true);
+});

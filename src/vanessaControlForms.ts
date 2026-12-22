@@ -4,7 +4,7 @@ import type { FormExplorerElementInfo, FormExplorerSnapshot } from './formExplor
 
 export interface VanessaFormIdentity { readonly client: string; readonly windowTitle: string; readonly formName: string }
 export interface VanessaFormWindows { readonly client: string; readonly titles: readonly string[] }
-export type VanessaFormTool = 'get_form_analysis' | 'get_form_element_data' | 'get_window_list_testclient' | 'window_management' | 'manage_form_elements' | 'get_form_element_steps' | 'get_active_form_element';
+export type VanessaFormTool = 'get_form_analysis' | 'get_form_element_data' | 'get_window_list_testclient' | 'window_management' | 'manage_form_elements' | 'get_form_element_steps' | 'get_active_form_element' | 'save_table_document_to_file';
 export interface VanessaFormPorts {
     readonly supportsElementSteps?: boolean;
     readonly supportsActiveElement?: boolean;
@@ -139,11 +139,32 @@ export class VanessaRuntimeForms {
         return this.read();
     }
     async read(): Promise<FormExplorerSnapshot> {
+        return this.activeElement(await this.readTree());
+    }
+    private async readTree(): Promise<FormExplorerSnapshot> {
         const identity = await this.identity();
         const reply = await this.request('get_form_analysis', { format: 'elements', compact: false, only_visible: false,
             ...(this.ports.supportsFormMenus ? { include_menus: true } : {}) });
         await this.checkIdentity(stamp(identity));
-        return this.activeElement(parseVanessaFormTree(reply, identity, new Date().toISOString(), this.ports.treeIncludesEffectiveVisibility));
+        return parseVanessaFormTree(reply, identity, new Date().toISOString(), this.ports.treeIncludesEffectiveVisibility);
+    }
+    async saveTableDocument(elementName: string, outputPath: string): Promise<void> {
+        // The failed step already identifies a document. Export does not depend on keyboard focus.
+        const snapshot = await this.readTree();
+        const identity = snapshot.source?.sessionId;
+        if (!identity) { throw unconfirmed(); }
+        const elements: FormExplorerElementInfo[] = [];
+        const collect = (rows: readonly FormExplorerElementInfo[]) => {
+            for (const row of rows) { elements.push(row); collect(row.children); }
+        };
+        collect(snapshot.elements);
+        const key = elementName.toLocaleLowerCase();
+        const byName = elements.filter(element => element.name?.toLocaleLowerCase() === key);
+        const matches = byName.length ? byName : elements.filter(element => element.title?.toLocaleLowerCase() === key);
+        if (matches.length !== 1 || !matches[0].name || matches[0].visible === false) { throw new VanessaFormControlError('The failed step spreadsheet is not uniquely available on the active test-client form.'); }
+        await this.checkIdentity(identity);
+        await this.request('save_table_document_to_file', { form_element_name: matches[0].name, file_name: outputPath, format: 'mxl' });
+        await this.checkIdentity(identity);
     }
     private async activeElement(snapshot: FormExplorerSnapshot): Promise<FormExplorerSnapshot> {
         if (!this.ports.supportsActiveElement) { return snapshot; }
@@ -153,7 +174,10 @@ export class VanessaRuntimeForms {
         let value: Record<string, unknown> | undefined;
         try { value = record(JSON.parse(blocks[0][1])); } catch { throw unconfirmed(); }
         if (!value || typeof value.state !== 'string') { throw unconfirmed(); }
-        if (record(value.form)?.name && record(value.form)?.name !== snapshot.form.name || value.window && value.window !== snapshot.form.windowTitle) { throw changed(); }
+        // get_active_window_data preserves trailing spaces in captions; get_active_form_element trims them.
+        const formName = record(value.form)?.name;
+        const window = value.window;
+        if (formName && formName !== snapshot.form.name || window && (typeof window !== 'string' || window.trimEnd() !== snapshot.form.windowTitle?.trimEnd())) { throw changed(); }
         const name = record(value.column)?.name || record(value.element)?.name;
         const table = record(value.table)?.name;
         const matches: string[] = [];

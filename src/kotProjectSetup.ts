@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 export interface SetupInspection {
     root: string; sppr: string[]; processes: string[]; features: string[]; libraries: string[]; launchJson: string[];
@@ -65,7 +66,7 @@ export async function inspectSetupProject(root: string, options: { cancelled?: (
             const file = path.join(directory, entry.name);
             if (entry.isDirectory() && !excluded.has(entry.name)) {
                 queue.push(file);
-            } else if (entry.isFile() && /\.(?:feature|ya?ml|json)$/iu.test(entry.name)) {
+            } else if (entry.isFile() && /\.(?:feature|ya?ml|json)$/iu.test(entry.name) && !isVanessaRunFeatureCopy(entry.name)) {
                 if (++count > (options.maxFiles ?? 12000)) { result.truncated = true; break scan; }
                 const relative = path.relative(root, file).split(path.sep).join('/');
                 const stat = await fs.stat(file);

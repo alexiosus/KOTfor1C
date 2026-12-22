@@ -15,6 +15,7 @@ import {
     type ScenarioFilesWatcher
 } from '../src/scenarioFilesService';
 import type { StepLibraryItem } from '../src/stepLibraryModel';
+import type { MxlComparisonActionKind } from '../src/mxlOpening';
 
 interface Disposable {
     dispose(): void;
@@ -52,6 +53,7 @@ class RecordingWatcher implements ScenarioFilesWatcher {
 class RecordingHost implements ScenarioFilesHost {
     readonly readDirectoryCalls: string[] = [];
     readonly opened: string[] = [];
+    readonly comparisons: Array<{ uri: string; action: MxlComparisonActionKind }> = [];
     readonly openedInEditor: string[] = [];
     readonly revealed: string[] = [];
     readonly deleteConfirmations: string[] = [];
@@ -93,6 +95,11 @@ class RecordingHost implements ScenarioFilesHost {
         return true;
     }
 
+    async compareMxl(uri: ScenarioFilesUri, action: MxlComparisonActionKind): Promise<boolean> {
+        this.comparisons.push({ uri: uri.toString(), action });
+        return true;
+    }
+
     async openInEditor(uri: ScenarioFilesUri): Promise<boolean> {
         this.openedInEditor.push(uri.toString());
         return true;
@@ -122,6 +129,18 @@ class RecordingHost implements ScenarioFilesHost {
         return this.conflictDecision;
     }
 }
+
+test('attachment comparison resolves only existing MXL files in the selected scenario resource', async t => {
+    const f = await createScenarioFilesFixture(t, { 'Report.MXL': 'expected', 'Data.csv': 'data' });
+    assert.equal(await f.service.compareMxl(f.item, 'Report.MXL', 'select'), true);
+    assert.equal(await f.service.compareMxl(f.item, 'Report.MXL', 'compare'), true);
+    assert.equal(await f.service.compareMxl(f.item, 'Report.MXL', 'compareWithFile'), true);
+    assert.equal(await f.service.compareMxl(f.item, 'Data.csv', 'compare'), false);
+    assert.equal(await f.service.compareMxl(f.item, '../Report.MXL', 'compare'), false);
+    assert.equal(await f.service.compareMxl(f.item, 'Missing.mxl', 'compare'), false);
+    assert.deepEqual(f.host.comparisons.map(item => item.action), ['select', 'compare', 'compareWithFile']);
+    assert.ok(f.host.comparisons.every(item => item.uri.endsWith('/Report.MXL')));
+});
 
 test('attachment rename preserves the folder and content, invalidates search, and never overwrites another file', async t => {
     const f = await createScenarioFilesFixture(t, { 'Fixtures/Data.csv': 'contents', 'Fixtures/Existing.csv': 'existing' });
@@ -283,7 +302,8 @@ test('attachment search lists safe files recursively and reuses the root cache',
         'invoice.xlsx': 'invoice',
         'Fixtures/Данные.MXL': 'data',
         '.DS_Store': 'metadata',
-        '.pending.kot-upload': 'upload'
+        '.pending.kot-upload': 'upload',
+        '.main.kot-run-12345678-1234-1234-1234-123456789abc.feature': 'temporary feature'
     });
     const first = await fixture.service.listAttachmentPaths(fixture.item);
     assert.deepEqual(first, ['Fixtures/Данные.MXL', 'invoice.xlsx']);

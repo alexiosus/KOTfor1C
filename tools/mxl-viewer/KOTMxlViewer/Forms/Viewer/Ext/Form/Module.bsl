@@ -12,8 +12,16 @@ Procedure OnOpen(Cancel)
     Reader.Close();
     Result = New Structure("opened", False);
     Try
-        Document = ReadDocumentOnServer(New BinaryData(Request.filePath));
-        Document.Show(Request.filePath);
+        If Request.Property("comparisonFilePath") Then
+            Comparison = Вычислить("Новый СравнениеФайлов");
+            Comparison.ПервыйФайл = Request.filePath;
+            Comparison.ВторойФайл = Request.comparisonFilePath;
+            Comparison.СпособСравнения = Вычислить("СпособСравненияФайлов.ТабличныйДокумент");
+            Comparison.ПоказатьРазличия();
+        Else
+            Document = ReadDocumentOnServer(New BinaryData(Request.filePath));
+            Document.Show(Request.filePath);
+        EndIf;
         Result.opened = True;
     Except
         Result.Insert("error", ErrorDescription());

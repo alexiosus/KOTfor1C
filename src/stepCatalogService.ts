@@ -1,5 +1,6 @@
 import { kotWorkspace } from './kotInteraction';
 import * as path from 'node:path';
+import { isTemporaryScenario } from './temporaryScenario';
 import { localStepCatalogNeedsUpgrade, resolveLocalStepCatalog, type LocalStepCatalogProgress } from './localStepCatalog';
 import type * as vscode from 'vscode';
 import {
@@ -636,7 +637,16 @@ export class StepCatalogService implements StepCatalogProvider, vscode.Disposabl
     private catalogResource(documentUri?: vscode.Uri): vscode.Uri | undefined {
         const resource = documentUri ?? this.vscodeApi.window.activeTextEditor?.document.uri ?? this.vscodeApi.workspace.workspaceFolders?.[0]?.uri;
         // Project definitions can supply a serialized folder URI. Restore it before calling VS Code APIs.
-        return resource ? this.vscodeApi.Uri.parse(resource.toString()) : undefined;
+        if (!resource) { return undefined; }
+        const uri = this.vscodeApi.Uri.parse(resource.toString());
+        const folders = this.vscodeApi.workspace.workspaceFolders;
+        // newTemporaryScenario creates drafts outside the project. Do not redirect
+        // unrelated external features or guess a project in a multi-root window.
+        if (folders?.length === 1 && uri.scheme === 'file' && isTemporaryScenario(uri.fsPath)
+            && !this.vscodeApi.workspace.getWorkspaceFolder(uri)) {
+            return folders[0].uri;
+        }
+        return uri;
     }
 
     public getPreparationState(folder: vscode.Uri): LocalStepCatalogProgress | undefined {

@@ -1,6 +1,7 @@
 import type { ScenarioFileManifestEntry } from './scenarioFilesModel';
 import { normalizeScenarioFileRelativePath } from './scenarioFilesModel';
 import type { ScenarioFileResource } from './scenarioFilesModel';
+import type { MxlComparisonActionKind } from './mxlOpening';
 export { scenarioFilesItemForResource, scopeScenarioFileNodes, type ScenarioFileResource } from './scenarioFilesModel';
 
 export const MAX_SCENARIO_FILE_CHUNK_CHARACTERS = 360_000;
@@ -12,6 +13,7 @@ export type ScenarioFilesMessage = (
     | { readonly command: 'listScenarioFiles'; readonly itemId: string; readonly relativePath: string; readonly requestId: string }
     | { readonly command: 'setScenarioFilesExpanded'; readonly itemId: string; readonly expanded: boolean }
     | { readonly command: 'openScenarioFile'; readonly itemId: string; readonly relativePath: string }
+    | { readonly command: 'compareScenarioMxl'; readonly itemId: string; readonly relativePath: string; readonly action: MxlComparisonActionKind }
     | { readonly command: 'revealScenarioFile'; readonly itemId: string; readonly relativePath: string }
     | { readonly command: 'deleteScenarioFile'; readonly itemId: string; readonly relativePath: string }
     | { readonly command: 'renameScenarioFile'; readonly itemId: string; readonly relativePath: string }
@@ -104,6 +106,12 @@ export function parseScenarioFilesMessage(value: unknown): ScenarioFilesMessage 
         return itemId && relativePath !== null
             ? { command: record.command, itemId, relativePath, ...resource }
             : null;
+    }
+    if (record.command === 'compareScenarioMxl') {
+        const itemId = cleanId(record.itemId);
+        const relativePath = cleanPath(record.relativePath, false);
+        return itemId && relativePath && /\.mxl$/iu.test(relativePath) && (record.action === 'select' || record.action === 'compare' || record.action === 'compareWithFile')
+            ? { command: record.command, itemId, relativePath, action: record.action, ...resource } : null;
     }
     if (record.command === 'deleteScenarioFile' || record.command === 'renameScenarioFile') {
         const itemId = cleanId(record.itemId);

@@ -13,6 +13,31 @@ import * as oneCInfobaseConnection from '../src/oneCInfobaseConnection';
 import * as standaloneFeatureLaunch from '../src/standaloneFeatureLaunch';
 import { loadSharedStartupPlatform } from './helpers/sharedStartupPlatformFixture';
 
+test('Vanessa interactive startup allows platform selection without changing the background policy', async () => {
+    const prompts: (boolean | undefined)[] = [];
+    let running: string | undefined;
+    const selected = { name: 'Selected', clientExePath: 'C:/1C/selected/bin/1cv8c.exe' };
+    const dependencies: Record<string, unknown> = {
+        'node:path': path,
+        './oneCPlatform': {
+            normalizeOneCClientExePath: (value: string) => value,
+            resolveOneCPlatformForLaunch: async (_t: unknown, options: { promptUser?: boolean }) => {
+                prompts.push(options.promptUser);
+                return selected;
+            }
+        },
+        './oneCInfobasePlatform': { runningOneCInfobasePlatform: async () => running },
+        './startupInfobase': { getSharedStartupInfobasePaths: () => ({ infobaseDirectory: 'C:/service' }) }
+    };
+    const shared = loadSharedStartupPlatform(name => dependencies[name]);
+    const translate = (message: string) => message;
+    assert.equal(await shared.resolveSharedStartupPlatform(translate, { interactive: true }), selected);
+    assert.equal(await shared.resolveSharedStartupPlatform(translate), selected);
+    running = 'C:/1C/running/bin/1cv8c.exe';
+    assert.equal((await shared.resolveSharedStartupPlatform(translate, { interactive: true }))?.clientExePath, running);
+    assert.deepEqual(prompts, [undefined, false]);
+});
+
 test('debug launch copies the built JSON safely without opening the auto-run infobase preparation flow', async () => {
     const ts = require(path.join(process.cwd(), 'node_modules', 'typescript')) as typeof import('typescript');
     const source = fs.readFileSync(path.join(process.cwd(), 'src', 'phaseSwitcher.ts'), 'utf8');

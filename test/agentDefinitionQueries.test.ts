@@ -8,6 +8,8 @@ import { agentCallGraph, agentReferences } from '../src/agentDefinitionQueries';
 import { AgentWorkspace } from '../src/agentWorkspace';
 import { createProjectDefinitionView, normalizeProjectDefinitionTemplate, type ProjectDefinition } from '../src/projectDefinition';
 import { resolveProjectInvocation } from '../src/projectDefinitionMatcher';
+import { ProjectDefinitionResolver } from '../src/projectDefinitionResolver';
+import { buildScenarioCatalog } from '../src/scenarioCatalog';
 import { parseExportScenarios } from '../src/exportScenarioParser';
 import { withKotInteraction } from '../src/kotInteraction';
 
@@ -69,6 +71,38 @@ test('call graphs expand the called exported scenario without mixing another sce
     const both = await agentCallGraph(h.ports, h.workspace, uri(main), {});
     assert.ok(both.edges.some(value => value.definitionId === 'first-leaf'));
     assert.ok(both.edges.some(value => value.definitionId === 'second-leaf'));
+});
+
+test('main scenario calls are available in agent call graphs and reference queries', async t => {
+    const h = await fixture(t);
+    const caller = await h.write('caller/meta.yaml', 'ДанныеСценария:\n    Имя: Caller\n');
+    const callerScript = await h.write('caller/scen.feature', 'And Main setup\n');
+    const target = await h.write('setup/meta.yaml', 'ДанныеСценария:\n    Имя: Main setup\n');
+    const targetScript = await h.write('setup/scen.feature', '# Setup\n');
+    const catalog = buildScenarioCatalog([
+        { name: 'Caller', yamlFileUri: uri(caller), relativePath: 'caller', hasTestSettings: true },
+        { name: 'Main setup', yamlFileUri: uri(target), relativePath: 'setup', hasTestSettings: true }
+    ]);
+    const subscribe = () => ({ dispose() {} });
+    const resolver = new ProjectDefinitionResolver({
+        local: { getSnapshot: () => null, ensureReady: async () => { throw new Error('No local definitions'); }, onDidChangeSnapshot: subscribe },
+        scenarios: { getScenarioCatalog: () => catalog, ensureFreshScenarioCatalog: async () => catalog, onDidUpdateScenarioCatalog: subscribe },
+        steps: { getCatalog: async () => ({ identity: 'empty', source: 'local', catalogVersion: 'test', steps: [] }), onDidChangeCatalog: subscribe }
+    });
+    t.after(() => resolver.dispose());
+    const id = `mainScenario:${uri(target).toString()}`;
+    const ports = { definitions: resolver, provider: { ensureFreshScenarioCatalog: async () => catalog },
+        references: { findReferencesForDefinitions: async (ids: readonly string[]) => {
+            assert.deepEqual(ids, [id]);
+            return new Map([[id, [{ uri: uri(callerScript), range: { start: { line: 0, character: 4 }, end: { line: 0, character: 14 } } }]]]);
+        } } } as any;
+    const graph = await agentCallGraph(ports, h.workspace, uri(callerScript), {});
+    assert.equal(graph.edges[0]?.definitionId, id);
+    assert.ok(graph.nodes.some(node => node.source === uri(targetScript).toString()));
+    assert.equal(graph.unresolved.length, 0);
+    const references = await agentReferences(ports, h.workspace, uri(targetScript), {});
+    assert.equal(references.definitions[0]?.id, id);
+    assert.equal(references.references[0]?.invocation, 'And Main setup');
 });
 
 test('references use the shared complete-scan service, paginate and preserve source evidence', async t => {

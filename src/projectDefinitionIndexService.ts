@@ -9,6 +9,8 @@ import {
 } from './boundedConcurrency';
 import { parseUserStepSource } from './bslStepSourceParser';
 import { parseExportScenarios } from './exportScenarioParser';
+import { isTemporaryScenario } from './temporaryScenario';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import type {
     ProjectDefinitionFileRecord,
     ProjectDefinitionSnapshot,
@@ -191,7 +193,7 @@ function normalizedPath(value: string): string {
 
 function isSourcePath(value: string): boolean {
     const extension = path.extname(value).toLocaleLowerCase();
-    return extension === '.feature' || extension === '.bsl';
+    return (extension === '.feature' && !isVanessaRunFeatureCopy(value)) || extension === '.bsl';
 }
 
 function isEpfPath(value: string): boolean {
@@ -518,8 +520,14 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             .filter(candidate => candidate.matchLength >= 0)
             .sort((left, right) => right.matchLength - left.matchLength)[0]?.item;
 
-        return findBestMatch(item => [item.configuration.workspaceFolderUri])
+        const owner = findBestMatch(item => [item.configuration.workspaceFolderUri])
             ?? findBestMatch(item => externalProjectPaths(item.configuration).map(fileUri));
+        if (owner || this.#coordinators.size !== 1 || !value.startsWith('file:')) { return owner; }
+        // The draft uses the project's definitions but is never indexed as a library.
+        try {
+            if (isTemporaryScenario(fileURLToPath(value))) { return this.#coordinators.values().next().value; }
+        } catch { /* A malformed URI cannot identify a local draft. */ }
+        return undefined;
     }
 
     async #coordinatorForPhysicalResource(
@@ -625,7 +633,7 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
         change: 'create' | 'change' | 'delete',
         filePath: string
     ): void {
-        if (!this.#isCurrent(coordinator)) {
+        if (!this.#isCurrent(coordinator) || isVanessaRunFeatureCopy(filePath)) {
             return;
         }
         if (excludeDiscoveryPath(coordinator.configuration, filePath) &&
@@ -722,9 +730,8 @@ export class ProjectDefinitionIndexService implements ProjectDefinitionIndexProv
             if (!this.#isCurrent(coordinator)) {
                 return;
             }
-            const initialRecords = this.#options.resolveUserStepLibrary
-                ? cachedRecords.filter(record => record.uri.toLowerCase().endsWith('.feature'))
-                : cachedRecords;
+            const initialRecords = cachedRecords.filter(record => !isVanessaRunFeatureCopy(record.uri) &&
+                (!this.#options.resolveUserStepLibrary || record.uri.toLowerCase().endsWith('.feature')));
             if (coordinator.useStartupCache && !coordinator.snapshot && initialRecords.length > 0) {
                 this.#publish(coordinator, this.#buildSnapshot(coordinator, initialRecords, []), 'cache');
             }

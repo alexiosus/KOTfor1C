@@ -20,6 +20,7 @@ import type { VanessaControlSession } from './vanessaControlSession';
 import { getScenarioScanRootPath } from './scenarioScanRoot';
 import { resolveVanessaStepLine } from './vanessaControlFeature';
 import { getFormExplorerConfigurationSourceDirectory } from './formExplorerPaths';
+import { launcherSettings } from './infobaseMode';
 import { registerInfobaseInLauncher } from './infobasePicker';
 import { getScenarioRuntimeKey } from './scenarioRuntimeIdentity';
 import { getVanessaDebugClientAuthentication, VanessaDebugClientStore, type VanessaDebugClient } from './vanessaDebugClients';
@@ -141,6 +142,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                 return answer === allow && !disposed && trusted() && service?.workspace === workspace;
             });
             const store = new AgentStore(path.join(directory, 'operations')); await store.recover();
+            await store.pruneExpiredCiImports().catch(error => console.warn('[KOT agent] CI import cleanup failed:', error));
             const environmentClients = new Map<string, VanessaDebugClient>();
             const environmentKey = (file: string) => path.resolve(file).toLocaleLowerCase();
             const ensure = async () => { if (!await dependencies.ensureConnected()) { throw new Error('A compatible Vanessa manager is required.'); } };
@@ -377,7 +379,7 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                         if (key !== last) { last = key; events = events.then(() => event('progress', { ...execution, steps: undefined })).catch(() => undefined); }
                     });
                     const abort = () => { if (agentRunning) { void session.stop().catch(() => undefined); } }; signal.addEventListener('abort', abort, { once: true });
-                    const finishTracking = provider.trackVanessaFeatureRun(filePath, dependencies.runLog());
+                    const finishTracking = provider.trackVanessaFeatureRun(filePath, dependencies.runLog(), session);
                     let passed = false;
                     try {
                         await event('source_snapshot', { feature: { path: filePath, text }, sources: inputs });
@@ -441,8 +443,11 @@ export function registerAgentExtension(context: vscode.ExtensionContext, depende
                 },
                 infobases: {
                     idle: () => !session.busy && !provider.agentBuildBusy,
-                    register: async (infobase, name) => {
-                        const result = await registerInfobaseInLauncher(infobase, name);
+                    register: async (infobase, name, onCreate) => {
+                        if (onCreate && launcherSettings().registration !== 'always') {
+                            return { status: 'unsupported', registeredName: null, sourceFilePath: null };
+                        }
+                        const result = await registerInfobaseInLauncher(infobase, name, 'agent');
                         await vscode.commands.executeCommand('kotTestToolkit.refreshInfobaseSidebar');
                         return result;
                     },

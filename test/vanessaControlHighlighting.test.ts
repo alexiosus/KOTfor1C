@@ -22,7 +22,8 @@ test('multiple completed steps retain their colors while the running decoration 
 
 test('log and MCP results share one whole-line paint and disposing one source retains the other', () => {
     let id = 0; const painted = new Map<number, any[]>();
-    const vscode = { window: { createTextEditorDecorationType: () => ({ id: id++, dispose() {} }) },
+    const styles: any[] = [];
+    const vscode = { window: { createTextEditorDecorationType: (options: unknown) => { styles.push(options); return { id: id++, dispose() {} }; } },
         ThemeColor: class { constructor(readonly id: string) {} }, OverviewRulerLane: { Center: 1 }, DecorationRangeBehavior: { ClosedClosed: 1 },
         MarkdownString: class { value = ''; appendText(text: string) { this.value += text; } } };
     const module = { exports: {} as any }; const ts = require('typescript');
@@ -35,6 +36,16 @@ test('log and MCP results share one whole-line paint and disposing one source re
     mcp.renderMany(editor, [{ range: range(8), status: 'passed' }]);
     const hits = (line: number) => [...painted.values()].flat().filter(item => item.range.start.line === line);
     assert.equal(hits(3).length, 1); assert.equal(hits(8).length, 1, 'a completed line must not receive two translucent backgrounds');
+    log.renderMany(editor, [{ range: range(3), status: 'passed' }, { range: range(8), status: 'running' }]);
+    assert.equal(painted.get(0)!.length, 1, 'a previous iteration does not hide a new step start');
+    mcp.renderMany(editor, [{ range: range(8), status: 'stopped', confirmedCurrent: true }]);
+    assert.equal(painted.get(0)!.length, 0, 'a stopped step overrides the final log entry');
+    assert.equal(painted.get(3)!.length, 1);
+    assert.equal(styles[3].backgroundColor, undefined);
+    assert.equal(styles[3].borderWidth, '0 0 0 3px');
+    assert.notEqual(styles[3].borderColor.id, styles[0].borderColor.id);
+    mcp.renderMany(editor, [{ range: range(8), status: 'passed', confirmedCurrent: true }]);
+    assert.equal(painted.get(0)!.length, 0, 'a confirmed step need not wait for the next log line');
     mcp.renderMany(editor, [{ range: range(8), status: 'failed', detail: 'Assertion failed' }]);
     assert.equal(hits(8).length, 1); assert.ok(JSON.stringify(hits(8)[0].hoverMessage).includes('Assertion failed'));
     log.renderMany(editor, [{ range: range(3), status: 'passed' }, { range: range(8), status: 'failed',

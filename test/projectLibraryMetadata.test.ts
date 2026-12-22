@@ -129,7 +129,7 @@ test('scenario metadata imports once, remains authoritative after source saves a
         const [cloned] = await loadProjectScenarioMetadata([scenario(clone, 'tests/moved/scen.yaml')], [clone], [path.join(clone, 'tests')]);
         assert.equal(cloned.tabName, 'Shared sales');
         assert.equal(cloned.scenarioDescription, 'Shared description');
-        assert.equal(cloned.order, 7, 'personal override is not copied; legacy initial position remains');
+        assert.equal(cloned.order, 2, 'the new shared order survives cloning');
         for (const name of await fs.readdir(path.join(clone, '.kot', 'groups'))) {
             assert.doesNotMatch(await fs.readFile(path.join(clone, '.kot', 'groups', name), 'utf8'), /kot-meta-/u);
         }

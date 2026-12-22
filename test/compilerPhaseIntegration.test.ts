@@ -1,4 +1,5 @@
 import { nativeInteraction } from './helpers/kotInteraction';
+import * as vanessaRunFeatureCopy from '../src/vanessaRunFeatureCopy';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -76,11 +77,13 @@ function fixture(dependencies: Record<string, unknown> = {}) {
                     compilerManifestStore.captureCompilerBuildInputs({ ...request, configuration: JSON.parse(JSON.stringify(request.configuration)) }) }
                 : name === './compilerBuildRuntime' ? compilerRuntime
             : name === './workspaceArtifactPath' ? artifactPaths
+            : name === './vanessaRunFeatureCopy' ? vanessaRunFeatureCopy
             : name === './vanessaControlSourceMapping' ? controlSourceMapping
             : name === './scenarioRuntimeIdentity' ? runtimeIdentity
             : name === './deferredLoader' ? { createDeferredLoader: (factory: any) => factory } : {})
     });
     const provider = Object.create(module.exports.PhaseSwitcherProvider.prototype);
+    provider._onDidChangeBuildState = { fire() {} };
     const scenario = (name: string, uid: string) => ({ name, uid, yamlFileUri: uri(path.join(root, `${name}.yaml`)), tabName: 'Smoke' });
     return { root, uri, shown, provider, scenario, vscode, notifications, previews, dispose: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
@@ -320,6 +323,7 @@ test('shared artifact members receive running and final states from a single lau
     const f = fixture();
     try {
         const keys = ['a', 'b'];
+        f.provider._runningFeatureStepHighlights = new Map();
         Object.assign(f.provider, { _scenarioExecutionStates: new Map(), _scenarioBuildArtifacts: new Map(keys.map(key => [key, { scenarioKey: key, scenarioName: key, featurePath: '/group.feature', jsonPath: '/group.json' }])),
             resolveRuntimeKeyForScenario: (_: string, key: string) => key, getScenarioBuildArtifact: (_: string, key: string) => f.provider._scenarioBuildArtifacts.get(key),
             isTrackedRunSelectedForScenario: () => false });

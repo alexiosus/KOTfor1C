@@ -1,4 +1,5 @@
 import type * as vscode from 'vscode';
+import { notifyKotUi } from './kotInteraction';
 import type { ActiveYamlParametersProfile } from './activeYamlParametersProfile';
 import { resolveActiveProfileInfobasePath } from './infobaseSidebarModel';
 import type { ManagedInfobaseRecord } from './infobaseManager';
@@ -39,6 +40,7 @@ export interface ManagedInfobaseServiceDependencies {
     readonly loadActiveProfile: () => Promise<ActiveYamlParametersProfile>;
     readonly onDidChangeActiveProfile: vscode.Event<unknown>;
     readonly workspaceRootPath: string | null;
+    readonly collectFor?: (surface: 'ui' | 'agent', active: string | null) => Promise<readonly ManagedInfobaseRecord[] | undefined>;
     readonly collect: (
         activeProfileInfobasePath: string | null
     ) => Promise<readonly ManagedInfobaseRecord[]>;
@@ -57,8 +59,10 @@ export class ManagedInfobaseService implements vscode.Disposable {
     private readonly invalidationEmitter = new SimpleEmitter<void>();
     private readonly subscriptions: DisposableLike[] = [];
     private current: ManagedInfobaseSnapshot | null = null;
+    private uiSnapshot: Promise<ManagedInfobaseSnapshot> | null = null;
     private inFlight: Promise<ManagedInfobaseSnapshot> | null = null;
     private generation = 0;
+    private disposed = false;
     private revision = 0;
 
     public readonly onDidInvalidate = this.invalidationEmitter.event as vscode.Event<void>;
@@ -71,7 +75,19 @@ export class ManagedInfobaseService implements vscode.Disposable {
         return this.current;
     }
 
-    public ensureReady(): Promise<ManagedInfobaseSnapshot> {
+    public ensureReady(surface?: 'ui' | 'agent'): Promise<ManagedInfobaseSnapshot> {
+        if (this.disposed) { return Promise.reject(new Error('Infobase service disposed')); }
+        if (surface && this.dependencies.collectFor) {
+            if (surface === 'agent') { return this.forSurface(surface); }
+            if (!this.uiSnapshot) {
+                const load = this.forSurface(surface).catch(error => {
+                    if (this.uiSnapshot === load) { this.uiSnapshot = null; }
+                    throw error;
+                });
+                this.uiSnapshot = load;
+            }
+            return this.uiSnapshot;
+        }
         if (this.current) {
             return Promise.resolve(this.current);
         }
@@ -86,7 +102,7 @@ export class ManagedInfobaseService implements vscode.Disposable {
                 this.current = published;
                 return published;
             }
-            return snapshot;
+            return this.ensureReady();
         }).finally(() => {
             if (this.inFlight === load) {
                 this.inFlight = null;
@@ -96,14 +112,30 @@ export class ManagedInfobaseService implements vscode.Disposable {
         return load;
     }
 
-    public refresh(): Promise<ManagedInfobaseSnapshot> {
+    // Only the personal list is shared. Never publish a launcher view into another consumer's cache.
+    private async forSurface(surface: 'ui' | 'agent'): Promise<ManagedInfobaseSnapshot> {
+        const generation = this.generation;
+        const personal = await this.ensureReady();
+        if (generation !== this.generation) { return this.ensureReady(surface); }
+        const records = await this.dependencies.collectFor?.(surface, personal.activeInfobaseIdentity);
+        if (generation !== this.generation) { return this.ensureReady(surface); }
+        if (records) { return Object.freeze({ ...personal, infobases: Object.freeze(records.map(freezeRecord)) }); }
+        if (surface !== 'agent') { return personal; }
+        return { ...personal, infobases: personal.infobases.map(record => ({
+            ...record, launcherName: null, launcherRegistered: false, sources: record.sources.filter(source => source !== 'launcher')
+        })) };
+    }
+
+    public refresh(surface?: 'ui' | 'agent'): Promise<ManagedInfobaseSnapshot> {
         this.invalidate();
-        return this.ensureReady();
+        return this.ensureReady(surface);
     }
 
     public dispose(): void {
+        this.disposed = true;
         this.generation += 1;
         this.current = null;
+        this.uiSnapshot = null;
         this.inFlight = null;
         for (const subscription of this.subscriptions.splice(0)) {
             subscription.dispose();
@@ -111,11 +143,12 @@ export class ManagedInfobaseService implements vscode.Disposable {
         this.invalidationEmitter.dispose();
     }
 
-    private invalidate(): void {
+    public invalidate(): void {
         this.generation += 1;
         this.current = null;
+        this.uiSnapshot = null;
         this.inFlight = null;
-        this.invalidationEmitter.fire();
+        notifyKotUi(() => this.invalidationEmitter.fire());
     }
 
     private async buildSnapshot(): Promise<ManagedInfobaseSnapshot> {

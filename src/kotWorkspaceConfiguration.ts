@@ -25,6 +25,7 @@ export function createWorkspaceSettingsSession(model: KotSettingsModel,
         normalizeScope: scope => scope === 'folder' && simpleFolder() ? 'workspace' : scope,
         assertWritable: (key, scope, identity) => {
             const definition = model.settings.find(item => item.key === key)!;
+            if (definition.configScope === 'application' && scope !== 'user') { throw new Error('Choose User scope for this setting.'); }
             if (scope !== 'user' && !vscode.workspace.isTrusted) { throw new Error('Trust the workspace before changing project settings'); }
             if (scope !== 'user' && !folder(identity)) { throw new Error('Open a project folder first'); }
             if (scope === 'profile' && (!saveProfile || !readKotProfileSettings() || !canProfileSetting(definition))) { throw new Error('This setting cannot be saved in a project profile.'); }

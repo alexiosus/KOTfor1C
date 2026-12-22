@@ -13,6 +13,7 @@ import type {
     ProjectDefinitionView
 } from './projectDefinition';
 import { sameProjectDefinitionSource } from './projectDefinition';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import type { ProjectDefinitionResolver } from './projectDefinitionResolver';
 
 const CALLABLE_LINE = /^\s*(?:\*\s*)?(?:К\s+тому\s+же|Затем|Пусть|То|А|Также|Иначе|Допустим|Given|When|Then|And|But|Если|Когда|Тогда|Но|И|If|Дано|Do|Цикл)\s+.+/iu;
@@ -186,7 +187,7 @@ export class ProjectDefinitionReferenceService {
 
         try {
             const [view, roots] = await Promise.all([
-                this.#options.resolver.getView(resource),
+                this.#options.resolver.getView(resource, { includeMainScenarios: true }),
                 this.#resolveSearchRoots(resource, token, options.failOnScanError)
             ]);
             if (token.isCancellationRequested) {
@@ -330,7 +331,7 @@ export class ProjectDefinitionReferenceService {
                                 if (!IGNORED_DIRECTORIES.has(entry.name.toLocaleLowerCase())) {
                                     children.push(childPath);
                                 }
-                            } else if (root.extensions.has(path.extname(entry.name).toLocaleLowerCase())) {
+                            } else if (root.extensions.has(path.extname(entry.name).toLocaleLowerCase()) && !isVanessaRunFeatureCopy(entry.name)) {
                                 values.push(childPath);
                             }
                         }
@@ -360,7 +361,7 @@ export class ProjectDefinitionReferenceService {
         roots: readonly ResolvedSearchRoot[]
     ): void {
         for (const document of this.#options.getOpenDocuments?.() ?? []) {
-            if (document.isUntitled || document.uri.scheme !== 'file') {
+            if (document.isUntitled || document.uri.scheme !== 'file' || isVanessaRunFeatureCopy(document.fileName)) {
                 continue;
             }
             const extension = path.extname(document.fileName).toLocaleLowerCase();
@@ -488,7 +489,7 @@ export async function resolveProjectDefinitionIdsAtPosition(
     if (token.isCancellationRequested) {
         return [];
     }
-    const view = await resolver.getView(document.uri);
+    const view = await resolver.getView(document.uri, { includeMainScenarios: true });
     if (token.isCancellationRequested) {
         return [];
     }
@@ -523,7 +524,7 @@ export async function resolveProjectDefinitionIdsForDocument(
     if (token.isCancellationRequested) {
         return [];
     }
-    const view = await resolver.getView(document.uri);
+    const view = await resolver.getView(document.uri, { includeMainScenarios: true });
     if (token.isCancellationRequested) {
         return [];
     }

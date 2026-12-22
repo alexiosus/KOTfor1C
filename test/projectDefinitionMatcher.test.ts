@@ -29,6 +29,20 @@ function makeDefinition(options: {
     };
 }
 
+test('Turkish dotted capitals in quoted values preserve following literals and source offsets', () => {
+    const matcher = compileProjectDefinitionMatcher(makeDefinition({ kind: 'builtInStep',
+        template: 'And I select from the drop-down list named "%1 Name" by "%2 Text" string',
+        parameters: [{ name: 'Name', index: 0, source: 'quoted' }, { name: 'Text', index: 1, source: 'quoted' }] }));
+    for (const value of ['DİİB ve Geçici Kabul', '3065 s. İhraç', '4760 s. ÖTV İhraç']) {
+        const line = `    And I select from the drop-down list named "TaxExemptionReason" by "${value}" string`;
+        const argument = matcher.match(line)?.arguments[1];
+        assert.ok(argument);
+        assert.equal(argument.value, value);
+        assert.equal(line.slice(argument.start, argument.end), value);
+        assert.equal(matcher.match(line + ' extra'), null);
+    }
+});
+
 test('recognizes a single catalog parameter supplied as the step docstring', () => {
     const clipboard = makeDefinition({ kind: 'builtInStep', template: 'And I place "%1 Line" text to the clipboard',
         parameters: [{ name: 'Line', index: 0, source: 'quoted' }] });

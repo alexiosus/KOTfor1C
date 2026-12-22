@@ -23,7 +23,7 @@ const sameSource = (left: string | undefined, right: string) => sameProjectDefin
 
 export async function agentReferences(ports: Ports, workspace: AgentWorkspace, source: vscode.Uri, input: Record<string, unknown>) {
     if (!ports.definitions || !ports.references) { throw new Error('Project definition services are unavailable.'); }
-    const view = await ports.definitions.getView(source);
+    const view = await ports.definitions.getView(source, { includeMainScenarios: true });
     const definitions = input.definitionId ? [view.byId.get(input.definitionId as string)].filter(value => !!value)
         : view.all.filter(value => sameSource(value.definitionLocation?.uri, source.toString()) || sameSource(value.implementationLocation?.uri, source.toString()));
     if (!definitions.length) { throw new Error('No matching definition. Read kot_project and select a current definition ID or its source.'); }
@@ -38,14 +38,14 @@ export async function agentReferences(ports: Ports, workspace: AgentWorkspace, s
         const excerpt = await workspace.read(row.location.uri.fsPath, row.location.range.start.line + 1, 1);
         references.push({ definitionId: row.definitionId, path: excerpt.path, range: row.location.range, invocation: excerpt.text, sha256: excerpt.sha256 });
     }
-    if ((await ports.definitions.getView(source)).identity !== view.identity) { throw new Error('Definitions changed during the query. Refresh and retry.'); }
+    if ((await ports.definitions.getView(source, { includeMainScenarios: true })).identity !== view.identity) { throw new Error('Definitions changed during the query. Refresh and retry.'); }
     return { identity: view.identity, definitions, references, total: rows.length, nextOffset: offset + limit < rows.length ? offset + limit : undefined, completeScan: true };
 }
 
 /** Static calls retain each occurrence and arguments; they do not assert that a branch executed. */
 export async function agentCallGraph(ports: Ports, workspace: AgentWorkspace, source: vscode.Uri, input: Record<string, unknown>) {
     if (!ports.definitions) { throw new Error('Project definitions are unavailable.'); }
-    const view = await ports.definitions.getView(source);
+    const view = await ports.definitions.getView(source, { includeMainScenarios: true });
     const catalog = await ports.provider.ensureFreshScenarioCatalog();
     const depthLimit = input.depth as number ?? 8; const limit = input.limit as number ?? 300;
     const queue: Array<{ uri: string; depth: number; ancestors: string[]; declarationLine?: number }> = [{ uri: source.toString(), depth: 0, ancestors: [] }]; const visited = new Set<string>();
@@ -96,10 +96,11 @@ export async function agentCallGraph(ports: Ports, workspace: AgentWorkspace, so
             }
         }
         const lines = body?.lines ?? text.split(/\r\n|\r|\n/u); const scanned = scanCompilerLines(lines);
+        const bodyUri = { toString: () => pathToFileURL(bodyFile).href } as vscode.Uri;
         for (let index = 0; index < lines.length; index++) {
             cancelled(); if (edges.length >= limit) { truncated = true; break; }
             if (scanned[index].kind !== 'code' || !/^\s*(?:\*\s*)?(?:Given|When|Then|And|But|If|Do|К тому же|Затем|Пусть|То|А|Также|Иначе|Допустим|Если|Когда|Тогда|Но|И|Дано|Цикл)\s+/iu.test(lines[index])) { continue; }
-            const resolution = await ports.definitions.resolve(undefined, lines[index], view);
+            const resolution = await ports.definitions.resolve(bodyUri, lines[index], view);
             const line = index + (body?.startLine ?? 0);
             if (resolution.kind === 'missing') {
                 unresolved.push({ source: pathToFileURL(bodyFile).href, line, invocation: lines[index] });
@@ -128,7 +129,7 @@ export async function agentCallGraph(ports: Ports, workspace: AgentWorkspace, so
         }
     }
     if (queue.length) { truncated = true; }
-    if ((await ports.definitions.getView(source)).identity !== view.identity) { throw new Error('Definitions changed during the query. Refresh and retry.'); }
+    if ((await ports.definitions.getView(source, { includeMainScenarios: true })).identity !== view.identity) { throw new Error('Definitions changed during the query. Refresh and retry.'); }
     return { identity: view.identity, root: source.toString(), nodes, edges, unresolved, truncated, staticAnalysis: true,
         note: 'Arguments are authored expressions. Conditions, loops and variable values require runtime evidence.' };
 }

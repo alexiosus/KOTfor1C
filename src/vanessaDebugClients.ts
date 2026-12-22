@@ -206,7 +206,7 @@ const SAFETY_KEYS = new Set([
     ...getVanessaParameterAliases('CloseTestClientAfterScenarioRun')
 ].map(key => key.toLowerCase()));
 
-function debugSettingContainers(root: Record<string, JsonValue>): Record<string, JsonValue>[] {
+export function debugSettingContainers(root: Record<string, JsonValue>): Record<string, JsonValue>[] {
     const containers = [root];
     for (const [key, value] of Object.entries(root)) {
         const section = object(value);

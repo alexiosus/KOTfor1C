@@ -168,6 +168,12 @@ export class ScenarioRelationshipService implements vscode.Disposable {
 
     public getState(): ScenarioRelationshipState { return this.state; }
 
+    public getDirectCallerUris(source: vscode.Uri): vscode.Uri[] {
+        const scenario = this.catalog?.byUri.get(source.toString());
+        if (!scenario || !this.relationshipIndex) { return []; }
+        return this.relationshipIndex.getDirectCallers(getScenarioRuntimeKey(scenario)).map(caller => caller.yamlFileUri);
+    }
+
     public handleActiveEditorChanged(uri: vscode.Uri | undefined): void {
         if ((this.activeUri?.toString() ?? null) === (uri?.toString() ?? null)) {
             return;

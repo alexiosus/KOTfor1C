@@ -13,19 +13,25 @@ import { applyAdditionalVanessaParameters } from '../src/vanessaLaunchJson';
 import { VANESSA_PARAMETER_CATALOG } from '../src/vanessaParameterCatalog.generated';
 
 function harness(action: string, options: { cancel?: boolean; changeSession?: boolean; previewError?: boolean; legacy?: boolean; readOnly?: boolean;
-    items?: readonly VanessaSetting[]; fileText?: string; liveGlobals?: boolean; globalsOnly?: boolean; valueTypes?: readonly VanessaVariableValueType[] } = {}) {
+    items?: readonly VanessaSetting[]; fileText?: string; liveGlobals?: boolean; globalsOnly?: boolean; valueTypes?: readonly VanessaVariableValueType[];
+    busyAfterPreview?: boolean; reviseWhileBusy?: boolean; editGlobalAfterPreview?: boolean } = {}) {
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const reports: unknown[] = []; const errors: string[] = []; const commands: unknown[][] = []; const menus: any[][] = [];
     const globalWrites: Array<[string, VanessaVariableValue, string | undefined]> = [];
-    let confirms = 0; let fileDialogs = 0;
+    let confirms = 0; let fileDialogs = 0; let revision = 7;
+    function backgroundRead(changeRevision = false) {
+        session.busy = true;
+        setImmediate(() => { if (changeRevision) { revision++; } session.busy = false; });
+    }
     const snapshot = { generation: 1, status: 'ready', capabilities: {
         settingsRead: { supported: !options.legacy }, settingsWrite: { supported: !options.readOnly },
         variablesRead: { supported: !!options.liveGlobals }, variablesWrite: { supported: !!options.liveGlobals, valueTypes: options.valueTypes }
     } };
     const settings = new VanessaRuntimeSettings(async (tool, args) => {
         calls.push({ tool, args });
+        if (args.dry_run) { revision = 8; }
         return { content: [{ type: 'text', text: JSON.stringify({ ok: !options.previewError || !args.dry_run,
-            revision: args.dry_run ? 8 : 7, errors: options.previewError && args.dry_run ? ['Unsupported value'] : [], warnings: [],
+            revision, errors: options.previewError && args.dry_run ? ['Unsupported value'] : [], warnings: [],
             out_of_scope: ['GlobalVars'], ignored: [], changed: [], applied: args.action === 'set' ? ['Logging.Enabled'] : [], dry_run: args.dry_run,
             items: options.items ?? [
                 { key: 'Enabled', path: 'Logging.Enabled', synonym: 'Logging', json_key: 'LogEnabled', hint: 'Write a log', current: 'Истина', type: 'boolean', current_present: true, settable: true, apply_supported: true },
@@ -69,6 +75,7 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
                 this.show(report);
                 if (!report.ok || report.errors.length || !current()) { return false; }
                 confirms++; if (options.changeSession) { snapshot.generation++; }
+                if (options.busyAfterPreview) { backgroundRead(options.reviseWhileBusy); }
                 return !options.cancel && current();
             }
             async select(report: any, items: unknown, current: () => boolean, choices: { settings: boolean; globals?: settingsImport.VanessaGlobalsReview }) {
@@ -79,18 +86,21 @@ function harness(action: string, options: { cancel?: boolean; changeSession?: bo
         } }; }
         return require(name);
     } });
-    const session = { snapshot,
+    const session = { snapshot, busy: false,
         withSettingsControl: (work: (settings: VanessaRuntimeSettings) => Promise<unknown>, current: () => boolean) => {
+            assert.equal(session.busy, false);
             assert.ok(current()); return work(settings);
         },
         withVariableControl: (work: (variables: Pick<VanessaRuntimeVariables, 'list' | 'set'>) => Promise<unknown>, current: () => boolean) => {
-            assert.ok(current()); return work({ list: async () => [], set: async (scope, name, value, expected) => {
+            assert.equal(session.busy, false);
+            assert.ok(current()); return work({ list: async () => options.editGlobalAfterPreview && confirms
+                ? [{ scope: 'global', name: 'Customer', representation: 'Edited' }] : [], set: async (scope, name, value, expected) => {
                 assert.equal(scope, 'global'); globalWrites.push([name, value, expected]);
             } });
         } };
     module.exports.registerVanessaSettingsCommands({ subscriptions: [] }, session, async () => true);
     const inline = new module.exports.VanessaParametersSession({ subscriptions: [] }, session, async () => true);
-    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs, inline, snapshot, globalWrites };
+    return { run, calls, reports, errors, menus, commands, confirms: () => confirms, fileDialogs: () => fileDialogs, inline, snapshot, globalWrites, backgroundRead };
 }
 
 test('inline settings write against the captured revision and copy only transferable values', async () => {
@@ -114,11 +124,41 @@ test('inline settings write against the captured revision and copy only transfer
     await assert.rejects(h.inline.set(current.generation, current.revision, 'parameter:Logging.Enabled', 'false'), /session changed/u);
 });
 
+test('inline settings wait for local reads, then reject a stale revision or a closed editor without writing', async () => {
+    for (const change of ['none', 'revision', 'dispose']) {
+        const h = harness('edit');
+        const current = await h.inline.read();
+        h.backgroundRead(change === 'revision');
+        const write = h.inline.set(current.generation, current.revision, 'parameter:Logging.Enabled', 'false');
+        if (change === 'dispose') { h.inline.dispose(); }
+        if (change === 'none') { await write; } else { await assert.rejects(write, /changed/u); }
+        assert.equal(h.calls.filter(c => c.args.action === 'set').length, change === 'none' ? 1 : 0);
+    }
+});
+
+test('a queued JSON import checks the preview revision before applying settings or globals', async () => {
+    for (const reviseWhileBusy of [true, false]) {
+        const h = harness('apply', { busyAfterPreview: true, reviseWhileBusy, liveGlobals: true,
+            fileText: '{"filtertags":["Smoke"],"GlobalVars":{"Customer":"Test"}}' });
+        await h.run();
+        assert.equal(h.confirms(), 1);
+        assert.deepEqual(h.calls.map(c => c.args.action), reviseWhileBusy ? ['list', 'apply', 'list'] : ['list', 'apply', 'list', 'apply']);
+        assert.equal(h.globalWrites.length, reviseWhileBusy ? 0 : 1);
+        assert.deepEqual(h.errors, reviseWhileBusy ? ['Vanessa settings changed. Refresh them and try again.'] : []);
+    }
+});
+
 test('transferring one profile value keeps unrelated CI settings in the current session', async () => {
-    const h = harness('applyProfile');
+    const h = harness('applyProfile', { busyAfterPreview: true });
     await h.inline.applyProfile('{"Logging":{"Enabled":false}}', path.resolve('project'), {}, () => true, true);
     const requests = h.calls.filter(call => call.args.action === 'apply');
     assert.deepEqual(requests.map(call => call.args.preserve_ci_flags), [true, true]);
+});
+
+test('profile transfer does not overwrite a global created after preview', async () => {
+    const h = harness('applyProfile', { liveGlobals: true, editGlobalAfterPreview: true, busyAfterPreview: true });
+    await assert.rejects(h.inline.applyProfile('{"Logging":{"Enabled":false}}', path.resolve('project'), { Customer: 'Test' }, () => true), /Unconfirmed/u);
+    assert.deepEqual(h.globalWrites, []);
 });
 
 test('profile transfer writes typed globals only when advertised by the session', async () => {

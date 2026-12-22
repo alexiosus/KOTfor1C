@@ -102,6 +102,7 @@
     const scenarioSearchRow = document.getElementById('scenarioSearchRow');
     const scenarioSearchInput = document.getElementById('scenarioSearchInput');
     const scenarioSearchClearBtn = document.getElementById('scenarioSearchClearBtn');
+    const scenarioFiltersBtn = document.getElementById('scenarioFiltersBtn');
     const selectedCount = document.getElementById('selectedCount');
     const selectableCount = document.getElementById('selectableCount');
     const clearSelectionBtn = document.getElementById('clearSelectionBtn');
@@ -287,10 +288,13 @@
             if (button instanceof HTMLButtonElement) {
                 const scenarioKey = button.getAttribute('data-key') || '';
                 const runInfo = scenarioKey && runArtifacts ? runArtifacts[scenarioKey] : null;
-                const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath));
+                const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath || runInfo.combinedJsonPath));
                 const isBlockingRunInProgress = runInfo?.runStatus === 'running' && runInfo?.blocksControls !== false;
                 button.disabled = isBuildInProgress || isBlockingRunInProgress || !hasRunArtifact || runInfo?.canRun === false;
             }
+        });
+        phaseTreeContainer.querySelectorAll('.scenario-json-apply-btn').forEach(button => {
+            button.disabled = isBuildInProgress;
         });
         updateTopRunButtonState();
     }
@@ -953,10 +957,11 @@
         const itemId = typeof node?.itemId === 'string' ? node.itemId : '';
         const relativePath = typeof node?.relativePath === 'string' ? node.relativePath : '';
         const isContainer = node?.kind === 'attachments' || node?.kind === 'directory';
-        const canExpand = isContainer || node?.kind === 'feature';
+        const canExpand = isContainer || node?.kind === 'feature' || node?.kind === 'vanessaSettings';
         const expanded = canExpand && expandedScenarioFileDirectories.has(nodeId);
         const icon = {
-            featureScenario: 'symbol-method', feature: 'file-code', file: 'file', attachments: 'attach'
+            featureScenario: 'symbol-method', feature: 'file-code', file: 'file', attachments: 'attach',
+            vanessaSettings: 'settings-gear', vanessaJson: 'json'
         }[node.kind] || (expanded ? 'folder-opened-compact' : 'folder-compact');
         const openIcon = node.kind === 'featureScenario' ? 'symbol-method-arrow' : 'go-to-file';
         const label = typeof node?.label === 'string'
@@ -970,10 +975,11 @@
         const toggle = canExpand
             ? `<button type="button" class="scenario-resource-disclosure kot-tree-disclosure codicon codicon-chevron-${expanded ? 'down' : 'right'}" aria-expanded="${expanded}" title="${escapeHtmlAttr(disclosureTitle)}" aria-label="${escapeHtmlAttr(disclosureTitle)}"></button>`
             : '<span class="scenario-resource-disclosure-spacer"></span>';
-        const actionTitle = node?.kind === 'feature' || node?.kind === 'featureScenario'
+        const actionTitle = node.kind === 'vanessaJson' ? window.__loc?.openScenarioJsonMenuTitle || 'Open JSON'
+            : node?.kind === 'feature' || node?.kind === 'featureScenario'
             ? (window.__loc?.openScenarioTitle || 'Open scenario')
             : (window.__loc?.openExternally || 'Open externally');
-        const leadingIcon = node?.kind === 'feature' || node?.kind === 'featureScenario' || node?.kind === 'file'
+        const leadingIcon = node?.kind === 'feature' || node?.kind === 'featureScenario' || node?.kind === 'file' || node?.kind === 'vanessaJson'
             ? `<button type="button" class="scenario-resource-file-icon" title="${escapeHtmlAttr(actionTitle)}" aria-label="${escapeHtmlAttr(actionTitle)}">
                    <span class="codicon codicon-${icon} open-scenario-icon-idle" aria-hidden="true"></span>
                    <span class="codicon codicon-${openIcon} open-scenario-icon-action" aria-hidden="true"></span>
@@ -982,14 +988,17 @@
         const runTitle = escapeHtmlAttr(window.__loc?.runFeatureScenario || 'Run scenario from the start');
         const featureRun = node?.kind === 'featureScenario'
             ? `<button type="button" class="feature-scenario-run-btn kot-icon-button" title="${runTitle}" aria-label="${runTitle}"${isBuildInProgress ? ' disabled' : ''}><span class="codicon codicon-play" aria-hidden="true"></span></button>` : node.runButtonHtml || '';
-        const revealAction = node?.kind !== 'feature' && node?.kind !== 'featureScenario'
+        const revealAction = isContainer || node?.kind === 'file'
             ? `<button type="button" class="scenario-resource-reveal-btn kot-icon-button" title="${escapeHtmlAttr(window.__loc?.showInFileManager || 'Show in Finder / Explorer')}" aria-label="${escapeHtmlAttr(window.__loc?.showInFileManager || 'Show in Finder / Explorer')}">
                    <span class="codicon codicon-folder-opened"></span>
                </button>`
             : '';
+        const applyTitle = escapeHtmlAttr(window.__loc?.applyBuiltVanessaSettings || 'Apply built test settings to Vanessa…');
+        const applyAction = node.kind === 'vanessaJson'
+            ? `<button type="button" class="scenario-json-apply-btn kot-icon-button" title="${applyTitle}" aria-label="${applyTitle}"${isBuildInProgress ? ' disabled' : ''}><span class="codicon codicon-export" aria-hidden="true"></span></button>` : '';
         let childrenHtml = '';
         if (expanded) {
-            const children = scenarioFileChildrenByParent.get(nodeId);
+            const children = node.children || scenarioFileChildrenByParent.get(nodeId);
             if (!children) {
                 requestScenarioFileChildren(node);
                 childrenHtml = '<div class="scenario-resource-empty"><span class="codicon codicon-loading codicon-modifier-spin"></span></div>';
@@ -1009,7 +1018,7 @@
                         ${toggle}
                         ${leadingIcon}
                         <span class="scenario-resource-label kot-tree-label"><span class="kot-scroll-content">${escapedLabel}</span></span>
-                        <span class="scenario-resource-actions">${revealAction}${featureRun}</span>
+                        <span class="scenario-resource-actions">${revealAction}${featureRun}${applyAction}</span>
                     </div>
                     ${expanded ? `<div class="${childrenPresentation.className}" data-resource-expansion-id="${escapeHtmlAttr(nodeId)}" style="max-height:${childrenPresentation.maxHeight}">${childrenHtml}</div>` : ''}
                 </div>`;
@@ -1019,13 +1028,15 @@
         if (!expandedScenarioResources.has(scenarioKey)) {
             return '';
         }
-        const nodes = scenarioFilesProtocol.projectCompiledScenarioChildren({
+        const nodes = [...scenarioFilesProtocol.projectCompiledScenarioChildren({
             itemId: scenarioKey,
             scenarioKey,
             compiledFeatureUri: runInfo?.compiledFeatureUri,
             scenarioFilesRootUri: runInfo?.scenarioFilesRootUri,
             depth: 0
-        }, { files: window.__loc?.compiledFiles || 'Compiled files' });
+        }, { files: window.__loc?.compiledFiles || 'Compiled files' })];
+        const settingsGroup = scenarioProtocol.projectVanessaSettingsGroup(scenarioKey, runInfo, window.__loc?.vanessaSettings || 'Vanessa settings');
+        if (settingsGroup) { nodes.splice(nodes.length ? 1 : 0, 0, settingsGroup); }
         return `<div class="scenario-resource-tree expanded" role="group" data-scenario-key="${escapeHtmlAttr(scenarioKey)}" style="max-height:none">${nodes.map(node => renderScenarioFileNode(node.kind === 'feature' ? { ...node, runButtonHtml } : node)).join('')}</div>`;
     }
 
@@ -1044,7 +1055,7 @@
 
         return `
             <div class="item-container">
-                <label class="checkbox-item kot-tree-row${viewState.relationshipClassNames}${viewState.hasCompiledResources ? ' scenario-resource-drop-target' : ''}" id="label-${viewState.safeName}" for="chk-${viewState.safeName}" data-key="${viewState.escapedScenarioKeyAttr}" data-item-id="${viewState.escapedScenarioKeyAttr}" data-relative-path="" data-name="${viewState.escapedNameAttr}" data-uri="${viewState.escapedFileUriAttr}" data-relationship-label="${viewState.escapedRelationshipLabel}" title="${viewState.escapedTitleAttr}" tabindex="0" role="treeitem">
+                <label class="checkbox-item kot-tree-row${viewState.relationshipClassNames}${viewState.hasCompiledFeatureResources ? ' scenario-resource-drop-target' : ''}" id="label-${viewState.safeName}" for="chk-${viewState.safeName}" data-key="${viewState.escapedScenarioKeyAttr}" data-item-id="${viewState.escapedScenarioKeyAttr}" data-relative-path="" data-name="${viewState.escapedNameAttr}" data-uri="${viewState.escapedFileUriAttr}" data-relationship-label="${viewState.escapedRelationshipLabel}" title="${viewState.escapedTitleAttr}" tabindex="0" role="treeitem">
                     ${viewState.resourceToggleHtml}
                     ${viewState.leadingControlHtml}
                     ${viewState.relationshipIconHtml}
@@ -1107,10 +1118,11 @@
         const runInfo = runArtifacts && typeof runArtifacts === 'object'
             ? runArtifacts[scenarioKey]
             : null;
-        const hasCompiledResources = !!(
+        const hasCompiledFeatureResources = !!(
             runInfo?.compiledFeatureUri
             && runInfo?.scenarioFilesRootUri
         );
+        const hasCompiledResources = hasCompiledFeatureResources || !!(runInfo?.jsonPath || runInfo?.combinedJsonPath);
         const resourcesExpanded = hasCompiledResources && expandedScenarioResources.has(scenarioKey);
         const resourceToggleTitle = resourcesExpanded
             ? (window.__loc?.collapsePhaseTitle || 'Collapse group')
@@ -1118,7 +1130,7 @@
         const resourceToggleHtml = hasCompiledResources
             ? `<button type="button" class="scenario-resource-toggle kot-tree-disclosure codicon codicon-chevron-${resourcesExpanded ? 'down' : 'right'}" data-key="${escapedScenarioKeyAttr}" aria-expanded="${resourcesExpanded}" title="${escapeHtmlAttr(resourceToggleTitle)}" aria-label="${escapeHtmlAttr(resourceToggleTitle)}"></button>`
             : '<span class="scenario-resource-toggle-spacer" aria-hidden="true"></span>';
-        const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath));
+        const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath || runInfo.combinedJsonPath));
         const runStatus = runInfo?.runStatus || 'idle';
         const shouldShowRunIndicator = hasRunArtifact || runStatus !== 'idle';
         const isStale = Boolean(runInfo?.stale);
@@ -1157,15 +1169,15 @@
                     : ''));
         const runButtonClass = [
             'run-scenario-btn',
-            hasCompiledResources ? 'kot-icon-button' : '',
+            hasCompiledFeatureResources ? 'kot-icon-button' : '',
             isStale ? 'run-scenario-btn-stale' : '',
             isRunInProgress ? 'run-scenario-btn-running' : '',
             isRunPassedFresh ? 'run-scenario-btn-passed' : '',
             isRunPassedStale ? 'run-scenario-btn-stale-passed' : '',
             isRunFailed ? 'run-scenario-btn-failed' : ''
         ].filter(Boolean).join(' ');
-        const runActionIcon = hasCompiledResources ? 'codicon-run-all' : 'codicon-play-circle';
-        const runButtonIconClass = `codicon ${isRunPassed && !hasCompiledResources ? 'codicon-check' : runActionIcon}`;
+        const runActionIcon = hasCompiledFeatureResources ? 'codicon-run-all' : 'codicon-play-circle';
+        const runButtonIconClass = `codicon ${isRunPassed && !hasCompiledFeatureResources ? 'codicon-check' : runActionIcon}`;
         const runButtonIconHtml = isRunFailed
             ? `<span class="codicon codicon-error run-scenario-icon-failed"></span>
                <span class="codicon ${runActionIcon} run-scenario-icon-retry"></span>`
@@ -1174,7 +1186,7 @@
         const sharedHint = Array.isArray(runInfo?.sharedScenarioNames) && runInfo.sharedScenarioNames.length > 1
             ? (window.__loc?.sharedFeatureRun || 'Runs all scenarios in this feature: {0}').replace('{0}', runInfo.sharedScenarioNames.join(', ')) : '';
         const featureOnlyHint = runInfo?.canRun === false ? window.__loc?.featureOnlyRunUnavailable || 'Enable CreateJson or configure a Vanessa command template to run this build.' : '';
-        const actionTitle = hasCompiledResources ? window.__loc?.runWholeCompiledFeature || 'Run all scenarios in this compiled feature' : runTitle;
+        const actionTitle = hasCompiledFeatureResources ? window.__loc?.runWholeCompiledFeature || 'Run all scenarios in this compiled feature' : runTitle;
         const runButtonTitle = `${featureOnlyHint || sharedHint || actionTitle}${statusSuffix}${trackedSourceSuffix}${staleSuffix}${progressTitle ? ` • ${progressTitle}` : ''}${runMessage ? `\n${runMessage}` : ''}${activeRunLogPath ? `\n${selectedLogTemplate.replace('{0}', activeRunLogPath)}` : ''}`;
         const escapedRunTitle = escapeHtmlAttr(runButtonTitle);
         const runButtonDisabledAttr = ((isBuildInProgress && !isDemoMode) || isBlockingRunInProgress || !hasRunArtifact || runInfo?.canRun === false) ? ' disabled' : '';
@@ -1237,7 +1249,7 @@
             progressCounterText,
             progressTitle,
             leadingControlHtml,
-            runButtonHtml: hasCompiledResources ? '' : runButtonHtml,
+            runButtonHtml: hasCompiledFeatureResources ? '' : runButtonHtml,
             compiledRunButtonHtml: runButtonHtml,
             runLogButtonHtml,
             progressHtml,
@@ -1245,6 +1257,7 @@
             resourceToggleHtml,
             resourceTreeHtml: hasCompiledResources ? renderCompiledScenarioResources(scenarioKey, runInfo, runButtonHtml) : '',
             hasCompiledResources,
+            hasCompiledFeatureResources,
             hasRunArtifact,
             runInProgressTitle
         };
@@ -2335,10 +2348,7 @@
         const runInfo = runArtifacts && typeof runArtifacts === 'object'
             ? runArtifacts[scenarioKey]
             : null;
-        const hasCompiledResources = !!(
-            runInfo?.compiledFeatureUri
-            && runInfo?.scenarioFilesRootUri
-        );
+        const hasCompiledResources = !!(runInfo?.compiledFeatureUri && runInfo?.scenarioFilesRootUri || runInfo?.jsonPath || runInfo?.combinedJsonPath);
         const action = scenarioFilesProtocol.scenarioDefinitionRowAction(
             hasCompiledResources,
             originatedFromInteractiveControl
@@ -2393,13 +2403,14 @@
 
     function toggleScenarioResources(scenarioKey) {
         const expanded = !expandedScenarioResources.has(scenarioKey);
+        const hasFeatureResources = !!(runArtifacts?.[scenarioKey]?.compiledFeatureUri && runArtifacts?.[scenarioKey]?.scenarioFilesRootUri);
         if (expanded) {
             expandedScenarioResources.add(scenarioKey);
-            vscode.postMessage({
+            if (hasFeatureResources) { vscode.postMessage({
                 command: 'setScenarioFilesExpanded',
                 itemId: scenarioKey,
                 expanded: true
-            });
+            }); }
             renderPhaseTree(testDataByPhase);
             const resourceTree = Array.from(
                 phaseTreeContainer?.querySelectorAll('.scenario-resource-tree[data-scenario-key]') || []
@@ -2410,11 +2421,11 @@
             return;
         }
 
-        vscode.postMessage({
+        if (hasFeatureResources) { vscode.postMessage({
             command: 'setScenarioFilesExpanded',
             itemId: scenarioKey,
             expanded: false
-        });
+        }); }
         const resourceTree = Array.from(
             phaseTreeContainer?.querySelectorAll('.scenario-resource-tree[data-scenario-key]') || []
         ).find(element => element instanceof HTMLElement && element.dataset.scenarioKey === scenarioKey);
@@ -2546,7 +2557,7 @@
         }
         const transition = scenarioFilesProtocol.scenarioDirectoryExpansionTransition(
             expandedScenarioFileDirectories.has(key),
-            resourceNode.kind !== 'feature' && scenarioFileChildrenByParent.has(key)
+            !!resourceNode.children || resourceNode.kind !== 'feature' && scenarioFileChildrenByParent.has(key)
         );
         if (!transition.expanded) {
             pendingScenarioResourceAnimations.cancel(key);
@@ -2619,6 +2630,10 @@
             postCompiledFeatureScenario(node, 'openFeatureScenario');
             return;
         }
+        if (node.dataset.kind === 'vanessaJson') {
+            postVanessaSettingsAction(node, 'openScenarioJsonArtifactInEditor');
+            return;
+        }
         if (node.dataset.kind === 'feature') {
             vscode.postMessage({
                 command: 'openCompiledScenarioFeature',
@@ -2637,6 +2652,16 @@
         const node = scenarioFileNodesById.get(element?.dataset.resourceId);
         if (!node || node.kind !== 'featureScenario') { return; }
         vscode.postMessage({ command: 'compiledFeatureAction', action, itemId: node.itemId, line: node.line, featureRevision: node.revision });
+    }
+
+    function postVanessaSettingsAction(element, command) {
+        const node = scenarioFileNodesById.get(element?.dataset.resourceId);
+        if (!node || node.kind !== 'vanessaJson') { return; }
+        const testInfo = getTestInfoByKey(node.itemId);
+        if (!testInfo) { return; }
+        vscode.postMessage(scenarioProtocol.createScenarioCommand(command, testInfo, {
+            variant: node.variant, expectedJsonPath: node.jsonPath
+        }));
     }
 
     function handleScenarioResourceContext(event) {
@@ -2660,10 +2685,28 @@
                 { icon: 'codicon-play', label: window.__loc?.runFeatureScenario || 'Run scenario from the start', disabled: row.querySelector('.feature-scenario-run-btn')?.disabled === true,
                     onClick: () => postCompiledFeatureScenario(node, 'runFeatureScenario') }
             ];
+        } else if (node.dataset.kind === 'vanessaJson') {
+            actions = [
+                { icon: 'codicon-go-to-file', label: window.__loc?.openScenarioJsonMenuTitle || 'Open JSON',
+                    onClick: () => postVanessaSettingsAction(node, 'openScenarioJsonArtifactInEditor') },
+                { icon: 'codicon-export', label: window.__loc?.applyBuiltVanessaSettings || 'Apply built test settings to Vanessa…',
+                    disabled: row.querySelector('.scenario-json-apply-btn')?.disabled === true,
+                    onClick: () => postVanessaSettingsAction(node, 'applyBuiltVanessaSettings') }
+            ];
+        } else if (node.dataset.kind === 'vanessaSettings') {
+            return;
         } else {
             actions = [
                 ...(node.dataset.kind === 'file' ? [{ icon: 'codicon-go-to-file', label: window.__loc?.openExternally || 'Open externally',
                     onClick: () => vscode.postMessage({ command: 'openScenarioFile', itemId, relativePath }) }] : []),
+                ...(node.dataset.kind === 'file' && /\.mxl$/iu.test(relativePath) ? [
+                    { icon: 'codicon-diff', label: window.__loc?.selectMxlForComparison || 'Select for MXL comparison',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'select' }) },
+                    { icon: 'codicon-diff', label: window.__loc?.compareMxlWithSelected || 'Compare MXL with selected',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'compare' }) },
+                    { icon: 'codicon-diff', label: window.__loc?.compareMxlWithFile || 'Compare MXL…',
+                        onClick: () => vscode.postMessage({ command: 'compareScenarioMxl', itemId, relativePath, action: 'compareWithFile' }) }
+                ] : []),
                 { icon: 'codicon-folder-opened', label: window.__loc?.showInFileManager || 'Show in Finder / Explorer',
                     onClick: () => vscode.postMessage({ command: 'revealScenarioFile', itemId, relativePath }) }
             ];
@@ -2761,6 +2804,9 @@
     function closeContextMenu() {
         closeContextSubmenu();
         if (!activeContextMenu) return;
+        if (activeContextMenu.dataset.scope === 'test-filters') {
+            scenarioFiltersBtn.setAttribute('aria-expanded', 'false');
+        }
         activeContextMenu.remove();
         activeContextMenu = null;
     }
@@ -2877,6 +2923,11 @@
             const item = document.createElement('button');
             item.type = 'button';
             item.className = 'run-mode-menu-item';
+            if (typeof action.checked === 'boolean') {
+                item.setAttribute('role', action.role);
+                item.setAttribute('aria-checked', String(action.checked));
+                item.tabIndex = -1;
+            }
             const hasChildren = Array.isArray(action.children) && action.children.length > 0;
             if (hasChildren) {
                 item.setAttribute('aria-haspopup', 'menu');
@@ -2919,6 +2970,53 @@
         activeContextMenu = menu;
     }
 
+    function updateFilterButton() {
+        const active = statusFilter !== 'all' || settings.highlightAffectedMainScenarios || settings.filterRelatedScenarios;
+        const icon = scenarioFiltersBtn?.querySelector('.codicon');
+        if (icon) { icon.className = active ? 'codicon codicon-filter-filled' : 'codicon codicon-filter'; }
+    }
+
+    function showTestFilters() {
+        const loc = window.__loc;
+        const option = (filter, label, checked, role = 'menuitemradio') => ({
+            label, checked, role, icon: 'codicon-check',
+            onClick: () => {
+                scenarioFiltersBtn.focus();
+                vscode.postMessage({ command: 'testManagerFilter', filter });
+            }
+        });
+        const bounds = scenarioFiltersBtn.getBoundingClientRect();
+        showContextMenuAt(bounds.left, bounds.bottom + 2, [
+            option('all', loc.allTests, statusFilter === 'all'),
+            option('built', loc.builtTests, statusFilter === 'built'),
+            option('running', loc.runningTests, statusFilter === 'running'),
+            { separator: true },
+            option('highlight', loc.highlightRelated, settings.highlightAffectedMainScenarios, 'menuitemcheckbox'),
+            option('related', loc.onlyRelated, settings.filterRelatedScenarios, 'menuitemcheckbox')
+        ], 'test-filters');
+        const menu = activeContextMenu;
+        if (!menu) { return; }
+        scenarioFiltersBtn.setAttribute('aria-expanded', 'true');
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('aria-label', loc.filters);
+        const items = [...menu.querySelectorAll('button')];
+        menu.addEventListener('keydown', event => {
+            const index = items.indexOf(document.activeElement);
+            if (event.key === 'Escape' || event.key === 'Tab') {
+                if (event.key === 'Escape') { event.preventDefault(); }
+                closeContextMenu();
+                scenarioFiltersBtn.focus();
+                return;
+            }
+            const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+            if (typeof next === 'number') {
+                event.preventDefault();
+                items[(next + items.length) % items.length].focus();
+            }
+        });
+        items.find(item => item.getAttribute('aria-checked') === 'true')?.focus();
+    }
+
     function handlePhaseContextMenu(event) {
         if (!(event.currentTarget instanceof HTMLElement)) return;
         const phaseKey = event.currentTarget.dataset.phaseName;
@@ -2957,7 +3055,7 @@
         const runInfo = runArtifacts && typeof runArtifacts === 'object'
             ? runArtifacts[scenarioKey]
             : null;
-        const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath));
+        const hasRunArtifact = !!(runInfo && (runInfo.featurePath || runInfo.jsonPath || runInfo.combinedJsonPath));
         const hasFeatureArtifact = !!(runInfo && runInfo.featurePath);
         const hasOriginalJsonArtifact = !!(runInfo && runInfo.jsonPath);
         const hasCombinedJsonArtifact = !!(runInfo && (runInfo.combinedJsonPath || runInfo.jsonPath));
@@ -3015,9 +3113,9 @@
                 onClick: () => postScenarioCommand('runScenarioInVanessa')
             },
             {
-                icon: 'codicon-settings',
+                icon: 'codicon-export',
                 label: window.__loc?.applyBuiltVanessaSettings || 'Apply built test settings to Vanessa…',
-                disabled: !hasFeatureArtifact || (!hasOriginalJsonArtifact && !hasCombinedJsonArtifact),
+                disabled: isBuildInProgress || !hasFeatureArtifact || (!hasOriginalJsonArtifact && !hasCombinedJsonArtifact),
                 onClick: () => postScenarioCommand('applyBuiltVanessaSettings')
             },
             {
@@ -3169,6 +3267,12 @@
             button.addEventListener('click', event => {
                 event.preventDefault(); event.stopPropagation();
                 postCompiledFeatureScenario(button.closest('.scenario-resource-node'), 'runFeatureScenario');
+            });
+        });
+        phaseTreeContainer.querySelectorAll('.scenario-json-apply-btn').forEach(button => {
+            button.addEventListener('click', event => {
+                event.preventDefault(); event.stopPropagation();
+                postVanessaSettingsAction(button.closest('.scenario-resource-node'), 'applyBuiltVanessaSettings');
             });
         });
         phaseTreeContainer.querySelectorAll('.scenario-resource-reveal-btn').forEach(button => {
@@ -3446,6 +3550,7 @@
                     settings.filterRelatedScenarios = settings.filterRelatedScenarios === true;
                     statusFilter = scenarioProtocol.normalizeStatusFilter(settings.statusFilter);
                     settings.statusFilter = statusFilter;
+                    updateFilterButton();
                     isBuildInProgress = !!settings.buildInProgress;
                     log("Received settings in webview:");
                     log('Test Manager settings updated.');
@@ -3519,7 +3624,7 @@
                     const resourcesChanged = changedResourceKeys.length > 0;
                     for (const scenarioKey of changedResourceKeys) {
                         clearScenarioFileCache(scenarioKey);
-                        if (!nextRunArtifacts[scenarioKey]?.compiledFeatureUri) {
+                        if (!nextRunArtifacts[scenarioKey]?.compiledFeatureUri && !nextRunArtifacts[scenarioKey]?.jsonPath && !nextRunArtifacts[scenarioKey]?.combinedJsonPath) {
                             expandedScenarioResources.delete(scenarioKey);
                         }
                     }
@@ -3615,6 +3720,7 @@
                 relationshipState = scenarioProtocol.parseRelationshipState(message);
                 settings.highlightAffectedMainScenarios = relationshipState.enabled;
                 settings.filterRelatedScenarios = message.filterRelatedScenarios === true;
+                updateFilterButton();
                 applyAffectedMainScenarioHighlighting();
                 applyScenarioVisibility();
                 break;
@@ -3622,6 +3728,7 @@
             case 'updateStatusFilter':
                 statusFilter = scenarioProtocol.normalizeStatusFilter(message.statusFilter);
                 settings.statusFilter = statusFilter;
+                updateFilterButton();
                 applyScenarioVisibility();
                 break;
 
@@ -3721,6 +3828,11 @@
         applyCheckboxStatesToVisible();
         updatePendingStatus();
         sendScenarioSelectionStates();
+    });
+
+    scenarioFiltersBtn?.addEventListener('click', event => {
+        event.stopPropagation();
+        showTestFilters();
     });
 
     if (scenarioSearchInput instanceof HTMLInputElement) {

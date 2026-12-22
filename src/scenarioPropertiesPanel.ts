@@ -9,7 +9,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { ScenarioPropertiesSession, type ScenarioPropertiesDocument, type ScenarioPropertiesHost, type ScenarioPropertiesState } from './scenarioPropertiesSession';
+import { ParameterRenameCancelled, ScenarioPropertiesSession, type ScenarioPropertiesDocument, type ScenarioPropertiesHost, type ScenarioPropertiesState } from './scenarioPropertiesSession';
+import type { ParameterCaller, ParameterCallerSearch } from './scenarioParameterRename';
 import { findLinkedScenarioSettings, type ScenarioPropertiesSource } from './scenarioPropertiesBindings';
 import { readScenarioProperties } from './scenarioPropertiesModel';
 import { parseScenarioDescriptor } from './scenarioDescriptor';
@@ -33,6 +34,7 @@ const protocol = require('../media/scenarioPropertiesProtocol.js') as {
 };
 
 export interface ScenarioPropertiesPanelOptions {
+    findParameterCallers?: ParameterCallerSearch;
     onDisplayOrderChanged?(): Promise<void>;
     context?: vscode.ExtensionContext;
     translate?: Translator;
@@ -44,6 +46,7 @@ export interface ScenarioPropertiesNativeHost extends ScenarioPropertiesHost {
     settingsScopes(source: ScenarioPropertiesDocument): SettingsScope[];
 }
 const excludedDirectories = new Set(['.git', '.kot', 'node_modules', 'out', 'dist', 'build', 'generated', '.generated', '.vscode-test', 'kot-runtime']);
+const missingFeature = 'The feature file is unavailable. Properties will refresh when it reappears.';
 
 function contains(root: string, file: string): boolean {
     const relative = path.relative(path.resolve(root), path.resolve(file));
@@ -166,6 +169,29 @@ class SettingsInventory {
 /** All form mutations remain ordinary native document edits, including adjacent metadata. */
 export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOptions): ScenarioPropertiesNativeHost {
     const inventory = new SettingsInventory();
+    const pendingCallers = new Map<string, Map<vscode.TextDocument, number>>();
+    const t: Translator = options.translate ?? ((message, ...args) => vscode.l10n.t(message, ...args));
+    const chooseCallers = async (source: vscode.Uri, from: string, to: string): Promise<readonly ParameterCaller[]> => {
+        if (!options.findParameterCallers) { return []; }
+        const local = t('Only this scenario');
+        const all = t('Update all calls');
+        let plan;
+        try { plan = await options.findParameterCallers(source, from, to); }
+        catch (error) {
+            console.warn('[ScenarioProperties] Caller search failed', error);
+            if (await kotUi.showWarningMessage(t('Could not check all callers. Rename only in this scenario?'), { modal: true }, local) === local) { return []; }
+            throw new ParameterRenameCancelled();
+        }
+        if (!plan.calls && !plan.conflicts) { return []; }
+        const message = plan.conflicts
+            ? t('Cannot safely update all calls. Found {0} ambiguous calls or argument conflicts.', String(plan.conflicts))
+            : t('Where should KOT rename "{0}" to "{1}"? Matching calls — {2}. Files — {3}.',
+                from, to, String(plan.calls), String(plan.callers.length));
+        const choice = await kotUi.showInformationMessage(message, { modal: true }, ...(plan.conflicts ? [local] : [all, local]));
+        if (choice === local) { return []; }
+        if (choice === all && !plan.conflicts) { return plan.callers; }
+        throw new ParameterRenameCancelled();
+    };
     const document = async (uri: string): Promise<vscode.TextDocument> => vscode.workspace.textDocuments
         .find(value => value.uri.toString() === uri && !value.isClosed) ?? await vscode.workspace.openTextDocument(vscode.Uri.parse(uri, true));
     const readDocument = async (uri: string): Promise<ScenarioPropertiesDocument> => {
@@ -174,7 +200,7 @@ export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOpt
             ? await (await import('./spprScenarioFiles.js')).resolveScenarioSourceUris(value.uri) : undefined;
         const script = paired?.format === 'native' ? await document(paired.scriptUri.toString()) : undefined;
         return { uri: value.uri.toString(), text: value.getText(), version: value.version, dirty: value.isDirty || !!script?.isDirty,
-            ...(script ? { scriptText: script.getText(), scriptUri: script.uri.toString() } : {}) };
+            ...(script ? { scriptText: script.getText(), scriptUri: script.uri.toString(), scriptVersion: script.version } : {}) };
     };
     const displayTarget = (source: ScenarioPropertiesDocument) => {
         const uri = vscode.Uri.parse(source.uri, true);
@@ -223,17 +249,49 @@ export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOpt
             };
         },
         readDocument,
-        replaceDocument: async (before, text) => {
+        replaceDocument: async (before, text, scriptEdits, rename) => {
             const current = await document(before.uri);
-            if (current.version !== before.version || current.getText() !== before.text) { return false; }
+            const script = scriptEdits && before.scriptUri ? await document(before.scriptUri) : undefined;
+            const callers = rename ? await chooseCallers(current.uri, rename.from, rename.to) : [];
+            if (current.isClosed || current.version !== before.version || current.getText() !== before.text) { return false; }
+            if (scriptEdits && (!script || script.isClosed || script.version !== before.scriptVersion || script.getText() !== before.scriptText)) { return false; }
+            // Auto-save can synchronize meta.yaml from the open script as soon as the first edit lands.
             const edit = new vscode.WorkspaceEdit();
             edit.replace(current.uri, new vscode.Range(current.positionAt(0), current.positionAt(before.text.length)), text);
-            return vscode.workspace.applyEdit(edit);
+            if (script && scriptEdits) {
+                for (const change of [...scriptEdits].reverse()) {
+                    edit.replace(script.uri, new vscode.Range(script.positionAt(change.range.start), script.positionAt(change.range.end)), change.text);
+                }
+            }
+            const pending = pendingCallers.get(before.uri) ?? new Map<vscode.TextDocument, number>();
+            const saveWithSource: vscode.TextDocument[] = [];
+            for (const caller of callers) {
+                const doc = caller.document;
+                if (doc.isClosed || doc.version !== caller.version || doc.getText() !== caller.text) { return false; }
+                if (!doc.isDirty || pending.get(doc) === doc.version) { saveWithSource.push(doc); }
+                for (const change of caller.edits) {
+                    edit.replace(doc.uri, new vscode.Range(doc.positionAt(change.range.start), doc.positionAt(change.range.end)), change.text);
+                }
+            }
+            if (!await vscode.workspace.applyEdit(edit)) { return false; }
+            for (const doc of saveWithSource) { pending.set(doc, doc.version); }
+            if (pending.size) { pendingCallers.set(before.uri, pending); }
+            return true;
         },
         saveDocument: async uri => {
             const current = await document(uri);
             if (current.uri.scheme === 'file') { await vscode.workspace.fs.stat(current.uri); }
-            return current.save();
+            if (!await current.save()) { return false; }
+            // Don't save unrelated edits that predated or followed the rename.
+            const pending = pendingCallers.get(uri);
+            if (pending) {
+                for (const [doc, version] of pending) {
+                    if (!doc.isClosed && doc.isDirty && doc.version === version && !await doc.save()) { return false; }
+                    pending.delete(doc);
+                }
+                pendingCallers.delete(uri);
+            }
+            return true;
         },
         listSettings: source => inventory.list(source),
         listInitialSettings: async source => {
@@ -271,14 +329,12 @@ export function createScenarioPropertiesHost(options: ScenarioPropertiesPanelOpt
             if (projectFormat(target.root).kind !== 'v3') { return readLegacyMetadata(source.text).values.order ?? null; }
             const raw = await readMetadata(source);
             const fallback = raw ? parseProjectMetadataSidecar(raw.text, vscode.Uri.parse(raw.uri, true).fsPath, target.root).metadata.order : undefined;
-            return getProjectEntityDisplayOrder().rank(target.root, target.section, groupId, projectEntityKey(target.identity), fallback) ?? null;
+            return fallback ?? getProjectEntityDisplayOrder().rank(target.root, target.section, groupId, projectEntityKey(target.identity)) ?? null;
         },
-        setDisplayOrder: async (source, groupId, value) => {
-            const target = displayTarget(source);
-            const snapshot = getCachedProjectLibrarySnapshot(target.root);
-            const initial = Object.entries(snapshot?.metadata ?? {}).filter(([key, metadata]) => (metadata.groupId ?? '') === groupId
-                && snapshot?.identities[key]?.kind === target.identity.kind).map(([key, metadata]) => ({ key, order: metadata.order ?? null }));
-            await getProjectEntityDisplayOrder().set(target.root, target.section, groupId, projectEntityKey(target.identity), value, initial);
+        setDisplayOrder: async (source, _groupId, value) => {
+            if (!await persistProjectMetadata(await document(source.uri), { order: value })) {
+                throw new Error('Could not update project metadata.');
+            }
             await options.onDisplayOrderChanged?.();
         },
         editProjectMetadata: async (source, patch) => {
@@ -330,6 +386,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
     private refreshTimer?: ReturnType<typeof setTimeout>;
     private pendingMessages = 0;
     private unavailable?: string;
+    private buildInProgress = false;
     private disposed = false;
     private closedByUser = false;
     private followedEditorUri?: string;
@@ -763,7 +820,7 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
             const state = this.feature.state;
             this.activeFeatureIsExport = this.isExportedFeatureScenario();
             const actions = (values: typeof state.model.actions) => values.map(action => ({ ...action, title: this.t(action.title) }));
-            const message = error ?? state.error;
+            const message = error ?? this.unavailable ?? state.error;
             let linkedSourceTitle: string | undefined;
             let linkedSourceKind: string | undefined;
             let linkedSourceUri: string | undefined;
@@ -794,7 +851,8 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         if (uri && state.source?.uri !== uri) {
             try {
                 const document = await this.host.readDocument(uri);
-                state = { ...state, source: { uri, version: document.version, model: readScenarioProperties(document.text) },
+                state = { ...state, source: { uri: document.uri, version: document.version, scriptUri: document.scriptUri, scriptVersion: document.scriptVersion,
+                    model: readScenarioProperties(document.text, document.scriptText) },
                     settings: [], selectedSettingsUri: null, metadata: null, groups: [], dirty: document.dirty, canCreateSettings: false };
             } catch { /* Preserve the last readable state and its source link. */ }
         }
@@ -848,16 +906,42 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         this.scheduleRefresh();
     }
 
+    setBuildInProgress(active: boolean): void {
+        this.buildInProgress = active;
+        if (!active && this.panel && this.feature?.state?.compiled) {
+            // The compiler replaces the output directory. The old watcher may miss creation.
+            this.clearWatchers();
+            this.scheduleRefresh();
+        }
+    }
+
+    private async refreshFeature(feature: FeaturePropertiesController, uri: vscode.Uri): Promise<void> {
+        const checkFile = this.unavailable === missingFeature || (!this.watchIdentity && feature.state?.compiled);
+        this.configureFeatureWatcher(uri);
+        if (checkFile) {
+            // The open TextDocument may still exist even if the build omitted this feature.
+            const stat = await fs.stat(uri.fsPath).catch(reason => { if (missing(reason)) { return undefined; } throw reason; });
+            if (!stat?.isFile()) { this.unavailable = missingFeature; }
+            else if (this.unavailable === missingFeature) { this.unavailable = undefined; }
+        }
+        if (!this.unavailable) { await feature.refresh(); }
+        await this.post(this.unavailable);
+    }
+
     private scheduleRefresh(): void {
         if (!this.panel || this.disposed) { return; }
         if (this.refreshTimer) { clearTimeout(this.refreshTimer); }
         this.refreshTimer = setTimeout(() => {
             this.refreshTimer = undefined;
             void this.queue(async () => {
-                if (this.pendingMessages > 0) { return; }
-                if (this.unavailable) { await this.post(this.unavailable); return; }
+                if (this.pendingMessages > 0) { this.scheduleRefresh(); return; }
+                if (this.buildInProgress && this.feature?.state?.compiled) { return; }
                 try {
-                    if (this.feature?.currentSourceUri) { await this.feature.refresh(); this.configureFeatureWatcher(vscode.Uri.parse(this.feature.currentSourceUri, true)); if (this.pendingMessages === 0) { await this.post(); } return; }
+                    if (this.feature?.currentSourceUri) {
+                        await this.refreshFeature(this.feature, vscode.Uri.parse(this.feature.currentSourceUri, true));
+                        return;
+                    }
+                    if (this.unavailable) { await this.post(this.unavailable); return; }
                     await this.session.refresh(true);
                     if (this.session.currentSourceUri) { this.configureWatchers(await this.host.readDocument(this.session.currentSourceUri)); }
                     // A refresh is not an edit acknowledgement. A message may
@@ -876,7 +960,8 @@ export class ScenarioPropertiesPanel implements vscode.WebviewViewProvider, vsco
         if (kind === 'delete' && current) {
             const source = vscode.Uri.parse(current, true);
             if (source.fsPath === uri.fsPath || contains(uri.fsPath, source.fsPath)) {
-                this.unavailable = 'The source scenario or process was deleted. Open another source; your unsaved documents remain available.';
+                this.unavailable = this.feature?.currentSourceUri ? missingFeature
+                    : 'The source scenario or process was deleted. Open another source; your unsaved documents remain available.';
                 this.attachments?.bindSource(undefined);
             }
         }

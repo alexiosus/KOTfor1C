@@ -21,6 +21,7 @@ async function fixture(t: test.TestContext) {
     Object.defineProperties(runtime, { platform: { value: 'win32' }, env: { value: { APPDATA: roaming, USERPROFILE: root } } });
     const module = { exports: {} as { registerInfobaseInLauncher(file: string, name: string): Promise<RegisterLauncherInfobaseResult> } };
     const dependencies: Record<string, unknown> = {
+        './infobaseMode': { launcherEnabled: () => true },
         vscode: {}, './oneCInfobaseConnection': connections, 'node:os': { homedir: () => root }
     };
     vm.runInNewContext(ts.transpileModule(readFileSync('src/infobasePicker.ts', 'utf8'), {

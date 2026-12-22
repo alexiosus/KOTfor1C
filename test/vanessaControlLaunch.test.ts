@@ -22,3 +22,16 @@ test('managed launch prevents a conflicting Lang field from overriding the expli
     assert.equal(value.Lang, 'en'); assert.equal(value.gherkinlanguage, 'en');
     assert.equal((launch.withVanessaAuthoringLanguageDefault({ Lang: 'ru' }, 'en') as any).ЯзыкГенератораGherkin, 'ru');
 });
+
+test('managed startup enables VanessaExt on a fresh service base and preserves an explicit choice', () => {
+    const fresh = launch.withVanessaMcpStartupCompatibility({});
+    assert.deepEqual(fresh, {
+        ИспользоватьКомпонентуVanessaExt: true,
+        ПоискФайловСПомощьюКомпонентыVanessaExt: false
+    });
+    const disabled = { useaddin: false, SearchingForFilesUsingTheVanessaExtComponent: true };
+    assert.deepEqual(launch.withVanessaMcpStartupCompatibility(disabled), {
+        useaddin: false, SearchingForFilesUsingTheVanessaExtComponent: false
+    });
+    assert.equal(disabled.SearchingForFilesUsingTheVanessaExtComponent, true);
+});

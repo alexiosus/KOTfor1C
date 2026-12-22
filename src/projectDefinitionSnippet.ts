@@ -103,6 +103,39 @@ function escapeSnippetPlaceholderDefault(value: string): string {
     return escapeStepSnippetText(value);
 }
 
+/** Match the already typed parts of a step against its snippet parameters. */
+export function preserveTypedStepArguments(snippet: string, typedStep: string): string | undefined {
+    const firstLine = snippet.split('\n')[0];
+    const parameters = [...firstLine.matchAll(/(["'])\$\{\d+(?::(?:\\.|[^}\\])*)?\}\1|(?<!\\)\$\{\d+(?::(?:\\.|[^}\\])*)?\}/gu)];
+    const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
+    const unescape = (value: string) => value.replace(/\\([\\$}])/gu, '$1');
+    const argumentPattern = /^(?:"(?:[^"\\]|\\.|"")*"|'(?:[^'\\]|\\.|'')*'|\[[\p{L}\p{N}_-]+\]|[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?=\s|$))/u;
+    let remaining = typedStep.replace(GHERKIN_KEYWORD_CAPTURE_REGEX, '');
+    let result = '';
+    let snippetEnd = 0;
+    let filled = 0;
+    for (const [index, parameter] of parameters.entries()) {
+        const literal = snippet.slice(snippetEnd, parameter.index);
+        let expected = unescape(literal);
+        if (index === 0) { expected = expected.replace(GHERKIN_KEYWORD_CAPTURE_REGEX, ''); }
+        if (normalize(expected).startsWith(normalize(remaining))) {
+            return filled ? result + snippet.slice(snippetEnd) : undefined;
+        }
+        const prefix = expected.replace(/[.*+?^$(){}|[\]\\]/gu, '\\$&').replace(/\s+/gu, '\\s+');
+        const match = new RegExp('^' + prefix, 'iu').exec(remaining);
+        if (!match) { return undefined; }
+        remaining = remaining.slice(match[0].length);
+        const argument = argumentPattern.exec(remaining);
+        if (!argument) { return undefined; }
+        result += literal + escapeStepSnippetText(argument[0]);
+        remaining = remaining.slice(argument[0].length);
+        snippetEnd = parameter.index + parameter[0].length;
+        filled++;
+    }
+    if (!filled || !normalize(unescape(firstLine.slice(snippetEnd))).startsWith(normalize(remaining))) { return undefined; }
+    return result + snippet.slice(snippetEnd);
+}
+
 export function buildProjectDefinitionSnippetData(
     definition: ProjectDefinition,
     options: Pick<ProjectDefinitionInsertionOptions, 'preferredText'> = {}

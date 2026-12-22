@@ -660,6 +660,9 @@
         }
         state = nextState; labels = state?.labels || protocol.DEFAULT_LABELS; filesContent = null; filesCount = null;
         controls.clear(); committers.clear(); titleMeasurements.length = 0; nextId = 0;
+        if (failed && state?.cancelledRename && state.source) {
+            drafts.delete(fieldId(state.source, { section: 'ПараметрыСценария', recordKey: state.cancelledRename }, 'Имя'));
+        }
         if (failed) { for (const draft of drafts.values()) { delete draft.submittedValue; } }
         if (!state?.source) {
             status = null;

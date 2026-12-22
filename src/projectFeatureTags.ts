@@ -1,4 +1,5 @@
 import { collectGherkinProjectTags } from './gherkinAnnotations';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 
 interface Resource { toString(): string }
 interface Cancellation { readonly isCancellationRequested: boolean }
@@ -22,7 +23,7 @@ export class ProjectFeatureTagCatalog {
         catch { return []; }
         if (token?.isCancellationRequested) { return []; }
         const generation = this.generation;
-        const selected = [...new Set(uris.filter(uri => /\.feature(?:[?#].*)?$/iu.test(uri)))];
+        const selected = [...new Set(uris.filter(uri => /\.feature(?:[?#].*)?$/iu.test(uri) && !isVanessaRunFeatureCopy(uri)))];
         const disk = new Map<string, readonly string[]>();
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(4, selected.length) }, async () => {

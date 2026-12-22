@@ -41,9 +41,14 @@ export const agentUserCommands: Readonly<Record<string, string>> = {
     'agent.start': 'Starting the MCP server bootstraps access; run this from the native UI.',
     'agent.stop': 'Stopping this MCP server must not await its own active action.',
     'vanessaControl.applyCompiledSettings': 'Choosing which compiled settings to apply to a live session uses the native preview.',
+    'vanessaControl.restoreContext': 'Choosing which context variables to restore into a live session uses the native preview.',
     returnToRunningStep: 'Controls scrolling and auto-follow in the user’s active editor.',
     closeScenarioProperties: 'Dismisses automatic properties for the remainder of the user’s editing session until manually reopened.',
     newTemporaryScenario: 'Opens a user draft outside the project in the operating system temporary directory.',
+    selectMxlForComparison: 'Changes the first file selected for comparison in the user’s native UI.',
+    compareMxlWithSelected: 'Opens the native 1C comparison window using the user’s selected file.',
+    compareMxlWithFile: 'Opens the MXL comparison wizard for the user to select both files.',
+    'vanessaControl.compareFailedMxl': 'Captures the current failed-step spreadsheet and opens the user’s native 1C comparison window.',
     refreshSpprParameterCatalog: 'Runs local 1C Designer to read the selected compiler EPF from the native KOT settings.'
 };
 

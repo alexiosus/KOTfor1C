@@ -140,7 +140,7 @@ export async function openProjectDefinitionHandler(
     const resource = typeof resourceUri === 'string'
         ? vscode.Uri.parse(resourceUri)
         : resourceUri;
-    const definition = (await resolver.getView(resource)).byId.get(definitionId);
+    const definition = (await resolver.getView(resource, { includeMainScenarios: true })).byId.get(definitionId);
     if (definition) {
         const location = navigableLocation(definition);
         if (location) {

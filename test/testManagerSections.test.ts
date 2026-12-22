@@ -131,6 +131,8 @@ function cssValue(element: Element, property: string): string | undefined {
 
 function harness(savedState: Record<string, unknown> = {}, labels: Record<string, string> = {}) {
     const body = wrap(parse('<body><div class="manager-trees-scroll"><div id="phaseTreeContainer"></div></div><input id="selectAllBtn" type="checkbox"><span id="selectedCount"></span><span id="selectableCount"></span><input id="scenarioSearchInput"><div id="driveAccountingModeRow"><select id="recordGLSelect"></select></div><div id="driveTradeModeRow"><select id="driveTradeSelect"></select></div></body>').firstChild as ParsedElement);
+    const template = parse(fs.readFileSync(path.join(process.cwd(), 'media', 'phaseSwitcher.html'), 'utf8'));
+    body.appendChild(wrap(template.querySelector('#scenarioFiltersBtn')!));
     const window = wrap(parse('<window></window>').firstChild as ParsedElement);
     const messages: Array<Record<string, unknown>> = [];
     let state = savedState;
@@ -170,6 +172,38 @@ const fixture = {
         { name: 'Other main', scenarioKey: 'file:///other.yaml', yamlFileUriString: 'file:///other.yaml' }
     ]
 };
+
+test('search filters preserve the query, show the current mode and post each action once', () => {
+    const h = harness({}, { filters: 'Filters', allTests: 'All', builtTests: 'Built', runningTests: 'Running',
+        highlightRelated: 'Highlight', onlyRelated: 'Related' });
+    h.load();
+    const button = h.body.querySelector('#scenarioFiltersBtn')!;
+    const search = h.body.querySelector('#scenarioSearchInput')!;
+    search.value = 'Sales';
+    search.fire('input');
+    const menu = () => h.body.querySelector('[data-scope="test-filters"]');
+    h.window.fire('message', { data: { command: 'updateRelationshipState', enabled: false, filterRelatedScenarios: false } });
+    assert.ok(button.querySelector('.codicon-filter'));
+    for (let i = 0; i < 5; i++) {
+        button.click();
+        assert.equal(button.getAttribute('aria-expanded'), 'true');
+        const items = menu()!.querySelectorAll('button');
+        assert.deepEqual(items.map(item => item.textContent), ['All', 'Built', 'Running', 'Highlight', 'Related']);
+        items[i].click();
+        assert.equal(menu(), null);
+        assert.equal(button.getAttribute('aria-expanded'), 'false');
+    }
+    assert.deepEqual(h.messages.filter(item => item.command === 'testManagerFilter').map(item => item.filter),
+        ['all', 'built', 'running', 'highlight', 'related']);
+    h.window.fire('message', { data: { command: 'updateStatusFilter', statusFilter: 'built' } });
+    assert.ok(button.querySelector('.codicon-filter-filled'));
+    h.window.fire('message', { data: { command: 'updateRelationshipState', enabled: true, filterRelatedScenarios: true } });
+    button.click();
+    assert.deepEqual(menu()!.querySelectorAll('[aria-checked="true"]').map(item => item.textContent), ['Built', 'Highlight', 'Related']);
+    menu()!.fire('keydown', { key: 'Escape' });
+    assert.equal(menu(), null);
+    assert.equal(search.value, 'Sales');
+});
 
 test('Accounting and the Drive mode both follow the Drive setting', () => {
     const h = harness();

@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { isVanessaRunFeatureCopy } from './vanessaRunFeatureCopy';
 import {
     createCompilerBuildManifest, fingerprintCompilerBuildArtifact, fingerprintCompilerBuildInputs, parseCompilerBuildManifest,
     type CompilerBuildArtifactFingerprint, type CompilerBuildInputFingerprint, type CompilerBuildManifest
@@ -121,7 +122,7 @@ export async function publishCompilerBuildManifest(outputRoot: string, options: 
         const prefix = item.prefix ? item.prefix + '/' : '';
         fingerprintCompilerBuildArtifact(item.worker, prefix + 'check.feature', '', prefix + 'check.str', '');
     }
-    const files = new Set<string>(); await collectFiles(outputRoot, file => /\.feature$/iu.test(file), files);
+    const files = new Set<string>(); await collectFiles(outputRoot, file => /\.feature$/iu.test(file) && !isVanessaRunFeatureCopy(file), files);
     const artifacts = await mapFiles([...files].sort(), async file => {
         const feature = path.relative(outputRoot, file).split(path.sep).join('/');
         const workers = options.workers.filter(item => !item.prefix || feature.startsWith(item.prefix + '/'));

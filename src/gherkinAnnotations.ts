@@ -140,7 +140,18 @@ export function getGherkinStepAnnotationTarget(source: GherkinAnnotationSource, 
 /** One scan for runtime result matching; docstrings, tables and headers are not executable lines. */
 export function collectGherkinExecutableLines(source: GherkinAnnotationSource): readonly { lineNumber: number; text: string }[] {
     const view = scan(source);
-    return view ? view.lines.filter(line => !line.payload && isBodyTarget(view, line)).map(line => ({ lineNumber: line.number + 1, text: line.text.trim() })) : [];
+    if (!view) { return []; }
+    let inBody = view.yaml;
+    const steps: { lineNumber: number; text: string }[] = [];
+    for (const line of view.lines) {
+        if (line.payload || !line.kind) { continue; }
+        if (line.kind === 'step' || line.kind === 'group') {
+            if (inBody) { steps.push({ lineNumber: line.number + 1, text: line.text.trim() }); }
+        } else {
+            inBody = line.kind === 'scenario' || line.kind === 'background';
+        }
+    }
+    return steps;
 }
 
 /** A saved feature selection must stay in one scenario or Background. */

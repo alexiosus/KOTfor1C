@@ -30,10 +30,18 @@ test('connection preferences are out of the Test Manager view title and automati
     assert.equal(properties['kotTestToolkit.vanessaControl.autoStart'].default, false);
     assert.equal(properties['kotTestToolkit.vanessaControl.formCompletions'].default, true);
 });
-test('the editor offers the settings action for compiled SPPR features', () => {
+test('the editor offers the settings action for compiled SPPR features and separates context restore from run actions', () => {
     const alias = 'kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings';
-    const entry = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === alias);
+    const entry = manifest.contributes.menus['kotTestToolkit.editorContext.execution'].find((row: any) => row.command === alias);
     assert.equal(entry.when, 'kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file');
+    const restore = manifest.contributes.menus['kotTestToolkit.editorContext'].find((row: any) => row.command === 'kotTestToolkit.editorMenu.vanessaControl.restoreContext');
+    assert.equal(restore.group, '01b_context@0');
+});
+test('MXL comparison opens from the editor file menu and the Test Manager dropdown', () => {
+    const command = 'kotTestToolkit.editorMenu.compareMxlWithFile';
+    assert.ok(manifest.contributes.menus['kotTestToolkit.editorContext.workWithFiles'].some((entry: any) => entry.command === command));
+    assert.equal(manifest.contributes.menus['kotTestToolkit.phaseSwitcher.maintenance'][0].command, command);
+    assert.equal(nls['menu.compareMxlWithFile.title'], 'Compare MXL…');
 });
 test('editor context has a single KOT submenu with concise command aliases', () => {
     const menus = manifest.contributes.menus;
@@ -72,14 +80,16 @@ test('translation is available in the KOT submenu for the current line or select
     }
 });
 
-test('editor context opens the create picker and every editor title offers a temporary scenario', () => {
+test('the editor keeps its create picker and the temporary scenario button belongs only to Test Manager', () => {
     const menus = manifest.contributes.menus;
     assert.ok(menus['kotTestToolkit.editorContext'].some((entry: any) => entry.command === 'kotTestToolkit.editorMenu.showCreateScenarioMenu'));
     assert.equal(menus['kotTestToolkit.editorContext.create'], undefined);
-    const action = menus['editor/title'].find((entry: any) => entry.command === 'kotTestToolkit.newTemporaryScenario');
-    assert.ok(action);
-    assert.equal(action.when, undefined);
-    assert.equal(manifest.contributes.commands.find((entry: any) => entry.command === action.command).icon, '$(gist)');
+    const command = 'kotTestToolkit.newTemporaryScenario';
+    assert.ok(!menus['editor/title'].some((entry: any) => entry.command === command));
+    assert.deepEqual(menus['view/title'].filter((entry: any) => entry.command === command), [
+        { command, when: 'view == kotTestToolkit.phaseSwitcherView', group: 'navigation@2' }
+    ]);
+    assert.equal(manifest.contributes.commands.find((entry: any) => entry.command === command).icon, '$(gist)');
 });
 
 test('editor aliases use the shared dispatcher and point to contributed commands', () => {

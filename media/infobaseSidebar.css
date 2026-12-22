@@ -10,7 +10,7 @@ body {
     padding: 0;
     overflow: hidden;
     background: var(--vscode-sideBar-background);
-    color: var(--vscode-sideBar-foreground);
+    color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
     font-family: var(--vscode-font-family);
     font-size: var(--vscode-font-size);
     border-radius: 0;

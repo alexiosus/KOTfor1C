@@ -11,6 +11,7 @@ import type { ScenarioIdentityChangeResult } from './scenarioPropertyIdentity';
 const kotUi = kotWindow?.(vscode.window) ?? vscode.window;
 
 export interface ScenarioPropertiesActionOptions {
+    findParameterCallers?: import('./scenarioParameterRename').ParameterCallerSearch;
     onDisplayOrderChanged?(): Promise<void>;
     renameScenario(target: { name: string; uri: string }, value?: string, field?: 'name' | 'code'): Promise<ScenarioIdentityChangeResult | void>;
 }

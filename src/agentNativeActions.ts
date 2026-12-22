@@ -327,8 +327,8 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
             return { command, canonical, action, userControl, internal, status: action ? 'available' : userControl ? 'user_control' : internal ? 'internal' : 'unmapped' };
         });
     }, false);
-    add('infobase.list', 'infobase', 'List actual KOT/launcher bases, including hidden records. Credentials and launch keys are omitted.', {}, [], async () => {
-        const snapshot = await deps.infobases.refresh();
+    add('infobase.list', 'infobase', 'List KOT infobases, including hidden records. Launcher entries require user opt-in. Credentials and launch keys are omitted.', {}, [], async () => {
+        const snapshot = await deps.infobases.refresh('agent');
         return snapshot.infobases.map(base => ({ id: base.id, name: base.displayName, launcherName: base.launcherName, kind: base.infobaseKind,
             path: base.infobaseKind === 'file' ? base.infobasePath : undefined, state: base.state, hidden: base.hidden, roles: base.roles, sources: base.sources }));
     }, false);
@@ -356,24 +356,24 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
     ];
     for (const [operation, run, execution = false, destructive = false] of baseOperations) {
         add('infobase.' + operation, 'infobase', 'Native infobase manager operation: ' + operation + '. Uses current infobaseId from infobase.list and preserves native checks/confirmations.', { infobaseId: text }, ['infobaseId'], async input => {
-            const base = (await deps.infobases.refresh()).infobases.find(base => base.id === input.infobaseId);
+            const base = (await deps.infobases.refresh('agent')).infobases.find(base => base.id === input.infobaseId);
             if (!base) { throw new Error('The infobase changed. Refresh infobase.list.'); }
             selectedBaseRoot = base.infobaseKind === 'file' ? base.infobasePath : undefined;
-            try { const result = await run(context, base); await deps.infobases.refresh(); return result; }
+            try { const result = await run(context, base); await deps.infobases.refresh('agent'); return result; }
             finally { selectedBaseRoot = undefined; }
         }, operation !== 'logs', execution, destructive);
     }
-    add('infobase.create', 'infobase', 'Create a base using the full native wizard, including installed templates, target and launcher name.', {}, [], async () => {
-        const result = await bases.createInfobaseInteractive(context); await deps.infobases.refresh(); return { path: result };
+    add('infobase.create', 'infobase', 'Create a base using the full native wizard, including installed templates, target and display name.', {}, [], async () => {
+        const result = await bases.createInfobaseInteractive(context); await deps.infobases.refresh('agent'); return { path: result };
     }, true, true);
     add('infobase.add_path', 'infobase', 'Remember an existing allowed file base in KOT.', { path: text }, ['path'], async input => {
-        const file = await workspace.resolve(input.path as string); await bases.rememberManualInfobase(context, file); await deps.infobases.refresh(); return { path: file };
+        const file = await workspace.resolve(input.path as string); await bases.rememberManualInfobase(context, file); await deps.infobases.refresh('agent'); return { path: file };
     });
     for (const operation of ['hidden', 'platform'] as const) {
         add('infobase.' + operation, 'infobase', 'Set manager visibility or a preferred installed 1C client platform; an empty platform resets the preference.', {
             infobaseId: text, hidden: boolean, platformClientExePath: { type: 'string', maxLength: 4096 }
         }, ['infobaseId', operation === 'hidden' ? 'hidden' : 'platformClientExePath'], async input => {
-            const base = (await deps.infobases.refresh()).infobases.find(value => value.id === input.infobaseId);
+            const base = (await deps.infobases.refresh('agent')).infobases.find(value => value.id === input.infobaseId);
             if (!base) { throw new Error('Unknown infobase ID.'); }
             if (operation === 'hidden') { await bases.setManagedInfobaseHidden(context, base.infobasePath, input.hidden as boolean); }
             else {
@@ -382,7 +382,7 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
                 if (platform && !(await ensureOneCPlatformsCatalogInitialized()).some(item => key(item.clientExePath) === key(platform))) { throw new Error('Choose an installed/configured platform from project.platforms_read.'); }
                 await bases.setManagedInfobasePreferredPlatformClientExePath(context, base.infobasePath, platform || null);
             }
-            await deps.infobases.refresh(); return { saved: true };
+            await deps.infobases.refresh('agent'); return { saved: true };
         });
     }
     add('project.platforms_read', 'project', 'Read the native configured/installed platform catalog used by the infobase platform preference.', {}, [], async () => ensureOneCPlatformsCatalogInitialized(), false);
@@ -420,6 +420,9 @@ export function createAgentNativeActions(deps: AgentNativeDependencies): AgentAc
         changes: array(object({ key: text, scope: choice('user', 'workspace', 'folder'), token: text, reset: boolean, value: {} }, ['key', 'scope', 'token']), 100)
     }, ['changes'], async input => {
         if ((input.changes as SettingsChange[]).some(change => change.key.startsWith('kotTestToolkit.agent.'))) { throw new Error('Change agent permissions, roots and connection settings in the KOT Connect AI wizard or native Settings UI. The agent cannot grant itself access.'); }
+        if ((input.changes as SettingsChange[]).some(change => change.key.startsWith('kotTestToolkit.infobaseManager.') && change.key !== 'kotTestToolkit.infobaseManager.templateDirectories')) {
+            throw new Error('Only the user can change 1C launcher access in Infobase Manager.');
+        }
         const model = await loadKotSettingsModel(context.extensionPath, false);
         const changes = (input.changes as SettingsChange[]).map(change => ({ ...change, folder: vscode.Uri.file(workspace.root).toString() }));
         return { applied: await createWorkspaceSettingsSession(model).apply(changes) };

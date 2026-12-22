@@ -600,6 +600,10 @@
                 state.section=boot.model.sections.find(section=>section.id==='agent')?.id||boot.model.sections[0]?.id||'editor';
             }
             state.view=boot.view;
+            if(boot.section==='infobases'){
+                state.scope='user';state.section=boot.section;state.query='';persist();
+                content.scrollTop=0;
+            }
             if(boot.progress?.draft){state.setup=boot.progress.draft;state.step=boot.progress.complete?0:boot.progress.step;state.readiness=boot.progress.readiness;}
             for(const change of boot.drafts||[])drafts.set(draftId(change.folder,change.scope,change.key),change);
             render();

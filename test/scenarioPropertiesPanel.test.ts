@@ -62,7 +62,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     assert.ok(predicate(), 'The panel did not reach the expected state.');
 }
 
-async function harness(t: test.TestContext, initialSource = false, translate?: (message: string, ...args: string[]) => string) {
+async function harness(t: test.TestContext, initialSource = false, translate?: (message: string, ...args: string[]) => string,
+    findParameterCallers?: import('../src/scenarioParameterRename').ParameterCallerSearch) {
     const root = await v3Fixture(fsp.mkdtemp(path.join(os.tmpdir(), 'kot-properties-panel-')));
     let disposePanel = () => {};
     t.after(async () => {
@@ -207,7 +208,7 @@ async function harness(t: test.TestContext, initialSource = false, translate?: (
     };
     const integration = load('projectLibraryIntegration.ts', { vscode: host, './scenarioDescriptor': descriptor,
         './projectEntityDisplayOrder': entityDisplayOrder, './projectFormat': projectFormatModule, './projectLegacyMetadata': projectLegacyModule, './projectLibraryMetadata': metadata, './projectLibraryStore': store, './scenarioScanRoot': scanRoot });
-    const options = { translate, runAction: async (...args: any[]) => { actions.push(args); } };
+    const options = { translate, findParameterCallers, runAction: async (...args: any[]) => { actions.push(args); } };
     const textEditor = { open: async (uri: Uri) => {
         textOpens.push(uri.toString());
         const document = await openDocument(uri);
@@ -272,7 +273,7 @@ test('Properties uses KOT Russian for all protocol labels while preserving sourc
     assert.equal(state.labels.save, 'Сохранить тест');
     assert.equal(state.labels.run, 'Запустить тест');
     assert.equal(state.labels.groupId, 'Группа');
-    assert.equal(state.labels.order, 'Порядок отображения (локально)');
+    assert.equal(state.labels.order, 'Порядок отображения');
     assert.equal(state.labels.ungrouped, 'Без группы');
     assert.equal(view.title, 'Свойства теста');
     assert.equal(state.source.model.title, 'Sales');
@@ -834,6 +835,79 @@ test('reopening the sidebar after source edits loads the current YAML values', a
     assert.equal(current.state().source.model.header.find((field: any) => field.key === 'Проект').value, 'After sidebar close');
 });
 
+async function openCompiledProperties(t: test.TestContext) {
+    const { FeaturePropertiesController } = await import('../src/featurePropertiesController');
+    const h = await harness(t);
+    const output = path.join(h.root, 'output');
+    await fsp.mkdir(output);
+    const uri = Uri.file(path.join(output, 'sales.feature'));
+    await fsp.writeFile(uri.fsPath, 'Feature: Sales\nScenario: Before\n');
+    h.panel.attachLibrarySupport({
+        favorite: () => ({ canFavorite: false, favorite: false }), onDidChange: () => ({ dispose() {} }),
+        isCompiledFeature: async () => true, compiledFeatureSources: async () => [h.sourceUri],
+        createFeatureController: (documents: any) => new FeaturePropertiesController({ ...documents,
+            decorate: async () => ({ compiled: true }), action: async () => undefined })
+    });
+    const view = await h.open(uri);
+    const document = await h.openDocument(uri);
+    await view.receive.fire({ command: 'featureAction', uri: uri.toString(), version: document.version, action: 'pin' });
+    const replace = async () => {
+        await fsp.mkdir(output, { recursive: true });
+        document.text = 'Feature: Rebuilt\nScenario: After\n';
+        await fsp.writeFile(uri.fsPath, document.text);
+        document.version++;
+    };
+    return { h, uri, view, output, replace, watcher: h.watchers.at(-1) };
+}
+
+test('a recreated feature recovers its pinned properties after a confirmed deletion', async t => {
+    const { h, uri, view, replace, watcher } = await openCompiledProperties(t);
+    await fsp.unlink(uri.fsPath);
+    await watcher.deletes.fire(uri);
+    await waitFor(() => !!view.state().error);
+    const count = view.webview.messages.length;
+    await replace();
+    await watcher.creates.fire(uri);
+    await waitFor(() => view.webview.messages.length > count);
+    assert.equal(view.state().error, undefined);
+    assert.equal(view.state().model.title, 'Rebuilt');
+    assert.equal(view.state().pinned, true);
+    assert.equal(view.webview.messages.at(-1).linkedSourceUri, h.sourceUri.toString());
+    assert.equal(h.writes.length, 0);
+});
+
+test('rebuilding the output directory refreshes compiled properties even without a file creation event', async t => {
+    const { h, uri, view, output, replace, watcher } = await openCompiledProperties(t);
+    const count = view.webview.messages.length;
+    h.panel.setBuildInProgress(true);
+    await fsp.unlink(uri.fsPath);
+    await fsp.rmdir(output);
+    await watcher.deletes.fire(uri);
+    await new Promise(resolve => setTimeout(resolve, 140));
+    await replace();
+    h.panel.setBuildInProgress(false);
+    await waitFor(() => view.state().model.title === 'Rebuilt');
+    assert.ok(view.webview.messages.slice(count).every((message: any) => message.state.compiled && !message.state.error));
+    assert.equal(view.state().pinned, true);
+    assert.equal(h.saved.length, 0);
+});
+
+test('an omitted compiled feature stays unavailable despite the open document and recovers on the next build', async t => {
+    const { h, view, uri, replace } = await openCompiledProperties(t);
+    h.panel.setBuildInProgress(true);
+    await fsp.unlink(uri.fsPath);
+    h.panel.setBuildInProgress(false);
+    await waitFor(() => !!view.state().error);
+    await view.receive.fire({ command: 'ready' });
+    assert.match(view.state().error, /feature file is unavailable/i);
+    h.panel.setBuildInProgress(true);
+    await replace();
+    h.panel.setBuildInProgress(false);
+    await waitFor(() => view.state().model.title === 'Rebuilt');
+    assert.equal(view.state().error, undefined);
+    assert.equal(view.state().compiled, true);
+});
+
 test('native Properties switches between the compiled feature and its SPPR source and clears on external webviews', async t => {
     const { FeaturePropertiesController } = await import('../src/featurePropertiesController');
     const h = await harness(t);
@@ -918,6 +992,107 @@ test('SPPR native script opens properties bound to meta.yaml and keeps script an
     assert.match(metadataDocument.getText(), /Проект: "Native project"/u);
     assert.equal((await h.openDocument(script)).getText(), 'Given unsaved script\n');
     assert.equal(metadataDocument.getText().includes('ТекстСценария:'), false);
+});
+
+test('native parameter rename updates metadata and script together before auto-save and survives reopening', async t => {
+    const h = await harness(t);
+    const meta = Uri.file(path.join(h.yamlRoot, 'meta.yaml'));
+    const script = Uri.file(path.join(h.yamlRoot, 'scen.feature'));
+    const before = sourceText.split('ВложенныеСценарии:')[0] +
+        '    - ПараметрыСценария1:\n        Имя: "Department"\n        Значение: "Department"\n        ТипПараметра: "Строка"\n';
+    const body = 'And I click "Department"\r\n    | [Department] |\r\nAnd "[Department]" and "[DepartmentOther]"\r\n// [Department]\r\nAnd "\\[Department]"\r\n';
+    const expected = body.replace('| [Department]', '| [Department1]').replace('"[Department]"', '"[Department1]"');
+    await fsp.writeFile(meta.fsPath, before);
+    await fsp.writeFile(script.fsPath, body);
+    const view = await h.open(script);
+    const apply = h.host.workspace.applyEdit;
+    const batches: number[] = [];
+    h.host.workspace.applyEdit = async edit => { batches.push(edit.edits.length); return apply(edit); };
+    const rename = () => view.receive.fire({ command: 'edit', documentUri: meta.toString(), documentVersion: view.state().source.version,
+        scriptVersion: view.state().source.scriptVersion, edit: { section: 'ПараметрыСценария', recordKey: 'Department', field: 'Имя', value: 'Department1' } });
+    await rename();
+    assert.equal(view.state().error, undefined);
+    assert.deepEqual(batches, [3]);
+    const metadata = await h.openDocument(meta);
+    const feature = await h.openDocument(script);
+    assert.equal(metadata.getText(), before.replace('Имя: "Department"', 'Имя: "Department1"'));
+    assert.equal(feature.getText(), expected);
+    assert.equal(view.state().source.model.sections[0].records[0].usages, 2);
+    h.savedEvent.event(document => {
+        if (document === metadata) { assert.equal(feature.getText(), expected); }
+    });
+    await metadata.save();
+    await view.receive.fire({ command: 'action', action: 'save' });
+    assert.equal(view.state().error, undefined);
+    assert.equal(await fsp.readFile(script.fsPath, 'utf8'), expected);
+    const reopened = await h.open(meta);
+    assert.equal(reopened.state().source.model.sections[0].records[0].key, 'Department1');
+});
+
+for (const choice of ['all', 'local', 'cancel', 'changed', 'none'] as const) {
+test('rename from Properties prompts before applying caller edits: ' + choice, async t => {
+    let caller: any;
+    const h = await harness(t, false, (message, ...args) => message.replace(/\{(\d+)\}/gu, (_, index) => args[index]),
+        async (_uri, from, to) => {
+            assert.equal(from, 'Department'); assert.equal(to, 'Department1');
+            if (choice === 'none') { return { calls: 0, conflicts: 0, callers: [] }; }
+            return { calls: 1, conflicts: 0, callers: [{ document: caller, version: caller.version, text: caller.getText(),
+                edits: [{ range: { start: 14, end: 24 }, text: to }] }] };
+        });
+    const meta = Uri.file(path.join(h.yamlRoot, 'meta.yaml'));
+    const script = Uri.file(path.join(h.yamlRoot, 'scen.feature'));
+    const parent = Uri.file(path.join(h.yamlRoot, 'parent.feature'));
+    const before = sourceText.split('ВложенныеСценарии:')[0] + '    - ПараметрыСценария1:\n        Имя: Department\n';
+    const input = 'And Sales\n    Department = [Department]\n';
+    await fsp.writeFile(meta.fsPath, before);
+    await fsp.writeFile(script.fsPath, 'And [Department]\n');
+    await fsp.writeFile(parent.fsPath, input);
+    caller = await h.openDocument(parent);
+    let prompts = 0;
+    Object.assign(h.host.window, { showInformationMessage: async (message: string, options: { modal: boolean }, all: string, local: string) => {
+        prompts++;
+        assert.match(message, /Matching calls — 1\. Files — 1/u);
+        assert.ok(options.modal);
+        assert.equal(h.writes.length, 0);
+        if (choice === 'changed') { caller.version++; caller.text += 'And unsaved\n'; }
+        return choice === 'local' ? local : choice === 'cancel' ? undefined : all;
+    } });
+    const view = await h.open(meta);
+    await view.receive.fire({ command: 'edit', documentUri: meta.toString(), documentVersion: view.state().source.version,
+        edit: { section: 'ПараметрыСценария', recordKey: 'Department', field: 'Имя', value: 'Department1' } });
+    assert.equal(prompts, choice === 'none' ? 0 : 1);
+    if (choice === 'cancel' || choice === 'changed') {
+        assert.equal(h.writes.length, 0);
+        if (choice === 'cancel') { assert.equal(view.state().cancelledRename, 'Department'); }
+        else { assert.match(view.state().error, /document changed/i); }
+        return;
+    }
+    assert.equal(view.state().error, undefined);
+    await view.receive.fire({ command: 'action', action: 'save' });
+    assert.equal(view.state().error, undefined);
+    assert.equal(await fsp.readFile(script.fsPath, 'utf8'), 'And [Department1]\n');
+    assert.equal(await fsp.readFile(parent.fsPath, 'utf8'), choice === 'all' ? input.replace('Department =', 'Department1 =') : input);
+});
+}
+
+test('a concurrent native script edit prevents both parts of a parameter rename', async t => {
+    const h = await harness(t);
+    const meta = Uri.file(path.join(h.yamlRoot, 'meta.yaml'));
+    const script = Uri.file(path.join(h.yamlRoot, 'scen.feature'));
+    const before = sourceText.split('ВложенныеСценарии:')[0] + '    - ПараметрыСценария1:\n        Имя: Department\n';
+    await fsp.writeFile(meta.fsPath, before);
+    await fsp.writeFile(script.fsPath, 'And [Department]\n');
+    const view = await h.open(meta);
+    const snapshot = await h.native.readDocument(meta.toString());
+    const feature = await h.openDocument(script);
+    feature.text += 'And unsaved\n'; feature.version++; feature.isDirty = true;
+    await view.receive.fire({ command: 'edit', documentUri: meta.toString(), documentVersion: snapshot.version, scriptVersion: snapshot.scriptVersion,
+        edit: { section: 'ПараметрыСценария', recordKey: 'Department', field: 'Имя', value: 'Department1' } });
+    assert.match(view.state().error, /document changed/i);
+    assert.equal(await h.native.replaceDocument(snapshot, before.replace('Department', 'Department1'), []), false);
+    assert.equal((await h.openDocument(meta)).getText(), before);
+    assert.equal(feature.getText(), 'And [Department]\nAnd unsaved\n');
+    assert.equal(h.writes.length, 0);
 });
 
 test('a successful source URI move clears deletion events raised during the format transaction', async t => {

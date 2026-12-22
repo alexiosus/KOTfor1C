@@ -5,8 +5,9 @@ import { buildScenarioCatalog } from '../src/scenarioCatalog';
 
 const emptyCatalog = buildScenarioCatalog([]);
 
-test('coalesces concurrent loads', async () => {
+test('three concurrent catalog requests load and publish only once', async () => {
     let loadCount = 0;
+    const published: unknown[] = [];
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
         release = resolve;
@@ -15,14 +16,21 @@ test('coalesces concurrent loads', async () => {
         loadCount += 1;
         await gate;
         return emptyCatalog;
-    });
+    }, catalog => published.push(catalog));
 
     const first = state.ensureLoaded();
     const second = state.ensureLoaded();
+    const third = state.ensureLoaded();
     assert.equal(loadCount, 1);
     release();
     assert.equal(await first, emptyCatalog);
     assert.equal(await second, emptyCatalog);
+    assert.equal(await third, emptyCatalog);
+    state.replace(emptyCatalog);
+    assert.deepEqual(published, [emptyCatalog]);
+    const updated = buildScenarioCatalog([]);
+    state.update(() => updated);
+    assert.deepEqual(published, [emptyCatalog, updated]);
 });
 
 test('invalidation stays lazy until the next ensure call', async () => {
@@ -77,6 +85,7 @@ test('update does not publish incremental changes over a dirty catalog', async (
 });
 
 test('a checkout during scanning discards the old branch result and loads the current branch', async () => {
+    const published: unknown[] = [];
     const oldCatalog = buildScenarioCatalog([]);
     const newCatalog = buildScenarioCatalog([]);
     let release!: () => void;
@@ -85,7 +94,7 @@ test('a checkout during scanning discards the old branch result and loads the cu
     const state = new LazyScenarioCatalog(async () => {
         if (++loads === 1) { await gate; return oldCatalog; }
         return newCatalog;
-    });
+    }, catalog => published.push(catalog));
     const first = state.ensureLoaded();
     state.invalidate();
     const second = state.ensureLoaded();
@@ -93,6 +102,8 @@ test('a checkout during scanning discards the old branch result and loads the cu
     assert.equal(await first, newCatalog);
     assert.equal(await second, newCatalog);
     assert.equal(state.current, newCatalog);
+    assert.equal(published.length, 1);
+    assert.equal(published[0], newCatalog);
     assert.equal(loads, 2);
 });
 

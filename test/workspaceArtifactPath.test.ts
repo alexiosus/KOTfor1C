@@ -7,8 +7,21 @@ import {
     collectScenarioArtifactPaths,
     resolveWorkspaceOwnedPath
 } from '../src/workspaceArtifactPath';
+import { adjacentVanessaRunFeaturePath, isVanessaRunFeatureCopy } from '../src/vanessaRunFeatureCopy';
 
 const LEGACY_SCENARIO_ARTIFACT_MANIFEST_FILE = '.kot-build-manifest.json';
+
+test('Vanessa run copies have unique adjacent names without matching ordinary features', () => {
+    const original = path.resolve('tests', 'run.feature');
+    const first = adjacentVanessaRunFeaturePath(original);
+    const second = adjacentVanessaRunFeaturePath(original);
+    assert.notEqual(first, second);
+    assert.equal(path.dirname(first), path.dirname(original));
+    assert.equal(isVanessaRunFeatureCopy(first), true);
+    assert.equal(isVanessaRunFeatureCopy(second), true);
+    assert.equal(isVanessaRunFeatureCopy(original), false);
+    assert.equal(isVanessaRunFeatureCopy('.run.kot-run-manual.feature'), false);
+});
 
 test('maps a foreign Windows artifact folder back into the current macOS workspace', () => {
     assert.equal(
@@ -50,6 +63,7 @@ test('collects feature and json artifacts from hidden runtime directories withou
         await fs.mkdir(path.join(artifactRoot, 'scenario', 'Files'), { recursive: true });
         await Promise.all([
             fs.writeFile(path.join(artifactRoot, 'BOM_status_stability.feature'), ''),
+            fs.writeFile(adjacentVanessaRunFeaturePath(path.join(artifactRoot, 'BOM_status_stability.feature')), ''),
             fs.writeFile(path.join(artifactRoot, 'BOM_status_stability.json'), '{}'),
             fs.writeFile(path.join(artifactRoot, LEGACY_SCENARIO_ARTIFACT_MANIFEST_FILE), '{}'),
             fs.writeFile(path.join(artifactRoot, 'scenario', 'Files', 'BOM_List.mxl'), ''),

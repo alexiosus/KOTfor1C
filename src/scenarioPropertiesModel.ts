@@ -217,6 +217,18 @@ function validateValue(section: string, key: string, value: string, existingValu
     if (!['Значение', 'ЗначениеПроизвольное'].includes(key) && /[\r\n]/u.test(value)) { throw new Error('Compiler property must fit on one line'); }
 }
 
+/** Use the same compiler references for embedded YAML and the native scen.feature. */
+export function scenarioParameterReferenceEdits(script: string, oldName: string, newName: string, base = 0): SourceEdit[] {
+    if (oldName === newName) { return []; }
+    const lines = script.match(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)?.filter(Boolean) ?? [];
+    const offsets = [base];
+    for (const line of lines) { offsets.push(offsets.at(-1)! + line.length); }
+    return compilerParameterReferenceOccurrences(lines).filter(reference => reference.name === oldName).map(reference => {
+        const start = offsets[reference.line] + reference.start;
+        return { range: { start, end: start + reference.length }, text: '[' + newName + ']' };
+    });
+}
+
 export function applyScenarioPropertyEdit(source: string, target: ScenarioPropertyEdit): string {
     const model = readScenarioProperties(source); const header = KIND_HEADERS[model.kind];
     const section = target.section === 'header' ? header : target.section;
@@ -246,11 +258,8 @@ export function applyScenarioPropertyEdit(source: string, target: ScenarioProper
         const bodyField = ScenarioYamlDocument.parse(updated).findFieldAtPath(['ТекстСценария']);
         if (bodyField?.blockScalarContentRange) {
             const range = bodyField.blockScalarContentRange;
-            const lines = updated.slice(range.start, range.end).match(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)?.filter(Boolean) ?? [];
-            const occurrences = compilerParameterReferenceOccurrences(lines);
-            const offsets = lines.reduce<number[]>((result, line) => [...result, result.at(-1)! + line.length], [range.start]);
-            updated = applyEdits(updated, occurrences.filter(reference => reference.name === record.fields.get('Имя'))
-                .map(reference => ({ range: { start: offsets[reference.line] + reference.start, end: offsets[reference.line] + reference.start + reference.length }, text: `[${target.value}]` })));
+            updated = applyEdits(updated, scenarioParameterReferenceEdits(updated.slice(range.start, range.end),
+                String(record.fields.get('Имя') ?? ''), target.value, range.start));
         }
     }
     if (target.field === 'ТипПараметра' && target.value === 'Таблица') {

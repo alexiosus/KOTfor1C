@@ -5,14 +5,18 @@ import { VanessaControlSession, type VanessaControlSnapshot } from './vanessaCon
 import { VanessaControlHttpTransport } from './vanessaControlTransport';
 import { normalizeVanessaControlEndpoint, assessVanessaControlCapabilities, sameVanessaFeaturePath } from './vanessaControlProtocol';
 import { awaitVanessaControlReady } from './vanessaControlReadiness';
-import { acquireVanessaControl } from './vanessaControlLease';
-import { VanessaManagedRun, type VanessaManagedRunRequest, type VanessaManagedRunResult, type VanessaManagedRunSettings } from './vanessaControlManagedRun';
-import { prepareVanessaRunSettings, restoreVanessaRunSettings, vanessaSettingsToRestore, type VanessaSettingRestore, type VanessaSettingRestoreIssue, type VanessaSettingsReply } from './vanessaControlSettings';
+import { acquireVanessaControl, withVanessaCommand } from './vanessaControlLease';
+import { VanessaManagedRun, type PreparedVanessaSession, type VanessaManagedRunRequest, type VanessaManagedRunResult, type VanessaManagedRunSettings } from './vanessaControlManagedRun';
+import type { VanessaRuntimeClients } from './vanessaControlClients';
+import { applyRunClients, assertRunClientPortsAvailable, closeRunClients, planRunClients, readRunClients, VanessaRunClientPortConflictError, verifyRunClients } from './vanessaRunClients';
+import { describeInfobaseConnection } from './oneCInfobaseConnection';
+import { prepareVanessaRunSettings, restoreVanessaRunSettings, vanessaExtRestartRequired, vanessaSettingsToRestore, type VanessaSettingRestore, type VanessaSettingRestoreIssue, type VanessaSettingsReply } from './vanessaControlSettings';
 import { VanessaSettingsReport } from './vanessaControlSettingsReport';
-import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport } from './vanessaControlSettingsImport';
+import { applyVanessaGlobals, emptyVanessaSettingsReply, previewVanessaGlobals, splitVanessaSettingsImport,
+    vanessaSettingsFailureMessage, withConfirmedVanessaSettings, withVanessaSettings } from './vanessaControlSettingsImport';
 import { redactVanessaDiagnosticText } from './vanessaControlRedaction';
 import fs from 'node:fs/promises';
-import type { CheckProjectLibraries } from './projectLibraryPreflight';
+import type { CheckLiveLibraries } from './liveProjectLibraries';
 import { canShowLocalVanessaWindow, discoverVanessaControlEndpoints, localOneCListener, localOneCListeners, showLocalVanessaWindow,
     type LocalOneCListener } from './vanessaControlDiscovery';
 
@@ -41,8 +45,8 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
     autoLaunch?(port: number): Promise<boolean>;
     managedRunLog?(port: number): string | undefined;
     attachedRunLog?(endpoint: string): Promise<string | undefined>;
-    trackRun?(filePath: string, sessionRunLogPath?: string): (passed: boolean) => Promise<void>;
-    checkProjectLibraries?: CheckProjectLibraries;
+    trackRun?(filePath: string, sessionRunLogPath?: string, partialSession?: VanessaControlSession): (passed: boolean) => Promise<void>;
+    checkProjectLibraries?: CheckLiveLibraries;
 }): { session: VanessaControlSession; ensureConnected(startWhenAbsent?: boolean): Promise<boolean>; ensureAgentConnected(): Promise<boolean>;
     manager(action: 'list' | 'connect' | 'start', endpoint?: string): Promise<unknown>;
     runLogPath(): string | undefined; runFeature(request: VanessaManagedRunRequest): Promise<VanessaManagedRunResult>;
@@ -74,7 +78,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
     const isCurrentRestore = (pending: PendingVanessaSettingsRestore) =>
         !disposed && trusted() && pendingSettingsRestore === pending && session.snapshot.generation === pending.generation;
     const canRestore = (pending: PendingVanessaSettingsRestore) =>
-        isCurrentRestore(pending) && pending.finished && !pending.restoring && !session.busy && !session.snapshot.runActive &&
+        isCurrentRestore(pending) && pending.finished && !pending.restoring && !session.snapshot.runActive &&
         session.snapshot.status === 'ready' && session.snapshot.execution?.stopReason !== 'breakpoint';
     const showRestoreIssues = (message: string, issues: readonly VanessaSettingRestoreIssue[]) => {
         const details = vscode.l10n.t('Details');
@@ -105,8 +109,10 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             return;
         }
         pending.restoring = true;
+        managed.forgetAcceptedSettings();
         try {
-            const result = await session.withSettingsControl(settings => restoreVanessaRunSettings(settings, pending.changes), () => isCurrentRestore(pending));
+            const result = await withVanessaSettings(session, () => isCurrentRestore(pending) && session.snapshot.execution?.stopReason !== 'breakpoint',
+                settings => restoreVanessaRunSettings(settings, pending.changes));
             if (!isCurrentRestore(pending)) { return; }
             if (!result.interrupted) { pendingSettingsRestore = undefined; }
             if (result.restored === pending.total) { void kotUi.showInformationMessage(vscode.l10n.t('Previous Vanessa settings restored.')); }
@@ -325,6 +331,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         } finally { launching = false; if (launchCancellation === cancellation) { launchCancellation = undefined; } }
     };
     const start = () => startConfigured(options.launch);
+    const startForAgent = () => startConfigured(options.autoLaunch ?? options.launch);
     const ensureConnected = async (startWhenAbsent = false): Promise<boolean> => {
         const outcome = await autoConnect(true);
         if (outcome === 'attached') { return true; }
@@ -346,13 +353,13 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         const selected = owned.length === 1 ? owned[0] : live.length === 1 ? live[0] : undefined;
         if (selected) { await attach(selected.endpoint); return true; }
         if (live.length) { throw new Error('Several Vanessa managers are available. Select one explicitly with kot_manager before running.'); }
-        return start();
+        return startForAgent();
     };
     const manager = async (action: 'list' | 'connect' | 'start', endpoint?: string) => {
         if (!trusted()) { throw new Error('Trust this workspace before controlling Vanessa.'); }
         if (action === 'list') { return { managers: await agentManagers(), current: session.snapshot.endpoint }; }
         if (session.busy || launching) { throw new Error('Wait for the active Vanessa operation.'); }
-        if (action === 'start') { return { started: await start(), endpoint: session.snapshot.endpoint }; }
+        if (action === 'start') { return { started: await startForAgent(), endpoint: session.snapshot.endpoint }; }
         if (!(await find()).includes(endpoint ?? '')) { throw new Error('Choose an available local endpoint from kot_manager.'); }
         await attach(endpoint!); return { connected: session.snapshot.endpoint };
     };
@@ -370,7 +377,7 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         return !!(capabilities?.settingsRead.supported && capabilities.settingsWrite.supported && capabilities.settingsPreserveCi.supported);
     };
     const applySettings = async (source: VanessaManagedRunSettings, generation: number, isCurrent: () => boolean, filePath: string,
-        runAfterApply = true, reportColumn?: vscode.ViewColumn) => {
+        runAfterApply = true, reportColumn?: vscode.ViewColumn, beforeApply?: (skippedGlobals: number) => Promise<boolean>) => {
         const featureWasOpen = isFeatureOpen(filePath);
         if (!settingsReport) {
             settingsReport = new VanessaSettingsReport(context, session);
@@ -387,27 +394,51 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
                 ...result, out_of_scope: [...result.out_of_scope, ...retained]
             });
             const empty = emptyVanessaSettingsReply();
-            const { list, preview } = hasSettings ? await session.withSettingsControl(async settings => {
+            const { list, preview } = hasSettings ? await withVanessaSettings(session, current, async settings => {
                 const list = await settings.list();
                 if (list.ok && !list.items) { throw new Error('Unconfirmed Vanessa settings response.'); }
                 return { list, preview: list.ok && !list.errors.length
                     ? await settings.apply(parameters, source.basePath, list.revision, true, true) : list };
-            }, current) : { list: empty, preview: empty };
+            }) : { list: empty, preview: empty };
             const globalsPlan = await previewVanessaGlobals(session, input.globals, current);
-            const label = runAfterApply ? vscode.l10n.t('Apply settings and run test') : vscode.l10n.t('Apply settings');
+            if (beforeApply && (!preview.ok || preview.errors.length || globalsPlan?.review.unavailable)) {
+                throw new Error('Unconfirmed Vanessa settings response.');
+            }
+            if (beforeApply && !hasSettings && !globalsPlan?.updates.length) {
+                const applied = await beforeApply(globalsPlan?.review.skipped.length ?? 0);
+                return { applied, settingsApplied: false };
+            }
+            const label = beforeApply ? vscode.l10n.t('Continue to infobase preparation')
+                : runAfterApply ? vscode.l10n.t('Apply settings and run test') : vscode.l10n.t('Apply settings');
             const selection = await view.select(report(preview), list.items ?? [], current,
                 { settings: hasSettings, globals: globalsPlan?.review }, label, reportColumn);
             if (!selection || !current()) { return { applied: false }; }
-            const result = selection.settings ? await session.withSettingsControl(async settings => {
-                const before = await settings.list();
-                if (!before.ok || before.errors.length) { return { applied: before, changes: [], skipped: [] }; }
+            if (selection.settings && vanessaExtRestartRequired(list.items ?? [], preview)) {
+                const message = vscode.l10n.t('Changing VanessaExt requires restarting Vanessa. Start a new session with the required component setting before applying these test settings.');
+                view.show({ ...report(preview), ok: false, errors: [...preview.errors, message] }, list.items, 'details');
+                void kotUi.showWarningMessage(message);
+                return { applied: false };
+            }
+            if (beforeApply) {
+                if (hasSettings && !selection.settings || globalsPlan?.review.changed.length && !selection.globals) {
+                    view.show(report(preview), list.items, 'details');
+                    void kotUi.showWarningMessage(vscode.l10n.t('Select all available settings and global variables to prepare the test.'));
+                    return { applied: false };
+                }
+                if (!await beforeApply(globalsPlan?.review.skipped.length ?? 0) || !current()) {
+                    view.show(report(preview), list.items, 'details');
+                    return { applied: false };
+                }
+            }
+            managed.forgetAcceptedSettings();
+            const result = selection.settings ? await withConfirmedVanessaSettings(session, connected, preview.revision, async (settings, before) => {
                 if (!before.items || !current()) { throw new Error('The test artifact or Vanessa settings changed.'); }
                 const applied = await settings.apply(parameters, source.basePath, preview.revision, false, true);
                 if (!applied.changed.length) { return { applied, changes: [], skipped: [] }; }
                 const after = await settings.list().catch(() => undefined);
                 const confirmedAfter = after?.ok && !after.errors.length && after.revision === applied.revision ? after.items : undefined;
                 return { applied, ...vanessaSettingsToRestore(before.items, confirmedAfter, applied.changed) };
-            }, connected) : { applied: empty, changes: [], skipped: [] };
+            }) : { applied: empty, changes: [], skipped: [] };
             const settingsOk = result.applied.ok && !result.applied.errors.length;
             const globals = selection.globals && globalsPlan && settingsOk && current()
                 ? await applyVanessaGlobals(session, globalsPlan, current) : undefined;
@@ -418,6 +449,11 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             list.items, 'result', undefined, reportColumn, { globals: globals?.review });
             const applied = settingsOk && !globalsFailed;
             const settingsApplied = selection.settings && settingsOk;
+            // VA can report warnings and ignored keys even for a successful, unchanged import.
+            const pendingGlobals = globalsPlan?.review.changed.length && !selection.globals;
+            if (applied && settingsApplied && !pendingGlobals && !globalsPlan?.review.unavailable && !globalsPlan?.review.skipped.length && current()) {
+                managed.acceptSettings(generation, source.configurationKey, result.applied.revision);
+            }
             if (!result.applied.changed.length) { return { applied, settingsApplied }; }
             pendingSettingsRestore = undefined;
             if (!result.changes.length) {
@@ -433,19 +469,19 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
                 pending.reminder ??= 'run';
                 showRestoreReminder();
             } };
-        } catch {
+        } catch (error) {
             view.unconfirmed();
-            void kotUi.showErrorMessage(vscode.l10n.t('The Vanessa settings operation was not confirmed. Refresh the connection and review the active settings.'));
+            if (beforeApply) { throw error; }
+            void kotUi.showErrorMessage(vscode.l10n.t(vanessaSettingsFailureMessage(error)));
             return { applied: false };
         }
     };
     const applyCompiledSettings = async (source: VanessaManagedRunSettings, isCurrent: () => boolean, filePath: string) => {
-        if (!trusted() || session.snapshot.status !== 'ready' || session.busy || session.snapshot.runActive || !canApplySettings()) {
+        if (!trusted() || session.snapshot.status !== 'ready' || session.snapshot.runActive || !canApplySettings()) {
             void kotUi.showWarningMessage(vscode.l10n.t('Connect to an idle Vanessa session that supports applying compiled test settings.'));
             return;
         }
-        try { await applySettings(source, session.snapshot.generation, isCurrent, filePath, false); }
-        finally { managed.forgetAcceptedSettings(); }
+        await applySettings(source, session.snapshot.generation, isCurrent, filePath, false);
     };
     const chooseTestSettings = async (canApply: boolean, canConfigure: boolean) => {
         const current = vscode.l10n.t('Run with current session settings');
@@ -461,27 +497,166 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
         const reportColumn = sourceColumn === undefined || sourceColumn === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One;
         const generation = session.snapshot.generation;
         const idle = () => trusted() && session.snapshot.generation === generation && session.snapshot.status === 'ready' &&
-            !session.busy && !session.snapshot.runActive && canApplySettings();
+            !session.snapshot.runActive && canApplySettings();
         if (!idle()) { throw new Error(vscode.l10n.t('Connect to an idle Vanessa session that supports applying compiled test settings.')); }
+        const accepted = await managed.acceptedSettings(generation, source.configurationKey);
+        if (!isCurrent() || !idle()) { throw new Error(vscode.l10n.t('The test artifact or Vanessa settings changed.')); }
+        if (accepted) { return { proceed: true, applied: accepted === 'applied' }; }
         const choice = await chooseTestSettings(true, false);
         if (choice === 'cancelled') { return { proceed: false }; }
         if (!isCurrent() || !idle()) { throw new Error(vscode.l10n.t('The test artifact or Vanessa settings changed.')); }
-        if (choice !== 'apply') { return { proceed: choice === 'current' }; }
+        if (choice === 'current') {
+            managed.acceptSettings(generation, source.configurationKey);
+            return { proceed: true };
+        }
+        const result = await applySettings(source, generation, isCurrent, filePath, true, reportColumn);
+        return { proceed: result.applied, applied: result.settingsApplied, offerRestore: result.offerRestore };
+    };
+    const prepareSession = async (request: VanessaManagedRunRequest, generation: number): Promise<PreparedVanessaSession> => {
+        const cancelled = { applied: false };
+        const current = () => !disposed && trusted() && session.snapshot.generation === generation &&
+            session.snapshot.status === 'ready' && !session.snapshot.runActive && request.isCurrent();
+        if (!current() || !request.settings || !request.planInfobase) { return cancelled; }
+        let preparedTarget: string | undefined;
+        let offerRestore: (() => void) | undefined;
+        const fallback = async (reason: string): Promise<PreparedVanessaSession> => {
+            if (preparedTarget) { managed.forgetAcceptedSettings(); }
+            if (!current()) { return { ...cancelled, offerRestore }; }
+            const next = vscode.l10n.t('Start a new Vanessa MCP session');
+            const detail = preparedTarget
+                ? vscode.l10n.t('The infobase is ready. A new manager will use it without repeating preparation. Changes already made in this session remain.')
+                : vscode.l10n.t('The test has not started. You can prepare a new manager using the project Vanessa.');
+            const answer = await kotUi.showWarningMessage(reason, { modal: true, detail }, next);
+            return { applied: false, startNew: answer === next && current(), preparedTarget, offerRestore };
+        };
+        const caps = session.snapshot.capabilities;
+        const endpoint = session.snapshot.endpoint;
+        if (!endpoint || !['localhost', '127.0.0.1', '[::1]'].includes(new URL(endpoint).hostname)) {
+            return fallback(vscode.l10n.t('Infobase preparation requires a local Vanessa manager.'));
+        }
+        if (!canApplySettings() || !caps?.clientProfilesRead.supported || !caps.clientProfilesWrite.supported || !caps.clientProfilePort.supported) {
+            return fallback(vscode.l10n.t('This Vanessa cannot apply test settings and verify client profiles including ports.'));
+        }
+        const database = await request.planInfobase();
+        if (!database || !current()) { return cancelled; }
+        const control = <T>(work: (clients: VanessaRuntimeClients) => Promise<T>) =>
+            withVanessaCommand(session, current, () => session.withTestClientControl(work, current));
+        const clientFailureReason = (error: unknown, fallback: string) => error instanceof VanessaRunClientPortConflictError
+            ? vscode.l10n.t('Port {1} for test client "{0}" is also assigned to connected Vanessa client "{2}". Close that client or choose another port.',
+                error.clientName, error.port, error.profileName)
+            : fallback;
+        let reason = vscode.l10n.t('Check the test client names, ports and credentials. KOT cannot safely apply these profiles in the connected Vanessa.');
+        let preparingDatabase = false;
         try {
-            const result = await applySettings(source, generation, isCurrent, filePath, true, reportColumn);
-            return { proceed: result.applied, applied: result.settingsApplied, offerRestore: result.offerRestore };
-        } finally { managed.forgetAcceptedSettings(); }
+            const { clients, parameters } = readRunClients(request.settings.parameters, database.target);
+            const plan = planRunClients(clients, await control(api => api.list()), database.changesDatabase);
+            if (plan.close.length && !caps.clientClose.supported) {
+                return fallback(vscode.l10n.t('This Vanessa cannot close the test clients that need to be restarted.'));
+            }
+            const settingsError = vscode.l10n.t('Vanessa could not confirm the test settings or global variables.');
+            const profileError = vscode.l10n.t('Vanessa could not confirm the test client profiles for the selected infobase.');
+            reason = settingsError;
+            let useNewManager = false;
+            const result = await applySettings({ ...request.settings, parameters }, generation, current, request.filePath, true, undefined, async skipped => {
+                const detail = [
+                    vscode.l10n.t('Target infobase: {0}', describeInfobaseConnection(database.target)),
+                    plan.close.length ? vscode.l10n.t('Clients to close: {0}. Unsaved data may be lost.', plan.close.map(row => row.name).join(', ')) : '',
+                    plan.edits.length ? vscode.l10n.t('Profiles to add or update: {0}. These changes will remain in Vanessa.', plan.edits.map(row => row.client.name).join(', ')) : '',
+                    skipped ? vscode.l10n.t('Unsupported global variables will be skipped: {0}.', String(skipped)) : ''
+                ].filter(Boolean).join('\n');
+                const proceed = skipped ? vscode.l10n.t('Run with supported variables') : vscode.l10n.t('Prepare and run');
+                const full = vscode.l10n.t('Use full JSON in a new session');
+                const answer = await kotUi.showWarningMessage(vscode.l10n.t('Prepare the infobase and run in the connected Vanessa?'),
+                    { modal: true, detail }, proceed, ...(skipped ? [full] : []));
+                if (skipped && answer === full) { useNewManager = true; return false; }
+                if (answer !== proceed || !current()) { return false; }
+                preparingDatabase = true;
+                if (!await database.confirm() || !current()) { return false; }
+                preparingDatabase = false;
+                reason = vscode.l10n.t('The test clients changed or Vanessa could not confirm closing them.');
+                // Keep other KOT client commands out of the gap between closing clients and restoring the database.
+                const outcome = await control(async api => {
+                    await closeRunClients(api, clients, plan, database.changesDatabase);
+                    if (!current()) { return; }
+                    managed.forgetAcceptedSettings();
+                    try { await database.prepare(); }
+                    catch (error) { return { error }; } // Preserve Designer errors outside the MCP lease.
+                    preparedTarget = database.target;
+                    return { ready: true };
+                });
+                if (!outcome) { return false; }
+                if ('error' in outcome) { preparingDatabase = true; throw outcome.error; }
+                reason = settingsError;
+                return current();
+            });
+            if (useNewManager) { return { applied: false, startNew: true }; }
+            offerRestore = result.offerRestore;
+            if (!result.applied) { return preparedTarget ? fallback(settingsError) : cancelled; }
+            reason = profileError;
+            await control(async api => {
+                assertRunClientPortsAvailable(clients, await api.list());
+                await applyRunClients(api, plan);
+            });
+            const verified = async () => current() && await control(async api => {
+                const profiles = await api.list();
+                assertRunClientPortsAvailable(clients, profiles);
+                return verifyRunClients(clients, profiles);
+            });
+            if (!await verified()) { return fallback(profileError); }
+            return { applied: true, offerRestore, verify: async () => {
+                let failure = profileError;
+                try { if (await verified()) { return true; } }
+                catch (error) { failure = clientFailureReason(error, failure); }
+                managed.forgetAcceptedSettings();
+                void kotUi.showWarningMessage(failure);
+                return false;
+            } };
+        } catch (error) {
+            if (preparingDatabase) { throw error; }
+            return fallback(clientFailureReason(error, reason));
+        }
     };
     const managed = new VanessaManagedRun({ start: startConfigured,
         currentGeneration: () => !disposed && session.snapshot.status === 'ready' && session.snapshot.capabilities ? session.snapshot.generation : undefined,
+        settingsRevision: async () => {
+            // A single get_va_settings item carries the revision of the entire session.
+            const reply = await session.readLibraryCatalogs();
+            return reply.ok && !reply.errors.length ? reply.revision : undefined;
+        },
         canApplySettings,
-        chooseSession: canApply => chooseTestSettings(canApply, true),
+        chooseSession: async (canApply, spprTestName, accepted) => {
+            if (!spprTestName) { return chooseTestSettings(canApply, true); }
+            const caps = session.snapshot.capabilities;
+            const canRun = caps?.runFeature.supported && caps.runAll.supported;
+            const choices = [...(canRun ? [{
+                label: vscode.l10n.t('Prepare infobase and run in the connected Vanessa…'),
+                detail: vscode.l10n.t('Choose the infobase, review JSON and update the test clients without restarting Vanessa.'),
+                action: 'prepare' as const
+            }] : []), {
+                label: vscode.l10n.t('Prepare test infobase and start a new Vanessa MCP session…'),
+                detail: vscode.l10n.t('Choose the infobase, restore an etalon DT or update the configuration. The current manager stays open.'),
+                action: 'configured' as const
+            }, ...(canRun && canApply && !accepted ? [{
+                label: vscode.l10n.t('Apply test JSON to this session…'),
+                detail: vscode.l10n.t('Review settings and run with the current test clients, without preparing an infobase.'),
+                action: 'apply' as const
+            }] : []), ...(canRun ? [{
+                label: vscode.l10n.t('Run with current session settings'),
+                detail: vscode.l10n.t('Use the connected Vanessa and its test clients without preparing an infobase.'),
+                action: 'current' as const
+            }] : [])];
+            const selection = await kotUi.showQuickPick(choices, {
+                title: vscode.l10n.t('Run complete SPPR test "{0}"', spprTestName),
+                placeHolder: canRun ? vscode.l10n.t('Choose how to prepare the test infobase.')
+                    : vscode.l10n.t('This session does not support running a complete feature.'),
+                ignoreFocusOut: true
+            });
+            return selection?.action ?? 'cancelled';
+        },
+        prepareSession,
         applySettings,
-        beforeRun: options.checkProjectLibraries ? async (request, configured) => {
-            const { checkLiveProjectLibraries } = await import('./projectLibraryPreflight.js');
-            return checkLiveProjectLibraries(options.checkProjectLibraries!, session,
-                { uri: vscode.Uri.file(request.filePath).toString(), text: request.sourceText }, configured);
-        } : undefined,
+        beforeRun: options.checkProjectLibraries ? (request, configured) => options.checkProjectLibraries!(
+            { uri: vscode.Uri.file(request.filePath).toString(), text: request.sourceText }, request.isCurrent, configured) : undefined,
         run: async (filePath, sourceText, isCurrent, breakpointLines) => {
             const generation = session.snapshot.generation;
             // The client catalog can take the local lease as soon as a new session reports Ready.
@@ -515,7 +690,12 @@ export function registerVanessaControl(context: vscode.ExtensionContext, options
             throw new Error(vscode.l10n.t('Continue requires a confirmed breakpoint stop in this feature.'));
         }
         const source = await fs.readFile(execution.filePath, 'utf8'); const generation = session.snapshot.generation;
-        await session.run('resume', execution.filePath, execution.currentLineNumber, source, () => generation === session.snapshot.generation);
+        const finish = options.trackRun?.(execution.filePath, runLogPath(), session);
+        let passed = false;
+        try {
+            await session.run('resume', execution.filePath, execution.currentLineNumber, source, () => generation === session.snapshot.generation);
+            passed = session.snapshot.execution?.status === 'passed';
+        } finally { await finish?.(passed); }
     };
     const chooseRunLog = async () => {
         if (session.busy || session.snapshot.status !== 'ready') { throw new Error(vscode.l10n.t('Vanessa is busy. Wait for the current command.')); }

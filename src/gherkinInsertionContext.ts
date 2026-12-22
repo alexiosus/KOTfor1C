@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { getCompilerScenarioBody, scanCompilerLines } from './scenarioCompilerSyntax';
+import { type CompilerBlock, getCompilerScenarioBody, scanCompilerLines } from './scenarioCompilerSyntax';
 
 export interface GherkinInsertionContext {
     readonly supported: boolean;
@@ -38,6 +38,63 @@ export function getGherkinDocumentFormat(document: InsertionDocument): 'yaml' | 
 
 function leadingWhitespace(value: string): string {
     return /^\s*/u.exec(value)?.[0] ?? '';
+}
+
+/** SPPR has explicit closing keywords. Standalone Vanessa scenarios use indentation. */
+export function conditionalBranchContext(
+    lines: readonly string[], line: number, standalone: boolean, scanned = scanCompilerLines(lines)
+): { dialect: CompilerBlock['dialect']; indentation: string; allowElse: boolean } | undefined {
+    const stack: Array<{ block: CompilerBlock; indentation: string; terminal?: boolean }> = [];
+    for (let index = 0; index < line; index++) {
+        const { kind, block } = scanned[index];
+        const text = lines[index].trim();
+        if (kind !== 'code' || !text || (standalone && text.startsWith('#'))) { continue; }
+        const indentation = leadingWhitespace(lines[index]);
+        if (standalone) {
+            if (SCENARIO_SECTION_REGEX.test(text)) { stack.length = 0; continue; }
+            while (stack.length) {
+                const depth = stack.at(-1)!.indentation.length;
+                if (depth < indentation.length || (depth === indentation.length && block?.phase === 'branch')) { break; }
+                stack.pop();
+            }
+        }
+        if (!block) { continue; }
+        if (block.phase === 'open') {
+            stack.push({ block, indentation });
+            continue;
+        }
+        const open = stack.at(-1);
+        if (open?.block.family !== block.family || open.block.dialect !== block.dialect) { continue; }
+        if (block.phase === 'close') { stack.pop(); }
+        else if (block.terminalBranch) { open.terminal = true; }
+    }
+    const currentIndent = leadingWhitespace(lines[line]);
+    if (standalone && currentIndent) {
+        while (stack.length && stack.at(-1)!.indentation.length > currentIndent.length) { stack.pop(); }
+    }
+    const open = stack.at(-1);
+    if (open?.block.family !== 'if' || open.terminal) { return undefined; }
+
+    // Before an existing branch only another ElseIf can be inserted.
+    let depth = 0;
+    for (let index = line + 1; index < lines.length; index++) {
+        const { kind, block } = scanned[index];
+        if (kind !== 'code' || !lines[index].trim()) { continue; }
+        if (standalone) {
+            if (lines[index].trimStart().startsWith('#')) { continue; }
+            const indent = leadingWhitespace(lines[index]).length;
+            if (indent > open.indentation.length) { continue; }
+            if (indent < open.indentation.length) { break; }
+        } else {
+            if (!block) { continue; }
+            if (block.phase === 'open') { depth++; continue; }
+            if (block.phase === 'close' && depth > 0) { depth--; continue; }
+            if (depth > 0) { continue; }
+        }
+        const nextBranch = block?.phase === 'branch' && block.family === 'if' && block.dialect === open.block.dialect;
+        return { dialect: open.block.dialect, indentation: open.indentation, allowElse: !nextBranch };
+    }
+    return { dialect: open.block.dialect, indentation: open.indentation, allowElse: true };
 }
 
 function typedKeyword(line: string, character: number): string {

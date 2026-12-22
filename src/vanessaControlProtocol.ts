@@ -1,6 +1,6 @@
 import type { VanessaVariableValueType } from './vanessaControlVariables';
 
-export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
+export type VanessaControlCapability = 'state' | 'editor' | 'editorContent' | 'editorTabControl' | 'openFeature' | 'loadFeature' | 'selectStep' | 'runFromLine' | 'runFeature' | 'runAll' | 'runCurrent' | 'runScenario' | 'oneStep' | 'oneStepExact' | 'stop' | 'results' | 'breakpoints'
     | 'clientProfilesRead' | 'clientProfilesWrite' | 'clientProfileGet' | 'clientProfileDelete' | 'clientConnect' | 'clientDisconnect' | 'clientClose'
     | 'variablesRead' | 'variablesWrite' | 'formTree' | 'formWindow' | 'formElement' | 'formWindows' | 'formActivateWindow' | 'recording' | 'formChecks' | 'formSuggestions'
     | 'environment' | 'runtimeSyntax' | 'runtimeSearch' | 'managerLog' | 'mcpTrace' | 'clientLog' | 'screenshotWindows' | 'screenshot' | 'screenshotDesktop'
@@ -17,7 +17,7 @@ export type VanessaControlReply =
     | { readonly kind: 'runFailure'; readonly lineNumber?: number; readonly message?: string }
     | { readonly kind: 'failureResult'; readonly featurePath: string; readonly lineNumber: number }
     | { readonly kind: 'runtimeResult'; readonly status: 'passed' | 'failed' | 'pending'; readonly message?: string }
-    | { readonly kind: 'editor'; readonly featurePath: string; readonly lineNumber: number; readonly dirty: boolean; readonly content?: string; readonly dirtyTabs?: readonly string[] }
+    | { readonly kind: 'editor'; readonly featurePath: string; readonly lineNumber: number; readonly dirty: boolean; readonly content?: string; readonly dirtyTabs?: readonly string[]; readonly scenarioCount?: number }
     | { readonly kind: 'breakpoints'; readonly lines: readonly number[] }
     | { readonly kind: 'breakpointsUnavailable' }
     | { readonly kind: 'toolError' }
@@ -124,6 +124,7 @@ export function assessVanessaControlCapabilities(tools: readonly unknown[]): Van
         oneStep: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer' } },
         oneStepExact: { tool: 'execute_feature_step', fields: { filePath: 'string', lineNumber: 'integer', details: 'boolean', reload: 'boolean' },
             literals: { details: [true], reload: [false] } },
+        editorTabControl: { tool: 'manage_editor', fields: { action: 'string', filePath: 'string', saveChanges: 'boolean' }, literals: { action: ['activate_tab', 'close_tab'], saveChanges: [false] } },
         mxlOpen: { tool: 'execute_step_from_text', fields: { stepText: 'string' } },
         stop: { tool: 'stop_scenario', fields: {} },
         results: { tool: 'get_test_results', fields: { scenarioId: 'string' } },
@@ -243,9 +244,13 @@ export function parseVanessaControlReply(tool: string, value: unknown): VanessaC
             lines.length === 1 && Number.isSafeInteger(Number(lines[0][1]))) {
             const content = /^### (?:Содержимое|Contents)\n```gherkin\n([\s\S]*?)\n```(?:\n|$)/mu.exec(document);
             if (document.includes(contentHeading) && (!content || document.indexOf(contentHeading) !== document.lastIndexOf(contentHeading))) { return { kind: 'unknown' }; }
+            const header = document.split(contentHeading)[0];
+            const count = /^### (?:Всего сценариев в файле|Total scenarios in file): (\d+)$/mu.exec(header);
+            const scenarioCount = count ? Number(count[1]) : undefined;
             const dirtyTabs = [...tabs.matchAll(/^- (?!\*\*→\*\* )(.+\.feature) \*\((?:изменена|changed)\)\*$/gimu)].map(tab => tab[1]);
             return { kind: 'editor', featurePath: active[0][1], lineNumber: Number(lines[0][1]), dirty: !!active[0][2],
-                ...(content ? { content: content[1] } : {}), ...(dirtyTabs.length ? { dirtyTabs } : {}) };
+                ...(content ? { content: content[1] } : {}), ...(dirtyTabs.length ? { dirtyTabs } : {}),
+                ...(scenarioCount !== undefined && Number.isSafeInteger(scenarioCount) ? { scenarioCount } : {}) };
         }
         return { kind: 'unknown' };
     }

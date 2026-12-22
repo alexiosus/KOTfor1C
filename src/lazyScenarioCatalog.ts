@@ -6,7 +6,10 @@ export class LazyScenarioCatalog {
     private inFlight: Promise<ScenarioCatalog> | null = null;
     private generation = 0;
 
-    public constructor(private readonly loader: () => Promise<ScenarioCatalog>) {}
+    public constructor(
+        private readonly loader: () => Promise<ScenarioCatalog>,
+        private readonly onPublished?: (catalog: ScenarioCatalog) => void
+    ) {}
 
     public get current(): ScenarioCatalog | null {
         return this.catalog;
@@ -32,9 +35,11 @@ export class LazyScenarioCatalog {
     }
 
     public replace(catalog: ScenarioCatalog): void {
+        if (!this.dirty && catalog === this.catalog) { return; }
         this.generation++;
         this.catalog = catalog;
         this.dirty = false;
+        this.onPublished?.(catalog);
     }
 
     public update(transform: (catalog: ScenarioCatalog) => ScenarioCatalog): boolean {
@@ -54,15 +59,14 @@ export class LazyScenarioCatalog {
     private async loadCurrent(): Promise<ScenarioCatalog> {
         while (this.dirty) {
             const generation = this.generation;
+            let catalog: ScenarioCatalog;
             try {
-                const catalog = await this.loader();
-                if (generation === this.generation) {
-                    this.replace(catalog);
-                    return catalog;
-                }
+                catalog = await this.loader();
             } catch (error) {
                 if (generation === this.generation) { throw error; }
+                continue;
             }
+            if (generation === this.generation) { this.replace(catalog); }
         }
         return this.catalog!;
     }

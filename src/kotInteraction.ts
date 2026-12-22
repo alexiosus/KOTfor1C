@@ -18,6 +18,8 @@ export interface KotInteraction {
 const interactions = new AsyncLocalStorage<KotInteraction>();
 export const withKotInteraction = <T>(interaction: KotInteraction, work: () => Promise<T>): Promise<T> => interactions.run(interaction, work);
 export async function assertKotPath(file: string, create = false): Promise<void> { await interactions.getStore()?.resolvePath(file, create); }
+// UI observers must render with the user's permissions even when an agent initiated a refresh.
+export const notifyKotUi = (notify: () => void): void => interactions.exit(notify);
 export const hasKotInteraction = (): boolean => !!interactions.getStore();
 export const kotCancellationToken = (): unknown => interactions.getStore()?.token;
 export const kotCancellationRequested = (): boolean => (kotCancellationToken() as { isCancellationRequested?: boolean } | undefined)?.isCancellationRequested === true;

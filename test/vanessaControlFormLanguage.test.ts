@@ -18,6 +18,14 @@ test('ambiguous translations are left intact and English invocations are preserv
     assert.equal(api.translateVanessaFormSteps(source, ambiguous, 'en').text, source);
     assert.equal(api.translateVanessaFormSteps(source, ambiguous, 'en').untranslated, 1);
 });
+
+test('native form checks in the requested language do not need a catalog lookup', () => {
+    assert.equal(api.needsVanessaFormTranslation('And I input "Русский текст" in the field named "Own"\n    | Русский текст |', 'en'), false);
+    assert.equal(api.needsVanessaFormTranslation('И я ввожу "English text" в поле "Own"', 'ru'), false);
+    assert.equal(api.needsVanessaFormTranslation('И я ввожу "Value" в поле "Own"', 'en'), true);
+    assert.equal(api.needsVanessaFormTranslation('And я ввожу "Value" в поле "Own"', 'en'), true);
+    assert.equal(api.needsVanessaFormTranslation('And I input text\n    """\n    И текст\n    """', 'en'), false);
+});
 test('a Windows path ending in a backslash is a literal argument, including before the closing quote', () => {
     const text = 'И я ввожу "C:\\tmp\\" в поле "Own"';
     assert.equal(api.translateVanessaFormSteps(text, steps, 'en').text, 'And I input "C:\\tmp\\" in the field named "Own"');

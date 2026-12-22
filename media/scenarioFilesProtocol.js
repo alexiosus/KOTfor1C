@@ -127,16 +127,16 @@
         if (originatedFromButton) {
             return 'none';
         }
-        if (kind === 'attachments' || kind === 'directory') {
+        if (kind === 'attachments' || kind === 'directory' || kind === 'vanessaSettings') {
             return 'toggle';
         }
-        if (kind === 'feature' || kind === 'file' || kind === 'featureScenario') {
+        if (kind === 'feature' || kind === 'file' || kind === 'featureScenario' || kind === 'vanessaJson') {
             return 'open';
         }
         return 'none';
     }
 
-    function scenarioResourceContextActions(kind, labels = {}) {
+    function scenarioResourceContextActions(kind, labels = {}, fileName = '') {
         const openLabel = kind === 'feature'
             ? (labels.openDefinition || 'Open definition')
             : (labels.openExternally || 'Open externally');
@@ -148,6 +148,11 @@
             return Object.freeze([
                 Object.freeze({ id: 'open', label: openLabel }),
                 reveal,
+                ...(/\.mxl$/iu.test(fileName) ? [
+                    Object.freeze({ id: 'mxlSelect', label: labels.selectMxlForComparison || 'Select for MXL comparison' }),
+                    Object.freeze({ id: 'mxlCompare', label: labels.compareMxlWithSelected || 'Compare MXL with selected' }),
+                    Object.freeze({ id: 'mxlCompareWithFile', label: labels.compareMxlWithFile || 'Compare MXL…' })
+                ] : []),
                 Object.freeze({ id: 'separator' }),
                 Object.freeze({ id: 'rename', label: labels.renameAttachment || 'Rename attachment' }),
                 Object.freeze({ id: 'delete', label: labels.delete || 'Delete' })

@@ -852,6 +852,11 @@
     }
 
     function runScenarioResourceContextAction(actionId, node) {
+        if (actionId === 'mxlSelect' || actionId === 'mxlCompare' || actionId === 'mxlCompareWithFile') {
+            vscode.postMessage({ command: 'compareScenarioMxl', itemId: node.itemId, relativePath: node.relativePath,
+                ...(node.resource ? { resource: node.resource } : {}), action: actionId === 'mxlSelect' ? 'select' : actionId === 'mxlCompare' ? 'compare' : 'compareWithFile' });
+            return;
+        }
         if (actionId === 'open') {
             openScenarioResourceNode(node);
             return;
@@ -876,7 +881,7 @@
     }
 
     function showScenarioResourceContextMenu(event, node) {
-        const actions = filesProtocol.scenarioResourceContextActions(node.kind, labels);
+        const actions = filesProtocol.scenarioResourceContextActions(node.kind, labels, node.name || node.relativePath);
         if (actions.length === 0) {
             return;
         }

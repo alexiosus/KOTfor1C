@@ -5,19 +5,20 @@ import {
     createProjectDefinitionView,
     normalizeProjectDefinitionTemplate,
     type ProjectDefinition,
+    type ProjectDefinitionMatch,
     type ProjectDefinitionParameter,
     type ProjectDefinitionResolution,
     type ProjectDefinitionSnapshot,
     type ProjectDefinitionView
 } from './projectDefinition';
-import { compileProjectDefinitionMatcher, projectInvocationBody, resolveProjectInvocation } from './projectDefinitionMatcher';
+import { projectInvocationBody, resolveProjectInvocation } from './projectDefinitionMatcher';
 import type {
     CancellationTokenLike,
     DisposableLike,
     ProjectDefinitionIndexProvider,
     ProjectDefinitionSnapshotChangeEvent
 } from './projectDefinitionIndexService';
-import { resolveScenarioByName, type ScenarioCatalog, type ScenarioCatalogProvider } from './scenarioCatalog';
+import type { ScenarioCatalog, ScenarioCatalogProvider } from './scenarioCatalog';
 import {
     executableStepDefinitions,
     type BuiltInStepDefinition,
@@ -178,6 +179,25 @@ function callableNestedScenarios(catalog: ScenarioCatalog): readonly TestInfo[] 
     return catalog.all.filter(isCallableNestedScenario);
 }
 
+function isCompilerScenarioInvocation(resource: vscode.Uri | undefined, invocation: string, catalog: ScenarioCatalog | null): boolean {
+    // The compiler marks expanded SPPR calls with *And, *И and their equivalents.
+    if (/^\s*\*/u.test(invocation) && !projectInvocationBody(invocation).startsWith('*')) { return true; }
+    const uri = resource?.toString();
+    if (!uri || !catalog) { return false; }
+    const metadataUri = uri.replace(/\/scen\.feature$/iu, '/meta.yaml');
+    const scenario = catalog.byUri.get(metadataUri);
+    return !!scenario && scenario.kind !== 'process';
+}
+
+function isMainScenarioDefinition(definition: ProjectDefinition): boolean {
+    return definition.id.startsWith('mainScenario:');
+}
+
+function resolutionFromMatches(invocation: string, matches: readonly ProjectDefinitionMatch[]): ProjectDefinitionResolution {
+    if (matches.length === 1) { return { kind: 'unique', match: matches[0] }; }
+    return matches.length ? { kind: 'ambiguous', matches } : { kind: 'missing', invocation };
+}
+
 function scenarioIdentity(scenarios: readonly TestInfo[]): string {
     const hash = createHash('sha256');
     const signatures = scenarios.map(scenario => ({
@@ -188,7 +208,10 @@ function scenarioIdentity(scenarios: readonly TestInfo[]): string {
         parameterTypes: scenario.parameterTypes ?? {},
         description: scenario.scenarioDescription ?? '',
         category: scenario.scenarioCategory ?? '',
-        code: scenario.scenarioCode ?? ''
+        code: scenario.scenarioCode ?? '',
+        codeLine: scenario.scenarioCodeLine,
+        codeStart: scenario.scenarioCodeLineStartCharacter,
+        codeEnd: scenario.scenarioCodeLineEndCharacter
     })).sort((left, right) =>
         left.uri.localeCompare(right.uri)
         || left.name.localeCompare(right.name)
@@ -213,6 +236,7 @@ export class ProjectDefinitionResolver implements DisposableLike {
     readonly #emitter = new SimpleEmitter<ProjectDefinitionViewChangeEvent>();
     readonly #subscriptions: DisposableLike[];
     readonly #views = new Map<string, ProjectDefinitionView>();
+    readonly #mainViews = new WeakMap<ScenarioCatalog, ProjectDefinitionView>();
 
     readonly onDidChangeView = this.#emitter.event;
 
@@ -234,13 +258,23 @@ export class ProjectDefinitionResolver implements DisposableLike {
         ];
     }
 
-    async getView(resource?: vscode.Uri): Promise<ProjectDefinitionView> {
-        return this.#buildView(resource, this.#dependencies.local.getSnapshot(resource));
+    async getView(resource?: vscode.Uri, options?: { includeMainScenarios?: boolean }): Promise<ProjectDefinitionView> {
+        return this.#buildView(resource, this.#dependencies.local.getSnapshot(resource), options?.includeMainScenarios);
+    }
+
+    #mainScenarioView(catalog: ScenarioCatalog): ProjectDefinitionView {
+        const cached = this.#mainViews.get(catalog);
+        if (cached) { return cached; }
+        const scenarios = catalog.all.filter(scenario => scenario.kind !== 'process' && !isCallableNestedScenario(scenario));
+        const view = createProjectDefinitionView(scenarioIdentity(scenarios), scenarios.map(scenario => nestedDefinition(scenario, true)));
+        this.#mainViews.set(catalog, view);
+        return view;
     }
 
     async #buildView(
         resource: vscode.Uri | undefined,
-        local: ProjectDefinitionSnapshot | null
+        local: ProjectDefinitionSnapshot | null,
+        includeMainScenarios = false
     ): Promise<ProjectDefinitionView> {
         const currentScenarios = this.#dependencies.scenarios.getScenarioCatalog();
         const catalogResource = local
@@ -254,9 +288,10 @@ export class ProjectDefinitionResolver implements DisposableLike {
         ]);
         const nestedScenarios = callableNestedScenarios(scenarios);
         const nestedIdentity = scenarioIdentity(nestedScenarios);
+        const main = includeMainScenarios ? this.#mainScenarioView(scenarios) : undefined;
         const identity = compositeIdentity(
             steps.identity,
-            nestedIdentity,
+            main ? `${nestedIdentity}\0${main.identity}` : nestedIdentity,
             local?.identity ?? 'local:unavailable'
         );
         const cached = this.#views.get(identity);
@@ -266,7 +301,8 @@ export class ProjectDefinitionResolver implements DisposableLike {
         const view = createProjectDefinitionView(identity, [
             ...builtInDefinitions(steps),
             ...(local?.definitions ?? []),
-            ...nestedScenarios.map(scenario => nestedDefinition(scenario))
+            ...nestedScenarios.map(scenario => nestedDefinition(scenario)),
+            ...(main?.all ?? [])
         ]);
         this.#views.set(identity, view);
         return view;
@@ -287,16 +323,15 @@ export class ProjectDefinitionResolver implements DisposableLike {
         options?: { hasDocString?: boolean; compilerScenario?: boolean }
     ): Promise<ProjectDefinitionResolution> {
         const resolved = resolveProjectInvocation(view ?? await this.getView(resource), invocation, options?.hasDocString);
-        if (resolved.kind !== 'missing' || !options?.compilerScenario) { return resolved; }
+        const matches = resolved.kind === 'missing' ? [] : resolved.kind === 'unique' ? [resolved.match] : resolved.matches;
+        const ordinary = matches.filter(match => !isMainScenarioDefinition(match.definition));
+        if (ordinary.length) { return ordinary.length === matches.length ? resolved : resolutionFromMatches(invocation, ordinary); }
         const catalog = this.#dependencies.scenarios.getScenarioCatalog();
-        if (!catalog) { return resolved; }
-        const scenario = resolveScenarioByName(catalog, projectInvocationBody(invocation));
-        if (scenario.kind === 'missing') { return resolved; }
-        const candidates = scenario.kind === 'unique' ? [scenario.scenario] : scenario.scenarios;
-        const matches = candidates.filter(item => item.kind !== 'process' && !isCallableNestedScenario(item))
-            .flatMap(item => compileProjectDefinitionMatcher(nestedDefinition(item, true)).match(invocation) ?? []);
-        if (matches.length === 1) { return { kind: 'unique', match: matches[0] }; }
-        return matches.length ? { kind: 'ambiguous', matches } : resolved;
+        if (!options?.compilerScenario && !isCompilerScenarioInvocation(resource, invocation, catalog)) {
+            return { kind: 'missing', invocation };
+        }
+        if (matches.length) { return resolved; }
+        return catalog ? resolveProjectInvocation(this.#mainScenarioView(catalog), invocation) : resolved;
     }
 
     dispose(): void {

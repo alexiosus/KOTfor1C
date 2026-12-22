@@ -9,7 +9,7 @@
   },
   "license": "MIT",
   "repository": "https://github.com/alexiosus/KOTfor1C",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "engines": {
     "vscode": "^1.106.0"
   },
@@ -684,6 +684,13 @@
             "description": "%config.runVanessa.autoDetectInactivityTimeoutSeconds.description%",
             "order": 7
           },
+          "kotTestToolkit.vanessaControl.libraryMode": {
+            "type": "string",
+            "enum": ["ask", "auto", "warn"],
+            "default": "ask",
+            "scope": "machine",
+            "description": "%config.vanessaControl.libraryMode.description%"
+          },
           "kotTestToolkit.vanessaControl.autoAttach": {
             "type": "boolean",
             "default": true,
@@ -804,6 +811,36 @@
             "default": true,
             "description": "%config.platforms.promptForLaunches.description%",
             "order": 2
+          },
+          "kotTestToolkit.infobaseManager.launcherAccess": {
+            "type": "string",
+            "default": "manual",
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.launcherAccess.markdownDescription%",
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "kotTestToolkit.infobaseManager.registration": {
+            "type": "string",
+            "default": "ask",
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.registration.markdownDescription%",
+            "enum": [
+              "never",
+              "ask",
+              "always"
+            ]
+          },
+          "kotTestToolkit.infobaseManager.allowAgentLauncher": {
+            "type": "boolean",
+            "default": false,
+            "scope": "application",
+            "ignoreSync": true,
+            "markdownDescription": "%config.infobaseManager.allowAgentLauncher.markdownDescription%"
           },
           "kotTestToolkit.infobaseManager.templateDirectories": {
             "type": "array",
@@ -1075,6 +1112,26 @@
       {
         "command": "kotTestToolkit.openMxlFileFromExplorer",
         "title": "%cmd.openMxlFileFromExplorer.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.selectMxlForComparison",
+        "title": "%cmd.selectMxlForComparison.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.compareMxlWithSelected",
+        "title": "%cmd.compareMxlWithSelected.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.compareMxlWithFile",
+        "title": "%cmd.compareMxlWithFile.title%",
+        "category": "%cmd.category%"
+      },
+      {
+        "command": "kotTestToolkit.vanessaControl.compareFailedMxl",
+        "title": "%cmd.vanessaControl.compareFailedMxl.title%",
         "category": "%cmd.category%"
       },
       {
@@ -1440,6 +1497,14 @@
         "title": "%menu.openFile.title%"
       },
       {
+        "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+        "title": "%menu.compareMxlWithFile.title%"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+        "title": "%menu.compareFailedMxl.title%"
+      },
+      {
         "command": "kotTestToolkit.editorMenu.revealFileInExplorer",
         "title": "%menu.revealFileInExplorer.title%"
       },
@@ -1636,25 +1701,36 @@
         "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
       },
       {
+        "command": "kotTestToolkit.vanessaControl.restoreContext",
+        "title": "%cmd.vanessaControl.restoreContext.title%",
+        "category": "%cmd.category%",
+        "enablement": "!inDebugMode"
+      },
+      {
         "command": "kotTestToolkit.editorMenu.vanessaControl.oneStep",
-        "title": "%cmd.vanessaControl.oneStep.title%",
+        "title": "%menu.vanessaControl.oneStep.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
-        "title": "%cmd.vanessaControl.runFromLine.title%",
+        "title": "%menu.vanessaControl.runFromLine.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
-        "title": "%cmd.vanessaControl.runScenario.title%",
+        "title": "%menu.vanessaControl.runScenario.title%",
         "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
-        "title": "%cmd.vanessaControl.applyCompiledSettings.title%",
+        "title": "%menu.vanessaControl.applyCompiledSettings.title%",
         "icon": "$(settings-gear)",
         "enablement": "kotTestToolkit.compiledSpprFeature && !inDebugMode"
+      },
+      {
+        "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+        "title": "%menu.vanessaControl.restoreContext.title%",
+        "enablement": "!inDebugMode"
       },
       {
         "command": "kotTestToolkit.vanessaControl.toggleBreakpoint",
@@ -1664,7 +1740,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
-        "title": "%cmd.vanessaControl.toggleBreakpoint.title%",
+        "title": "%menu.vanessaControl.toggleBreakpoint.title%",
         "enablement": "kotTestToolkit.vanessaControlConnected && !inDebugMode"
       },
       {
@@ -1675,7 +1751,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.listBreakpoints",
-        "title": "%cmd.vanessaControl.listBreakpoints.title%",
+        "title": "%menu.vanessaControl.listBreakpoints.title%",
         "enablement": "kotTestToolkit.vanessaControlConnected && !inDebugMode"
       },
       {
@@ -1686,7 +1762,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.tryYamlStep",
-        "title": "%cmd.vanessaControl.tryYamlStep.title%",
+        "title": "%menu.vanessaControl.tryYamlStep.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -1721,7 +1797,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.runSelection",
-        "title": "%cmd.vanessaControl.runSelection.title%",
+        "title": "%menu.vanessaControl.runSelection.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -1738,7 +1814,7 @@
       },
       {
         "command": "kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep",
-        "title": "%cmd.vanessaControl.oneCompiledStep.title%",
+        "title": "%menu.vanessaControl.oneCompiledStep.title%",
         "enablement": "!inDebugMode"
       },
       {
@@ -1977,16 +2053,6 @@
         "icon": "$(settings)"
       },
       {
-        "id": "kotTestToolkit.testManager.relationships",
-        "label": "%submenu.testManager.filters%",
-        "icon": "$(filter)"
-      },
-      {
-        "id": "kotTestToolkit.testManager.relationshipsActive",
-        "label": "%submenu.testManager.filters%",
-        "icon": "$(filter-filled)"
-      },
-      {
         "id": "kotTestToolkit.stepLibrary.relationships",
         "label": "%cmd.configureScenarioRelationships.title%",
         "icon": "$(filter)"
@@ -2078,13 +2144,8 @@
           "group": "navigation@1"
         },
         {
-          "submenu": "kotTestToolkit.testManager.relationships",
-          "when": "view == kotTestToolkit.phaseSwitcherView && !kotTestToolkit.testManagerFiltersActive",
-          "group": "navigation@2"
-        },
-        {
-          "submenu": "kotTestToolkit.testManager.relationshipsActive",
-          "when": "view == kotTestToolkit.phaseSwitcherView && kotTestToolkit.testManagerFiltersActive",
+          "command": "kotTestToolkit.newTemporaryScenario",
+          "when": "view == kotTestToolkit.phaseSwitcherView",
           "group": "navigation@2"
         },
         {
@@ -2174,110 +2235,6 @@
         { "submenu": "kotTestToolkit.phaseSwitcher.maintenance", "group": "2_tools@2" },
         { "submenu": "kotTestToolkit.phaseSwitcher.ai", "group": "2_tools@3" }
       ],
-      "kotTestToolkit.testManager.relationships": [
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAll",
-          "when": "!kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAllChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuilt",
-          "when": "!kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuiltChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunning",
-          "when": "!kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunningChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlight",
-          "when": "!kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlightChecked",
-          "when": "kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilter",
-          "when": "!kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilterChecked",
-          "when": "kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        }
-      ],
-      "kotTestToolkit.testManager.relationshipsActive": [
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAll",
-          "when": "!kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterAllChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterAll",
-          "group": "0_status@1"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuilt",
-          "when": "!kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterBuiltChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterBuilt",
-          "group": "0_status@2"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunning",
-          "when": "!kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.setTestManagerStatusFilterRunningChecked",
-          "when": "kotTestToolkit.testManagerStatusFilterRunning",
-          "group": "0_status@3"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlight",
-          "when": "!kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipHighlightChecked",
-          "when": "kotTestToolkit.testManagerRelationshipHighlightEnabled",
-          "group": "navigation@1"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilter",
-          "when": "!kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        },
-        {
-          "command": "kotTestToolkit.toggleTestManagerRelationshipFilterChecked",
-          "when": "kotTestToolkit.testManagerRelationshipFilterEnabled",
-          "group": "navigation@2"
-        }
-      ],
       "kotTestToolkit.stepLibrary.relationships": [
         {
           "command": "kotTestToolkit.toggleStepLibraryRelationshipHighlight",
@@ -2355,6 +2312,10 @@
       ],
       "kotTestToolkit.phaseSwitcher.maintenance": [
         {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "group": "1_maintenance@0"
+        },
+        {
           "command": "kotTestToolkit.refreshGherkinSteps",
           "group": "1_maintenance@1"
         },
@@ -2410,6 +2371,21 @@
           "group": "00_mxl@0"
         },
         {
+          "command": "kotTestToolkit.selectMxlForComparison",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@1"
+        },
+        {
+          "command": "kotTestToolkit.compareMxlWithSelected",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@2"
+        },
+        {
+          "command": "kotTestToolkit.compareMxlWithFile",
+          "when": "resourceExtname =~ /\\.mxl$/i",
+          "group": "00_mxl@3"
+        },
+        {
           "command": "kotTestToolkit.generateFeatureJson",
           "when": "resourceExtname == .feature",
           "group": "00_feature@0"
@@ -2435,10 +2411,6 @@
           "command": "kotTestToolkit.openStepLibrary",
           "when": "resourceExtname == .yaml || resourceExtname == .feature",
           "group": "navigation@10"
-        },
-        {
-          "command": "kotTestToolkit.newTemporaryScenario",
-          "group": "navigation@11"
         },
         {
           "command": "kotTestToolkit.vanessaControl.recording.start",
@@ -2493,6 +2465,16 @@
           "command": "kotTestToolkit.editorMenu.revealFileInOS",
           "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
           "group": "00_workWithFiles@3"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "when": "editorTextFocus && (resourceExtname == .yaml || resourceExtname == .yml || resourceExtname == .feature)",
+          "group": "00_workWithFiles@4"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+          "when": "editorTextFocus && kotTestToolkit.canCompareFailedMxl",
+          "group": "00_workWithFiles@5"
         }
       ],
       "kotTestToolkit.editorContext.editing": [
@@ -2714,6 +2696,18 @@
           "when": "false"
         },
         {
+          "command": "kotTestToolkit.editorMenu.compareMxlWithFile",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.compareFailedMxl",
+          "when": "false"
+        },
+        {
+          "command": "kotTestToolkit.vanessaControl.compareFailedMxl",
+          "when": "kotTestToolkit.canCompareFailedMxl"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.revealFileInExplorer",
           "when": "false"
         },
@@ -2838,6 +2832,10 @@
           "when": "false"
         },
         {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+          "when": "false"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
           "when": "false"
         },
@@ -2940,34 +2938,34 @@
           "group": "03_files@3"
         },
         {
-          "command": "kotTestToolkit.editorMenu.runFeature",
-          "when": "editorTextFocus && resourceExtname == .feature",
-          "group": "01_execution@0"
-        },
-        {
           "command": "kotTestToolkit.editorMenu.vanessaControl.oneStep",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
-          "group": "01_execution@2"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
-          "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
-          "group": "01_execution@3"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
-          "when": "resourceExtname == .feature && resourceScheme == file",
-          "group": "01_execution@4"
-        },
-        {
-          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
-          "when": "kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file",
-          "group": "01_execution@5"
+          "group": "01_execution@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.runSelection",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml) && editorHasSelection",
           "group": "01_execution@1"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.runFromLine",
+          "when": "(resourceExtname == .feature || resourceExtname == .yaml)",
+          "group": "01_execution@2"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.runScenario",
+          "when": "resourceExtname == .feature && resourceScheme == file",
+          "group": "01_execution@3"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.runFeature",
+          "when": "editorTextFocus && resourceExtname == .feature",
+          "group": "01_execution@4"
+        },
+        {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.restoreContext",
+          "when": "(resourceExtname == .feature || resourceExtname == .yaml) && resourceScheme == file",
+          "group": "01b_context@0"
         },
         {
           "submenu": "kotTestToolkit.editorContext.execution",
@@ -2999,29 +2997,34 @@
       ],
       "kotTestToolkit.editorContext.execution": [
         {
+          "command": "kotTestToolkit.editorMenu.vanessaControl.applyCompiledSettings",
+          "when": "kotTestToolkit.compiledSpprFeature && resourceExtname == .feature && resourceScheme == file",
+          "group": "01_session@0"
+        },
+        {
           "command": "kotTestToolkit.editorMenu.generateFeatureJson",
           "when": "editorTextFocus && resourceExtname == .feature",
-          "group": "01_execution@0"
+          "group": "01_session@1"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.toggleBreakpoint",
           "when": "(resourceExtname == .feature || resourceExtname == .yaml) && kotTestToolkit.vanessaControlConnected",
-          "group": "01_execution@1"
+          "group": "02_breakpoints@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.listBreakpoints",
           "when": "resourceExtname == .feature && kotTestToolkit.vanessaControlConnected",
-          "group": "01_execution@2"
+          "group": "02_breakpoints@1"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.tryYamlStep",
           "when": "resourceExtname == .yaml",
-          "group": "01_execution@3"
+          "group": "03_yaml@0"
         },
         {
           "command": "kotTestToolkit.editorMenu.vanessaControl.oneCompiledStep",
           "when": "resourceExtname == .yaml",
-          "group": "01_execution@4"
+          "group": "03_yaml@1"
         }
       ],
       "kotTestToolkit.editorContext.authoring": [

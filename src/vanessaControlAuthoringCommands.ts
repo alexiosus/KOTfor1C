@@ -13,7 +13,7 @@ export interface VanessaAuthoringCommands {
 
 /** Results go to the current scenario as one undoable edit; no transient document or mandatory draft workflow. */
 export function registerVanessaAuthoringCommands(context: vscode.ExtensionContext, session: VanessaControlSession, ensureConnected: () => Promise<boolean>,
-    formatChecks: (text: string) => Promise<string> = async text => text): VanessaAuthoringCommands {
+    formatChecks: (text: string, signal: AbortSignal, document?: vscode.TextDocument) => Promise<string> = async text => text): VanessaAuthoringCommands {
     let capture: VanessaRecordingToken | undefined; let uncertain = false; let working = false; let generation = session.snapshot.generation;
     let lastObserved = session.snapshot.observed;
     let pending: string | undefined; let lastResult: string | undefined; let lastEditor = vscode.window.activeTextEditor;
@@ -49,7 +49,7 @@ export function registerVanessaAuthoringCommands(context: vscode.ExtensionContex
             status.command = 'kotTestToolkit.vanessaControl.recording.stop'; status.tooltip = vscode.l10n.t('Stop recording and insert steps'); status.show();
         } else { status.hide(); }
     };
-    const report = async (title: string, work: () => Promise<void>) => {
+    const report = async (title: string, work: (progress: vscode.Progress<{ message?: string }>) => Promise<void>) => {
         if (working) { void kotUi.showInformationMessage(vscode.l10n.t('A Vanessa request is still in progress.')); return; }
         working = true;
         try { await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t(title) }, work); }
@@ -79,11 +79,28 @@ export function registerVanessaAuthoringCommands(context: vscode.ExtensionContex
         lastResult = text;
         const previous = pending; pending = undefined; retain(previous); pending = text; await insert();
     };
-    const generate = (kind: 'checks' | 'suggestions') => report(kind === 'checks' ? 'Vanessa: generating form checks…' : 'Vanessa: reading current element steps…', async () => {
+    const generate = (kind: 'checks' | 'suggestions') => report(kind === 'checks' ? 'Vanessa: generating form checks…' : 'Vanessa: reading current element steps…', async progress => {
         if (capture) { throw new VanessaAuthoringError('Stop recording before generating form steps.'); }
+        const document = vscode.window.activeTextEditor?.document ?? lastEditor?.document;
         if (!await ensureConnected()) { return; }
         const raw = await session.withAuthoringControl(authoring => authoring.formSteps(kind));
-        const text = kind === 'checks' ? await formatChecks(raw) : raw;
+        let text = raw;
+        if (kind === 'checks' && raw.trim()) {
+            progress.report({ message: vscode.l10n.t('Form checks received. Preparing steps…') });
+            const controller = new AbortController();
+            // The catalog may be loaded by another feature. Bound this command's wait
+            // without aborting the shared catalog request or discarding Vanessa's checks.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const deadline = new Promise<string>(resolve => {
+                timer = setTimeout(() => { controller.abort(); resolve(raw); }, 5_000);
+            });
+            try { text = await Promise.race([formatChecks(raw, controller.signal, document), deadline]); }
+            catch { controller.abort(); text = raw; }
+            finally { clearTimeout(timer); }
+            if (controller.signal.aborted) {
+                void kotUi.showWarningMessage(vscode.l10n.t('Form checks were received. Translation is unavailable; the original steps are ready to use.'));
+            }
+        }
         lastResult = text;
         if (!text.trim()) { void kotUi.showInformationMessage(vscode.l10n.t('No steps were captured.')); return; }
         const previous = pending; pending = undefined; retain(previous); pending = text;

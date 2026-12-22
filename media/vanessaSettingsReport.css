@@ -24,3 +24,12 @@ button.primary { background: var(--vscode-button-background); color: var(--vscod
 button.primary:hover { background: var(--vscode-button-hoverBackground); }
 button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 button:disabled { opacity: .6; cursor: default; }
+.context-list { list-style: none; padding-left: 0; }
+.context-list li { padding: 6px 8px; border-radius: 3px; }
+.context-list li.overwrite { background: var(--vscode-inputValidation-warningBackground, transparent); border-left: 3px solid var(--vscode-editorWarning-foreground); }
+.context-item { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.context-item input { margin-top: 4px; flex: 0 0 auto; }
+.context-meta { color: var(--vscode-descriptionForeground); font-size: 12px; }
+.context-diff { font-family: var(--vscode-editor-font-family); }
+.context-old { text-decoration: line-through; opacity: .75; }
+.context-toolbar { display: flex; gap: 8px; margin: 12px 0 4px; }

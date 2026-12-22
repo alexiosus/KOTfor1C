@@ -442,3 +442,19 @@ test('finished setup opens the ready page while Vanessa preparation is still pen
     assert.ok(h.find('retry-execution'));
     assert.equal(h.notice.textContent, 'Vanessa failed');
 });
+
+test('manager settings link selects the user infobases section and clears the previous filter', async () => {
+    const h = await fixture('settings', {}, { section: 'editor', scope: 'profile', query: 'previous' });
+    const key = 'kotTestToolkit.infobaseManager.launcherAccess';
+    await h.send({ type: 'boot', view: 'settings', section: 'infobases', folder: 'file:///project',
+        folders: [{ id: 'file:///project' }], supportsProfiles: true, profiles: { profiles: [] },
+        model: { strings: {}, sections: [{ id: 'editor', title: 'Editor' }, { id: 'infobases', title: 'Infobases' }],
+            settings: [{ key, label: 'Infobase list mode', section: 'infobases', description: '', type: 'string',
+                default: 'manual', enum: ['manual', 'automatic'] }] } });
+    const request = h.messages.at(-1)!;
+    assert.equal(request.type, 'settings');
+    assert.equal((request as { scope?: string }).scope, 'user');
+    await h.respond(request.id, undefined, [{ key, value: 'manual', supported: true }]);
+    assert.equal(h.find('scope')!.value, 'user');
+    assert.ok(h.find('setting-fields')!.children.some(child => child.dataset.key === key));
+});

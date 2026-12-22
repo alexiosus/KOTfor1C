@@ -299,7 +299,7 @@ test('activation shares one project definition resolver across language provider
     assert.equal(source.match(/new ProjectDefinitionResolver\(/g)?.length, 1);
     assert.match(
         source,
-        /new DriveCompletionProvider\(context,\s*projectDefinitionResolver\)/
+        /new DriveCompletionProvider\(context,\s*projectDefinitionResolver,\s*async token/
     );
     assert.match(source, /new DriveHoverProvider\(\s*context,\s*projectDefinitionResolver,/);
     assert.match(source, /steps:\s*stepCatalogService/);

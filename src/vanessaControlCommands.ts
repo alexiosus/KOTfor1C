@@ -3,10 +3,10 @@ import * as vscode from 'vscode';
 import fs from 'node:fs/promises';
 import { VanessaFeatureControl, isExecutableFeatureLine, isExecutableVanessaFragmentLine, type VanessaFeatureDocument, type VanessaFeatureRunMode } from './vanessaControlFeature';
 import type { VanessaControlFailure, VanessaControlSession } from './vanessaControlSession';
-import { acquireVanessaControl } from './vanessaControlLease';
+import { withVanessaCommand } from './vanessaControlLease';
 import { isExecutableYamlControlLine, type VanessaYamlControl } from './vanessaControlYaml';
 import { VanessaExecutionHighlighter } from './vanessaControlHighlighting';
-import type { CheckProjectLibraries } from './projectLibraryPreflight';
+import type { CheckLiveLibraries } from './liveProjectLibraries';
 import type { VanessaManagedRunSettings } from './vanessaControlManagedRun';
 import type { registerVanessaControl } from './vanessaControlConnection';
 import { nativeDocumentTextMatchesFileText } from './scenarioNativeDocumentSnapshot';
@@ -21,7 +21,7 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
     ensureConnected: () => Promise<boolean> = async () => true,
     trackRun?: (filePath: string) => (passed: boolean) => Promise<void>,
     failureHover?: (failure: VanessaControlFailure, document: vscode.TextDocument) => vscode.MarkdownString | undefined,
-    checkProjectLibraries?: CheckProjectLibraries, compiledSettings?: CompiledSettingsCommands): void {
+    checkProjectLibraries?: CheckLiveLibraries, compiledSettings?: CompiledSettingsCommands): void {
     const decoration = new VanessaExecutionHighlighter();
     let reportedFailure: unknown;
     const texts = new WeakMap<vscode.TextDocument, { version: number; text: string }>();
@@ -75,13 +75,19 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
             const matches = execution && (!execution.external || !editor.document.isDirty) && session.executionMatchesSource(editor.document.uri.fsPath, textOf(editor.document));
             const line = execution ? (execution.currentLineNumber ?? execution.lineNumber) - 1 : -1;
             const lines = new Map(execution?.steps?.map(step => [step.lineNumber - 1, step.status]));
-            if (execution && (execution.external ? execution.status === 'running' && execution.currentLineNumber !== undefined && !lines.has(line)
-                : execution.status === 'running' || !lines.has(line))) { lines.set(line, execution.status); }
-            const key = matches ? `${editor.document.version}:${JSON.stringify([...lines])}:${execution?.stopReason ?? ''}:${JSON.stringify(session.failure ?? '')}` : '';
+            // The run can still be active after Vanessa has confirmed this step.
+            // A successful scenario alone cannot confirm a particular source line.
+            if (execution && execution.status !== 'passed' && !lines.has(line) &&
+                (execution.status !== 'running' || execution.currentLineNumber !== undefined || execution.mode === 'oneStep') && (!execution.external ||
+                execution.status === 'running' && execution.currentLineNumber !== undefined)) { lines.set(line, execution.status); }
+            const confirmedLine = (execution?.status === 'running' || execution?.status === 'stopped' || execution?.status === 'passed') &&
+                execution.currentLineNumber !== undefined ? line : -1;
+            const key = matches ? `${editor.document.version}:${JSON.stringify([...lines])}:${confirmedLine}:${execution?.stopReason ?? ''}:${snapshot.status}:${snapshot.runActive ?? false}:${JSON.stringify(session.failure ?? '')}` : '';
             if (decorated.get(editor) === key) { continue; }
             decorated.set(editor, key);
             if (!key || !execution) { decoration.render(editor); continue; }
             decoration.renderMany(editor, [...lines].filter(([number]) => number >= 0 && number < editor.document.lineCount).map(([number, status]) => ({ range: editor.document.lineAt(number).range, status,
+                confirmedCurrent: number === confirmedLine,
                 label: execution.stopReason === 'breakpoint' && number === line ? vscode.l10n.t('Stopped before this step') : labels[status],
                 detail: status === 'failed' && session.failure?.lineNumber === number + 1 ? session.failure.message : undefined,
                 hoverMessage: status === 'failed' && session.failure?.lineNumber === number + 1 ? failureHover?.(session.failure, editor.document) : undefined })));
@@ -106,10 +112,6 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
             }
             const source = current();
             const generation = session.snapshot.generation;
-            const acquire = <T>(work: () => Promise<T>) => mode !== 'runScenario' ? work() : acquireVanessaControl(() => {
-                if (session.snapshot.generation !== generation) { throw new Error(vscode.l10n.t('The Vanessa connection changed. Run the test again.')); }
-                return work();
-            }, () => session.snapshot.status !== 'ready' || !!session.snapshot.runActive);
             const title = mode === 'runScenario' ? vscode.l10n.t('Vanessa: run scenario from the start')
                 : mode === 'oneStep' ? vscode.l10n.t('Vanessa: execute one step') : vscode.l10n.t('Vanessa: run from this step');
             return kotUi.withProgress({ location: vscode.ProgressLocation.Notification,
@@ -127,19 +129,20 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                             active.text === source.text && !active.dirty && active.line === source.line && (!compiled || compiled.isCurrent());
                     };
                     if (!isCurrent()) { throw new Error('The active feature changed. Run the command again.'); }
-                    const preparation = compiled && await compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, filePath, currentEditor()?.viewColumn);
+                    const acquire = <T>(work: () => Promise<T>) => withVanessaCommand(session, isCurrent, work);
+                    const preparation = compiled && await acquire(() =>
+                        compiledSettings!.prepareCompiledRunSettings(compiled.settings, isCurrent, filePath, currentEditor()?.viewColumn));
                     offerRestore = preparation?.offerRestore;
                     if (preparation?.proceed === false) { return; }
-                    if (source && mode === 'runScenario' && checkProjectLibraries) {
-                        const { checkLiveProjectLibraries } = await import('./projectLibraryPreflight.js');
-                        if (!await checkLiveProjectLibraries(checkProjectLibraries, session,
-                            { uri: source.uri, text: source.text, selectedLines: scenarioLines }, preparation?.applied ? compiled?.settings : undefined)) { return; }
-                    }
+                    if (source && checkProjectLibraries && !await checkProjectLibraries({
+                        uri: source.uri, text: source.text, mode, lineNumber: line, selectedLines: scenarioLines
+                    }, isCurrent, preparation?.applied ? compiled?.settings : undefined)) { return; }
                     if (!isCurrent()) { throw new Error('The test artifact or Vanessa settings changed.'); }
                     const capabilities = session.snapshot.capabilities;
                     if (mode !== 'oneStep' && capabilities?.breakpoints.supported && capabilities.loadFeature.supported &&
                         capabilities.editor.supported && (mode === 'runScenario' ? capabilities.runScenario.supported : capabilities.runCurrent.supported)) {
-                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, isCurrent, source?.text));
+                        await acquire(() => session.synchronizeBreakpoints(filePath, undefined, isCurrent, source?.text,
+                            mode !== 'runFromLine' || !session.willTrimRunFromLine?.(source?.text, line)));
                     }
                     let previousMessage: string | undefined;
                     subscription = session.onDidChange(snapshot => {
@@ -147,8 +150,10 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
                         const message = counts ? counts.total === undefined ? String(counts.completed) : `${counts.completed} / ${counts.total}` : undefined;
                         if (message && message !== previousMessage) { previousMessage = message; progress.report({ message }); }
                     });
-                    if (mode !== 'oneStep') { finish = trackRun?.(filePath); }
-                    await acquire(() => session.run(mode, filePath, line, source?.text, isCurrent, scenarioLines));
+                    await acquire(() => {
+                        if (mode !== 'oneStep') { finish = trackRun?.(filePath); }
+                        return session.run(mode, filePath, line, source?.text, isCurrent, scenarioLines);
+                    });
                     const execution = session.snapshot.execution;
                     passed = execution?.status === 'passed';
                     if (execution?.status === 'passed' && execution.nextLineNumber && execution.nextLineNumber < line) {
@@ -211,8 +216,11 @@ export function registerVanessaControlCommands(context: vscode.ExtensionContext,
             const isCurrent = () => stillCurrent?.() !== false && !document.isClosed && !document.isDirty && document.version === version;
             if (!isCurrent()) { throw new Error('Save the feature before loading it in Vanessa.'); }
             if (!await ensureConnected()) { return; }
+            const generation = session.snapshot.generation;
+            const valid = () => isCurrent() && generation === session.snapshot.generation;
+            if (checkProjectLibraries && !await checkProjectLibraries({ uri: target.toString(), text: document.getText() }, valid)) { return; }
             await kotUi.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Load feature in Vanessa') },
-                () => acquireVanessaControl(() => session.loadSavedFeature(target.fsPath, document.getText(), isCurrent), () => !isCurrent()));
+                () => withVanessaCommand(session, valid, () => session.loadSavedFeature(target.fsPath, document.getText(), valid)));
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Vanessa MCP command failed.';
             const timeout = /^Vanessa MCP request timeout\. Tool: (\w+)\.$/u.exec(message);

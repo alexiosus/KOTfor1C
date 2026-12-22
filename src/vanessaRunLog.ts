@@ -20,6 +20,24 @@ export interface VanessaFailedStep {
     readonly location: VanessaStepLocation | null;
 }
 
+/** Failure diagnostics reuse the legacy scenario, path and line markers.
+ * Keep this state across tail reads, since a write can split the block. */
+export function isRunLogDiagnosticLine(state: { inTechnicalDetails?: boolean }, line: string): boolean {
+    if (/^\s*(?:Технические данные|Technical data)\s*:\s*$/iu.test(line)) {
+        state.inTechnicalDetails = true;
+        return true;
+    }
+    if (!state.inTechnicalDetails) { return false; }
+    if (/^\s*(?:ИмяСценария|ScenarioName|НомерСтрокиФичи|FeatureLineNumber|ПолныйПутьКФиче|FullPathToFeature)\s*:/iu.test(line)) {
+        return true;
+    }
+    if (/^\s*(?:ErrorFileJson|Start|Фича|Feature|Сценарий|Scenario)\s*:/iu.test(line) || extractRunLogStep(line)?.stepText) {
+        state.inTechnicalDetails = false;
+        return false;
+    }
+    return true;
+}
+
 export function extractFailedStep(content: string, options: VanessaRunLogParseOptions = {}): VanessaFailedStep | null {
     const lines = content.split(/\r\n|\r|\n/u);
     const featureLines = options.featureContent?.split(/\r\n|\r|\n/u);
@@ -29,7 +47,9 @@ export function extractFailedStep(content: string, options: VanessaRunLogParseOp
     let location: VanessaStepLocation | null = null;
     let failure: VanessaFailedStep | null = null;
     const visits = new Map<number, number>();
+    const state = {};
     for (const [index, line] of lines.entries()) {
+        if (isRunLogDiagnosticLine(state, line)) { continue; }
         const nextFeature = extractFeaturePathFromRunLogLine(line);
         const nextScenario = extractScenarioNameFromRunLogLine(line);
         if (nextFeature || nextScenario) {
@@ -98,14 +118,15 @@ export function extractFeaturePathFromRunLogLine(line: string): string | undefin
     return featurePath.length > 0 ? featurePath : undefined;
 }
 
-function extractRunLogStep(line: string): VanessaRunLogStep | undefined {
-    const stepKeyword = '(?:Given|When|Then|And|But|Но|Тогда|Когда|Если|И|К\\s+тому\\s+же|Затем|Пусть|То|А|Также|Иначе|Допустим|Дано)';
+const STEP_KEYWORD_PATTERN = '(?:Given|When|Then|And|But|ElseIf|Else|If|Try|Except|К\\s+тому\\s+же|Допустим|ИначеЕсли|Исключение|Попытка|Тогда|Когда|Затем|Пусть|Также|Иначе|Если|Дано|Но|То|И|А)';
+
+export function extractRunLogStep(line: string): VanessaRunLogStep | undefined {
     const patterns = [
         new RegExp(`\\((\\d+)\\)\\s*\\.?\\s*(?:Шаг|Step)\\s*:\\s*(.*?)\\s*$`, 'i'),
         /^\s*(?:НомерСтрокиФичи|FeatureLineNumber)\s*:\s*(\d+)\s*$/i,
-        new RegExp(`\\((\\d+)\\)\\s*(${stepKeyword}\\b.*?)\\s*$`, 'i'),
+        new RegExp(`\\((\\d+)\\)\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i'),
         /^\s*(\d+)\s*[\)\.]\s*(?:Шаг|Step)\s*:\s*(.*?)\s*$/i,
-        new RegExp(`^\\s*(\\d+)\\s*[\\)\\.]\\s*(${stepKeyword}\\b.*?)\\s*$`, 'i')
+        new RegExp(`^\\s*(\\d+)\\s*[\\)\\.]\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i')
     ];
     const match = patterns.map(pattern => line.match(pattern)).find(Boolean);
     if (!match?.[1]) {
@@ -136,7 +157,7 @@ function normalizeStepText(value: string): string {
 }
 
 function extractFeatureStepText(line: string): string | undefined {
-    const match = line.match(/^\s*((?:Given|When|Then|And|But|Но|Тогда|Когда|Если|И|К\s+тому\s+же|Затем|Пусть|То|А|Также|Иначе|Допустим|Дано)\b.*?)\s*$/i);
+    const match = line.match(new RegExp(`^\\s*(${STEP_KEYWORD_PATTERN}(?:\\s+.*?)?)\\s*$`, 'i'));
     return match?.[1]?.trim() || undefined;
 }
 
@@ -183,7 +204,31 @@ function isRunLogLineForScenario(
     return !hasScenarioMarkers;
 }
 
-function isFailedStepLogLine(line: string): boolean {
+/** A file may contain several runs. Keep incomplete UTF-8, including a split header, as bytes. */
+export function splitVanessaLogBatch(content: Buffer, pending: Buffer | undefined, previousSteps: boolean) {
+    const bytes = pending?.length ? Buffer.concat([pending, content]) : content;
+    const end = Math.max(bytes.lastIndexOf(10), bytes.lastIndexOf(13)) + 1;
+    const remainder = Buffer.from(bytes.subarray(end));
+    const text = bytes.toString('utf8', 0, end);
+    let start = 0;
+    let restart = false;
+    let hasSteps = previousSteps;
+    // A Start line can follow a Feature header in a separate write.
+    for (const match of text.matchAll(/^[^\r\n]*/gmu)) {
+        const line = match[0];
+        if (/^\s*(?:(?:ДанныеМенеджераТестирования|TestManagerData)\.\s*PIDTestManager\s*=|(?:Фича|Feature)\s*:)/iu.test(line)
+            || (hasSteps && /^\s*Start:\s*\d/iu.test(line))) {
+            start = match.index;
+            restart = true;
+            hasSteps = false;
+        } else if (!hasSteps && (isFailedStepLogLine(line) || extractFeatureLineNumberFromRunLogLine(line))) {
+            hasSteps = true;
+        }
+    }
+    return { text: text.slice(start), restart, remainder, skippedBytes: Buffer.byteLength(text.slice(0, start)) };
+}
+
+export function isFailedStepLogLine(line: string): boolean {
     const trimmed = line.trim();
     if (!trimmed) {
         return false;
@@ -347,7 +392,9 @@ export function extractFailedStepDetails(
     let hasScenarioMarkers = false;
     let latestFailureBlock: string[] = [];
 
+    const state = {};
     for (let index = 0; index < lines.length; index++) {
+        if (isRunLogDiagnosticLine(state, lines[index])) { continue; }
         const scenarioNameFromLine = extractScenarioNameFromRunLogLine(lines[index]);
         if (scenarioNameFromLine) {
             hasScenarioMarkers = true;
@@ -390,7 +437,9 @@ export function extractLastStepLocation(
     const featureLines = options.featureContent?.split(/\r\n|\r|\n/);
     const lineVisits = new Map<number, number>();
 
+    const state = {};
     for (const line of lines) {
+        if (isRunLogDiagnosticLine(state, line)) { continue; }
         const pathFromLine = extractFeaturePathFromRunLogLine(line);
         if (pathFromLine) {
             currentFeaturePathFromLog = pathFromLine;
