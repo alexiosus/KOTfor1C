@@ -1182,6 +1182,84 @@ window.KOT_SETTINGS_MODEL = {
       "preferredScope": "folder",
       "type": "array",
       "default": []
+    },
+    {
+      "key": "kotTestToolkit.vanessaControl.libraryMode",
+      "label": "Библиотеки текущего сеанса Vanessa",
+      "labelEn": "Current Vanessa session libraries",
+      "section": "vanessa",
+      "preferredScope": "user",
+      "optionLabels": [
+        "Спросить перед добавлением",
+        "Добавлять из доверенного проекта",
+        "Только предупреждать"
+      ],
+      "optionLabelsEn": [
+        "Ask before adding",
+        "Add from trusted workspace",
+        "Warn only"
+      ],
+      "type": "string",
+      "default": "ask",
+      "enum": [
+        "ask",
+        "auto",
+        "warn"
+      ]
+    },
+    {
+      "key": "kotTestToolkit.infobaseManager.launcherAccess",
+      "label": "Режим списка информационных баз",
+      "labelEn": "Infobase list mode",
+      "section": "infobases",
+      "preferredScope": "user",
+      "optionLabels": [
+        "Ручной",
+        "Автоматический — читать лаунчер 1С"
+      ],
+      "optionLabelsEn": [
+        "Manual",
+        "Automatic — read the 1C launcher"
+      ],
+      "type": "string",
+      "default": "manual",
+      "enum": [
+        "manual",
+        "automatic"
+      ]
+    },
+    {
+      "key": "kotTestToolkit.infobaseManager.registration",
+      "label": "Регистрация новых баз",
+      "labelEn": "New infobase registration",
+      "section": "infobases",
+      "preferredScope": "user",
+      "optionLabels": [
+        "Только в КОТ",
+        "Спрашивать",
+        "Также регистрировать в 1С"
+      ],
+      "optionLabelsEn": [
+        "KOT only",
+        "Ask",
+        "Also register in 1C"
+      ],
+      "type": "string",
+      "default": "ask",
+      "enum": [
+        "never",
+        "ask",
+        "always"
+      ]
+    },
+    {
+      "key": "kotTestToolkit.infobaseManager.allowAgentLauncher",
+      "label": "Разрешить AI-агенту доступ к автоматически обнаруженным базам",
+      "labelEn": "AI agent launcher access",
+      "section": "infobases",
+      "preferredScope": "user",
+      "type": "boolean",
+      "default": false
     }
   ]
 };

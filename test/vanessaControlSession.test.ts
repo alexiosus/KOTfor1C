@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { VanessaControlSession } from '../src/vanessaControlSession';
 import { VanessaControlBusyError, withVanessaCommand } from '../src/vanessaControlLease';
@@ -1980,8 +1981,11 @@ test('runFromLine creates an adjacent copy, maps tracking and exports, and clean
     fs.mkdirSync(path.join(directory, 'files'));
     fs.writeFileSync(path.join(directory, 'files', 'input.json'), '{}');
     const library = '# language: en\n@ExportScenarios\nFeature: Lib\nScenario: Export call\n    And Library child step\n    And Start step\n';
+    const libraryFile = path.join(directory, 'lib.feature');
+    const libraryUri = pathToFileURL(libraryFile).toString();
+    const rootUri = pathToFileURL(directory).toString();
     const definitions = createProjectDefinitionView('exports', parseExportScenarios(library, {
-        sourceUri: 'file:///C:/Tests/lib.feature', workspaceFolderUri: 'file:///C:/Tests', profileId: '', libraryRootUri: 'file:///C:/Tests', sourceLabel: 'Lib', defaultLanguage: 'en'
+        sourceUri: libraryUri, workspaceFolderUri: rootUri, profileId: '', libraryRootUri: rootUri, sourceLabel: 'Lib', defaultLanguage: 'en'
     }).definitions);
     const startOriginalLine = 21; // "        And Start step"
     let activeFile = '';
@@ -2029,8 +2033,8 @@ test('runFromLine creates an adjacent copy, maps tracking and exports, and clean
                 ...(phase === 'failed' ? { failedStep: { lineNumber: 8, name: 'And Failing step' }, error: { message: 'Boom' } } : {}),
                 steps: [
                     { lineNumber: 6, name: 'And Start step', status: 'success', stepFile: activeFile },
-                    { lineNumber: 5, name: 'And Library child step', status: 'success', stepFile: 'C:\\Tests\\lib.feature' },
-                    { lineNumber: 6, name: 'And Start step', status: 'success', stepFile: 'C:\\Tests\\lib.feature' },
+                    { lineNumber: 5, name: 'And Library child step', status: 'success', stepFile: libraryFile },
+                    { lineNumber: 6, name: 'And Start step', status: 'success', stepFile: libraryFile },
                     ...(phase === 'failed' ? [{ lineNumber: 8, name: 'And Failing step', status: 'failed' }] : [])
                 ]
             });
@@ -2070,11 +2074,11 @@ test('runFromLine creates an adjacent copy, maps tracking and exports, and clean
     await session.refreshState();
     assert.equal(session.snapshot.execution?.currentLineNumber, 21);
 
-    currentStepPayload = { lineNumber: 5, name: 'And Library child step', status: 'running', stepFile: 'C:\\Tests\\lib.feature' };
+    currentStepPayload = { lineNumber: 5, name: 'And Library child step', status: 'running', stepFile: libraryFile };
     await session.refreshState();
     assert.equal(session.snapshot.execution?.currentLineNumber, 22, 'export child inside trimmed run maps to original caller line');
 
-    currentStepPayload = { lineNumber: 6, name: 'And Start step', status: 'running', stepFile: 'C:\\Tests\\lib.feature' };
+    currentStepPayload = { lineNumber: 6, name: 'And Start step', status: 'running', stepFile: libraryFile };
     await session.refreshState();
     assert.equal(session.snapshot.execution?.currentLineNumber, 22, 'explicit library step file disambiguates a shared line and name');
 
