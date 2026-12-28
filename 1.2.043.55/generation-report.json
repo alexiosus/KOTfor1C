@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "vanessaVersion": "1.2.043.55",
+  "sourceRows": 2146,
+  "excludedSyntaxRows": 11,
+  "categoryCount": 430,
+  "stepCount": 1705,
+  "russianStepCount": 1705,
+  "englishStepCount": 1705,
+  "duplicateStepIds": [],
+  "duplicateRussianPatterns": [],
+  "duplicateEnglishPatterns": [
+    "And I close all client application windows",
+    "And I close all client application windows except \"%1 RequiredWindow\"",
+    "And I input \"%2 VariableName\" variable value in the field named \"%1 FieldName\"",
+    "And I save a random male name to \"%1 VariableName\" variable"
+  ],
+  "categorizedStepCount": 1705,
+  "uncategorizedStepCount": 0,
+  "unmatchedRegistrationCount": 3,
+  "conflictingCategoryMappings": [],
+  "untranslatableCategorySegments": []
+}
